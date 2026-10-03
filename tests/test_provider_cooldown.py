@@ -201,8 +201,8 @@ def test_rate_limit_retry_after_cooldown():
     assert p1_calls == 2
 
 
-def test_account_quota_limit_cooldown_and_stop():
-    """Account-level limit triggers 60m cooldown and halts failover."""
+def test_account_quota_limit_cooldown_and_fails_over():
+    """Account-level limit triggers a cooldown and tries the next provider."""
     clock = FakeClock()
     cooldowns = ProviderCooldowns(clock=clock)
 
@@ -216,11 +216,8 @@ def test_account_quota_limit_cooldown_and_stop():
 
     fallback = FallbackProvider([p1, p2], "primary->secondary", cooldowns=cooldowns)
 
-    with pytest.raises(ProviderRateLimitError) as exc_info:
-        fallback.generate("query")
-
-    assert exc_info.value.is_account_limit is True
-    assert p2.call_count == 0  # Failover stopped immediately
+    assert fallback.generate("query") == "secondary: query"
+    assert p2.call_count == 1
 
     entry = cooldowns.check("primary")
     assert entry is not None

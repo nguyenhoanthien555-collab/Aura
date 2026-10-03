@@ -50,7 +50,9 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Declined is a valid answer; nothing to do. */ }
+    ) { granted ->
+        if (granted) openFullScreenIntentAccessIfNeeded()
+    }
 
     /**
      * The remark a notification carried, waiting to be shown.
@@ -411,7 +413,22 @@ class MainActivity : ComponentActivity() {
     private fun askForNotifications() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openFullScreenIntentAccessIfNeeded()
         }
+    }
+
+    private fun openFullScreenIntentAccessIfNeeded(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        val manager = getSystemService(android.app.NotificationManager::class.java) ?: return false
+        if (manager.canUseFullScreenIntent()) return false
+        return runCatching {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+                    .setData(android.net.Uri.parse("package:$packageName"))
+            )
+            true
+        }.getOrDefault(false)
     }
 
     /**
@@ -423,6 +440,7 @@ class MainActivity : ComponentActivity() {
      * "tap to allow" row becomes a dead end.
      */
     private fun openNotificationSettings() {
+        if (openFullScreenIntentAccessIfNeeded()) return
         runCatching {
             startActivity(
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)

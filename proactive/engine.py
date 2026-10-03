@@ -33,6 +33,7 @@ outbox is a queue, not a receipt.
 
 from core.logger import logger
 from datetime import datetime
+from threading import RLock
 
 from core.temporal import TemporalClock, part_of_day
 from events.types import CompanionNotificationEvent
@@ -90,6 +91,7 @@ class ProactiveEngine:
         self._last_user_message_at = None
         self._session_started_at: datetime | None = None
         self._rotation = 0
+        self._tick_lock = RLock()
 
     # ------------------------------------------------------------------
     # Facts from outside
@@ -252,6 +254,10 @@ class ProactiveEngine:
     # ------------------------------------------------------------------
 
     def tick(self) -> ProactiveDecision:
+        with self._tick_lock:
+            return self._tick_locked()
+
+    def _tick_locked(self) -> ProactiveDecision:
         """
         Consider speaking. Returns the decision either way.
 

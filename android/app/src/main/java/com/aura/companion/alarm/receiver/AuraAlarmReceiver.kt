@@ -38,6 +38,7 @@ class AuraAlarmReceiver : BroadcastReceiver() {
                 val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: ""
                 val label = intent.getStringExtra(EXTRA_ALARM_LABEL) ?: "Báo thức Aura"
                 triggerAlarmWakeup(context, alarmId, label)
+                rescheduleRepeatingAlarm(store, scheduler, alarmId)
             }
 
             ACTION_SNOOZE -> {
@@ -49,7 +50,15 @@ class AuraAlarmReceiver : BroadcastReceiver() {
             ACTION_DISMISS -> {
                 val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: ""
                 dismissNotification(context, alarmId)
+                rescheduleRepeatingAlarm(store, scheduler, alarmId)
             }
+        }
+    }
+
+    private fun rescheduleRepeatingAlarm(store: AlarmStore, scheduler: AlarmScheduler, alarmId: String) {
+        val alarm = store.get(alarmId) ?: return
+        if (alarm.isEnabled && alarm.repeatDays.isNotEmpty()) {
+            scheduler.schedule(alarm)
         }
     }
 

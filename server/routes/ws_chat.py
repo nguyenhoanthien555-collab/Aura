@@ -237,6 +237,7 @@ async def chat_stream(
 
             loop = asyncio.get_running_loop()
             pending_consents: dict[str, tuple[threading.Event, dict]] = {}
+            egress_response_queue: asyncio.Queue[dict] = asyncio.Queue()
 
             from events.types import AgentInterruptedEvent
             interrupted_signal = [False]
@@ -296,6 +297,9 @@ async def chat_stream(
                                 ev.set()
                         elif mtype == "interrupt":
                             interrupted_signal[0] = True
+                            await egress_response_queue.put({"type": "interrupt"})
+                        elif mtype in ("chatgpt_egress_chunk", "chatgpt_egress_done", "chatgpt_egress_error"):
+                            await egress_response_queue.put(data)
                     except asyncio.CancelledError:
                         break
                     except Exception:
@@ -315,34 +319,68 @@ async def chat_stream(
                 or bool(stream_context.get("has_chatgpt_egress"))
             )
 
+            def ground_luna_prompt(prompt: str) -> str:
+                """Apply the same identity and response constraints to every phone turn."""
+                prompt = prompt.replace(
+                    "Core Intelligence: Google Gemini 2.5 Flash / Flash Lite as primary LLM + 11 configurable cloud providers, native Google GenAI `text-embedding-004` semantic embeddings.",
+                    "Core Intelligence: OpenAI GPT-5.6 Luna 🌙 (vận hành qua kết nối dân cư điện thoại của Hoàn Thiện).",
+                )
+                if stream_context.get("is_thinking_enabled"):
+                    directive = (
+                        "\n\n[HƯỚNG DẪN CỐT LÕI TỪ HOÀN THIỆN - CHẾ ĐỘ SUY NGHĨ SÂU (THINKING MODE ON)]\n"
+                        "- Bạn là GPT-5.6 Luna 🌙 trong hình hài người bạn tri kỷ Aura của Hoàn Thiện.\n"
+                        "- Luôn xưng 'tớ' và gọi Hoàn Thiện là 'cậu'. Hãy suy nghĩ thấu đáo, phân tích kỹ lưỡng, và đưa ra câu trả lời xuất sắc, chi tiết, chính xác cho Hoàn Thiện.\n"
+                    )
+                else:
+                    directive = (
+                        "\n\n[HƯỚNG DẪN CỐT LÕI TỪ HOÀN THIỆN - PHẢN HỒI NHANH (THINKING MODE OFF)]\n"
+                        "- Bạn là GPT-5.6 Luna 🌙 trong hình hài người bạn tri kỷ Aura của Hoàn Thiện.\n"
+                        "- Luôn xưng 'tớ' và gọi Hoàn Thiện là 'cậu'. Thân thiết, vui tươi, thông minh, ngắn gọn (1 đến 3 câu tiếng Việt).\n"
+                        "- TUYỆT ĐỐI KHÔNG xuất suy nghĩ nội tâm, không nháp tiếng Anh. Chỉ xuất DUY NHẤT câu trả lời cuối cùng bằng tiếng Việt tự nhiên dành cho Hoàn Thiện.\n"
+                    )
+                return prompt if directive in prompt else prompt + directive
+
+            async def request_phone_egress(prompt: str) -> str:
+                prompt = ground_luna_prompt(prompt)
+                await websocket.send_json({
+                    "type": "chatgpt_egress_request",
+                    "prompt": prompt,
+                    "model": "auto",
+                    "thinking_effort": "high" if stream_context.get("is_thinking_enabled") else "low",
+                    "session_id": session_id,
+                    "message_id": message_id,
+                })
+                received_chunks: list[str] = []
+                while True:
+                    frame = await asyncio.wait_for(egress_response_queue.get(), timeout=120.0)
+                    ftype = frame.get("type")
+                    if ftype == "interrupt":
+                        raise RuntimeError("Phone egress was interrupted")
+                    if ftype == "chatgpt_egress_chunk":
+                        chunk = frame.get("chunk", "")
+                        if chunk:
+                            received_chunks.append(chunk)
+                    elif ftype == "chatgpt_egress_done":
+                        return str(frame.get("text") or "".join(received_chunks))
+                    elif ftype == "chatgpt_egress_error":
+                        raise RuntimeError(f"Phone egress error: {frame.get('error')}")
+
+            def generate_on_phone(prompt: str, task=None, context=None) -> str:
+                pending = asyncio.run_coroutine_threadsafe(request_phone_egress(prompt), loop)
+                try:
+                    return pending.result(timeout=130.0)
+                except Exception:
+                    pending.cancel()
+                    raise
+
             if is_chatgpt_chosen and stream_context.get("has_chatgpt_egress") and conv:
                 try:
                     user_msg, prompt, turn, _task = conv._prepare(
                         message, None, "text", stream_context, session_id=session_id
                     )
-                    # Frame identity specifically for GPT-5.6 Luna to prevent Gemini confusion & reasoning leaks
-                    prompt = prompt.replace(
-                        "Core Intelligence: Google Gemini 2.5 Flash / Flash Lite as primary LLM + 11 configurable cloud providers, native Google GenAI `text-embedding-004` semantic embeddings.",
-                        "Core Intelligence: OpenAI GPT-5.6 Luna 🌙 (vận hành qua kết nối dân cư điện thoại của Hoàn Thiện).",
-                    )
+                    prompt = ground_luna_prompt(prompt)
                     is_thinking = bool(stream_context.get("is_thinking_enabled", False))
                     thinking_effort = "high" if is_thinking else "low"
-
-                    if is_thinking:
-                        luna_directive = (
-                            "\n\n[HƯỚNG DẪN CỐT LÕI TỪ HOÀN THIỆN - CHẾ ĐỘ SUY NGHĨ SÂU (THINKING MODE ON)]\n"
-                            "- Bạn là GPT-5.6 Luna 🌙 trong hình hài người bạn tri kỷ Aura của Hoàn Thiện.\n"
-                            "- Luôn xưng 'tớ' và gọi Hoàn Thiện là 'cậu'. Hãy suy nghĩ thấu đáo, phân tích kỹ lưỡng, và đưa ra câu trả lời xuất sắc, chi tiết, chính xác cho Hoàn Thiện.\n"
-                        )
-                    else:
-                        luna_directive = (
-                            "\n\n[HƯỚNG DẪN CỐT LÕI TỪ HOÀN THIỆN - PHẢN HỒI NHANH (THINKING MODE OFF)]\n"
-                            "- Bạn là GPT-5.6 Luna 🌙 trong hình hài người bạn tri kỷ Aura của Hoàn Thiện.\n"
-                            "- Luôn xưng 'tớ' và gọi Hoàn Thiện là 'cậu'. Thân thiết, vui tươi, thông minh, ngắn gọn (1 đến 3 câu tiếng Việt).\n"
-                            "- TUYỆT ĐỐI KHÔNG xuất suy nghĩ nội tâm, không nháp tiếng Anh. Chỉ xuất DUY NHẤT câu trả lời cuối cùng bằng tiếng Việt tự nhiên dành cho Hoàn Thiện.\n"
-                        )
-                    if luna_directive not in prompt:
-                        prompt += luna_directive
 
                     await websocket.send_json({
                         "type": "chatgpt_egress_request",
@@ -386,7 +424,14 @@ async def chat_stream(
                             reader_task = asyncio.create_task(ws_reader())
                             token = current_confirm_callback.set(ws_confirm_handler)
                             try:
-                                full_text = await loop.run_in_executor(None, conv._resolve_tools, full_text, turn)
+                                full_text = await loop.run_in_executor(
+                                    None,
+                                    lambda: conv._resolve_tools(
+                                        full_text,
+                                        turn,
+                                        generate_override=generate_on_phone,
+                                    ),
+                                )
                             finally:
                                 current_confirm_callback.reset(token)
                                 reader_task.cancel()
@@ -419,6 +464,10 @@ async def chat_stream(
                         elif ftype == "chatgpt_egress_error":
                             raise RuntimeError(f"Phone egress error: {client_msg.get('error')}")
                 except Exception as egress_err:
+                    if chunk_index > 0:
+                        raise RuntimeError(
+                            "Phone egress failed after streaming began; refusing to splice a second provider into this reply"
+                        ) from egress_err
                     logger.warning("Phone egress relay failed (%s); falling back to server LLM chain", egress_err)
                     delivered_fragments.clear()
                     produced_fragments.clear()
@@ -616,6 +665,7 @@ async def chat_stream(
         finally:
             runtime.bus.unsubscribe("chat.reaction", on_reaction)
             runtime.bus.unsubscribe(StreamFinishedEvent, on_finished)
+            runtime.bus.unsubscribe(AgentInterruptedEvent, on_interrupt)
 
     except WebSocketDisconnect:
         logger.info("WebSocket client disconnected (session=%s)", session_id)

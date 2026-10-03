@@ -3,6 +3,8 @@ package com.aura.companion.voice
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
@@ -83,6 +85,12 @@ class AuraVoiceManager(
     private val voiceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var activeTtsJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var currentAudioFile: File? = null
+    private val audioManager = context.getSystemService(AudioManager::class.java)
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS) stopSpeaking()
+    }
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -149,6 +157,7 @@ class AuraVoiceManager(
 
                 override fun onDone(utteranceId: String?) {
                     _isSpeaking.value = false
+                    abandonAudioFocus()
                     mainHandler.postDelayed({
                         onSpeechDoneListener?.invoke()
                     }, 400L)
@@ -157,10 +166,12 @@ class AuraVoiceManager(
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     _isSpeaking.value = false
+                    abandonAudioFocus()
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     _isSpeaking.value = false
+                    abandonAudioFocus()
                     Log.w(TAG, "TTS error on utterance: $utteranceId, code: $errorCode")
                 }
             })
@@ -174,7 +185,7 @@ class AuraVoiceManager(
 
     /**
      * Speaks the given text.
-     * Prioritizes high-fidelity Microsoft Edge neural TTS (zh-CN-XiaoxiaoNeural) via server.
+     * Prioritizes high-fidelity Vietnamese Microsoft Edge neural TTS via server.
      * Automatically and transparently falls back to on-device Android TextToSpeech if offline or on error.
      */
     fun speak(text: String, queueMode: Int = TextToSpeech.QUEUE_FLUSH) {
@@ -182,6 +193,7 @@ class AuraVoiceManager(
         if (cleaned.isBlank()) return
 
         stopSpeaking()
+        if (!requestAudioFocus()) return
 
         val serverUrl = serverUrlProvider?.invoke()?.trimEnd('/')
         if (!serverUrl.isNullOrBlank() && (serverUrl.startsWith("http://") || serverUrl.startsWith("https://"))) {
@@ -209,6 +221,7 @@ class AuraVoiceManager(
 
         val cleaned = cleanForSpeech(text)
         if (cleaned.isBlank()) return
+        if (!requestAudioFocus()) return
 
         val utteranceId = "${UTTERANCE_PREFIX}${System.currentTimeMillis()}"
         val params = Bundle().apply {
@@ -229,7 +242,7 @@ class AuraVoiceManager(
             try {
                 val encodedText = URLEncoder.encode(text, "UTF-8")
                 val token = tokenProvider?.invoke()?.trim()
-                val url = "$serverUrl/api/voice/tts?text=$encodedText&voice=zh-CN-XiaoxiaoNeural"
+                val url = "$serverUrl/api/voice/tts?text=$encodedText&voice=vi-VN-HoaiMyNeural"
 
                 val requestBuilder = Request.Builder()
                     .url(url)
@@ -281,7 +294,6 @@ class AuraVoiceManager(
 
     private fun playAudioFile(file: File) {
         try {
-            stopSpeaking()
             val mp = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 setAudioAttributes(
@@ -301,6 +313,8 @@ class AuraVoiceManager(
                     try {
                         file.delete()
                     } catch (_: Exception) {}
+                    if (currentAudioFile == file) currentAudioFile = null
+                    abandonAudioFocus()
                     mainHandler.postDelayed({
                         onSpeechDoneListener?.invoke()
                     }, 400L)
@@ -317,12 +331,15 @@ class AuraVoiceManager(
                     try {
                         file.delete()
                     } catch (_: Exception) {}
+                    if (currentAudioFile == file) currentAudioFile = null
+                    abandonAudioFocus()
                     true
                 }
                 prepare()
                 start()
             }
             mediaPlayer = mp
+            currentAudioFile = file
             _isSpeaking.value = true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start MediaPlayer for synthesized speech", e)
@@ -337,6 +354,7 @@ class AuraVoiceManager(
     fun stopSpeaking() {
         activeTtsJob?.cancel()
         activeTtsJob = null
+        abandonAudioFocus()
 
         mainHandler.post {
             try {
@@ -350,6 +368,12 @@ class AuraVoiceManager(
                 Log.e(TAG, "Exception during mediaPlayer stop", e)
             } finally {
                 mediaPlayer = null
+                currentAudioFile?.let { file ->
+                    try {
+                        file.delete()
+                    } catch (_: Exception) {}
+                }
+                currentAudioFile = null
             }
         }
 
@@ -362,12 +386,47 @@ class AuraVoiceManager(
         }
     }
 
+    private fun requestAudioFocus(): Boolean {
+        val manager = audioManager ?: return false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .setWillPauseWhenDucked(false)
+                .build()
+                .also { audioFocusRequest = it }
+            return manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+        @Suppress("DEPRECATION")
+        return manager.requestAudioFocus(
+            audioFocusListener,
+            AudioManager.STREAM_MUSIC,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+        ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonAudioFocus() {
+        val manager = audioManager ?: return
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            audioFocusRequest?.let(manager::abandonAudioFocusRequest)
+        } else {
+            @Suppress("DEPRECATION")
+            manager.abandonAudioFocus(audioFocusListener)
+        }
+    }
+
     /**
      * Activates on-device speech recognition to capture spoken user query.
      */
     fun startListening(
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
+        onSilenceTimeout: (() -> Unit)? = null,
     ) {
         mainHandler.post {
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -405,8 +464,9 @@ class AuraVoiceManager(
                             } catch (_: Exception) {}
                             speechRecognizer = null
                             val errorMsg = mapSpeechError(error)
-                            // Ignore benign "NO_MATCH" if silence
-                            if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                onSilenceTimeout?.invoke()
+                            } else {
                                 onError(errorMsg)
                             }
                         }

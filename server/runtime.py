@@ -318,6 +318,7 @@ class ServerRuntime:
                 self.daemon = AuraDaemon(
                     task_runtime=task_runtime if "task_runtime" in locals() else None,
                     tool_registry=registry if "registry" in locals() else None,
+                    tool_executor=executor if "executor" in locals() else None,
                     proactive_engine=getattr(self.services, "proactive", None),
                     notifications_outbox=self.notifications,
                     offline=False,

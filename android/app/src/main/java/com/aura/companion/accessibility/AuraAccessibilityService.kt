@@ -37,6 +37,7 @@ class AuraAccessibilityService : AccessibilityService() {
 
     private var agentJob: Job? = null
     private var devicePollerJob: Job? = null
+    private var devicePoller: DeviceInvocationPoller? = null
     private var syncJob: Job? = null
 
     /**
@@ -62,10 +63,12 @@ class AuraAccessibilityService : AccessibilityService() {
         // cancelled before replacement, and service teardown cancels scope.
         devicePollerJob?.cancel()
         val dispatcher = AccessibilityToolDispatcher(this)
+        val poller = devicePoller ?: DeviceInvocationPoller(repository, settings, dispatcher)
+            .also { devicePoller = it }
         devicePollerJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 try {
-                    DeviceInvocationPoller(repository, settings, dispatcher).pollForever()
+                    poller.pollForever()
                 } catch (e: CancellationException) {
                     break
                 } catch (e: Exception) {
@@ -123,6 +126,15 @@ class AuraAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         stopAgentLoop()
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        instance.compareAndSet(this, null)
+        devicePollerJob?.cancel()
+        devicePollerJob = null
+        syncJob?.cancel()
+        syncJob = null
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {

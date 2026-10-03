@@ -722,7 +722,7 @@ class ConversationManager:
     # Tools
     # ------------------------------------------------------------------
 
-    def _resolve_tools(self, text: str, turn: _Turn | None) -> str:
+    def _resolve_tools(self, text: str, turn: _Turn | None, generate_override=None) -> str:
         """
         Turn a request to run something into a reply about what happened.
 
@@ -787,10 +787,12 @@ class ConversationManager:
 
             offer = not settled and calls < TOOL_CALL_LIMIT
 
-            text = self._generate(
-                self._compose(turn, tool_results=results, offer_tools=offer),
-                TaskClass.TOOL_PLANNING if offer else turn.task,
-            )
+            prompt = self._compose(turn, tool_results=results, offer_tools=offer)
+            task = TaskClass.TOOL_PLANNING if offer else turn.task
+            if generate_override is None:
+                text = self._generate(prompt, task, context=turn.context)
+            else:
+                text = generate_override(prompt, task, context=turn.context)
 
             if not offer:
                 return text

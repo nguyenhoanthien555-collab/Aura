@@ -12,13 +12,16 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.UUID
 
 /**
  * Invisible WebView DOM Bridge for ChatGPT Web (GPT-5.6 Luna).
@@ -46,6 +49,7 @@ object ChatGPTWebViewBridge {
     private var isInitialized = false
     private var isPageLoaded = false
     private var currentSessionToken: String = ""
+    private var applicationContext: Context? = null
 
     interface StreamCallbacks {
         fun onChunk(chunk: String)
@@ -54,6 +58,7 @@ object ChatGPTWebViewBridge {
     }
 
     private var activeCallbacks: StreamCallbacks? = null
+    @Volatile private var activeTurnId: String? = null
 
     /**
      * Initializes the invisible WebView on the main thread and primes https://chatgpt.com.
@@ -61,6 +66,7 @@ object ChatGPTWebViewBridge {
     fun initialize(context: Context, sessionToken: String) {
         if (sessionToken.isBlank()) return
         currentSessionToken = sessionToken
+        applicationContext = context.applicationContext
 
         mainHandler.post {
             try {
@@ -110,6 +116,18 @@ object ChatGPTWebViewBridge {
         }
 
         wv.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                Log.e(TAG, "ChatGPT Web renderer exited (crashed=${detail?.didCrash()})")
+                activeCallbacks?.onError("ChatGPT Web renderer exited")
+                activeCallbacks = null
+                activeTurnId = null
+                isPageLoaded = false
+                if (webView === view) webView = null
+                view?.destroy()
+                recreateWebViewAfterRendererExit()
+                return true
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 Log.i(TAG, "onPageFinished: $url")
@@ -142,6 +160,25 @@ object ChatGPTWebViewBridge {
         }
     }
 
+    private fun recreateWebViewAfterRendererExit() {
+        val context = applicationContext ?: return
+        mainHandler.post {
+            if (webView != null) return@post
+            try {
+                val replacement = WebView(context)
+                setupWebView(replacement)
+                webView = replacement
+                if (currentSessionToken.isNotBlank()) syncCookies(currentSessionToken)
+                replacement.loadUrl(CHATGPT_URL)
+                isInitialized = true
+                Log.i(TAG, "Recreated WebView after renderer exit")
+            } catch (error: Exception) {
+                isInitialized = false
+                Log.e(TAG, "Failed to recreate WebView after renderer exit", error)
+            }
+        }
+    }
+
     private fun syncCookies(sessionToken: String) {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -163,19 +200,21 @@ object ChatGPTWebViewBridge {
      */
     private class AuraBridgeInterface {
         @JavascriptInterface
-        fun sendChunk(chunk: String) {
-            activeCallbacks?.onChunk(chunk)
+        fun sendChunk(turnId: String, chunk: String) {
+            if (activeTurnId == turnId) activeCallbacks?.onChunk(chunk)
         }
 
         @JavascriptInterface
-        fun sendDone(fullText: String) {
+        fun sendDone(turnId: String, fullText: String) {
+            if (activeTurnId != turnId) return
             val cleaned = ChatGPTWebClient.cleanLunaResponse(fullText)
             Log.i(TAG, "Response completed: ${fullText.length} chars (cleaned: ${cleaned.length} chars)")
             activeCallbacks?.onDone(cleaned)
         }
 
         @JavascriptInterface
-        fun sendError(error: String) {
+        fun sendError(turnId: String, error: String) {
+            if (activeTurnId != turnId) return
             Log.e(TAG, "Bridge received error: $error")
             activeCallbacks?.onError(error)
         }
@@ -192,6 +231,8 @@ object ChatGPTWebViewBridge {
         onChunk: (String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         val deferredResult = CompletableDeferred<Result<String>>()
+        val turnId = UUID.randomUUID().toString()
+        val escapedTurnId = JsonPrimitive(turnId).toString()
         Log.i(TAG, "streamConversation called (prompt length: ${prompt.length})")
 
         mainHandler.post {
@@ -206,6 +247,7 @@ object ChatGPTWebViewBridge {
                     }
                 }
 
+                activeTurnId = turnId
                 activeCallbacks = object : StreamCallbacks {
                     override fun onChunk(chunk: String) {
                         onChunk(chunk)
@@ -229,13 +271,14 @@ object ChatGPTWebViewBridge {
                 val jsCode = """
                 (function() {
                     try {
+                        window.__auraIntervals = window.__auraIntervals || {};
                         let attempts = 0;
                         function checkAndSend() {
                             const el = document.querySelector('#prompt-textarea');
                             if (!el) {
                                 attempts++;
                                 if (attempts > 60) {
-                                    window.AuraBridge.sendError("Timeout waiting for #prompt-textarea in ChatGPT DOM");
+                                    window.AuraBridge.sendError($escapedTurnId, "Timeout waiting for #prompt-textarea in ChatGPT DOM");
                                     return;
                                 }
                                 setTimeout(checkAndSend, 200);
@@ -250,8 +293,7 @@ object ChatGPTWebViewBridge {
                                 });
                             } catch (e) {}
 
-                            const priorArticles = document.querySelectorAll('article, [data-message-author-role="assistant"]');
-                            const targetIdx = priorArticles.length;
+                            const priorAssistantCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;
 
                             el.focus();
                             const rawPrompt = $escapedPrompt;
@@ -263,7 +305,7 @@ object ChatGPTWebViewBridge {
                             setTimeout(() => {
                                 const sendBtn = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"], button[data-testid*="send"]');
                                 if (!sendBtn) {
-                                    window.AuraBridge.sendError("Send button not found in ChatGPT DOM");
+                                    window.AuraBridge.sendError($escapedTurnId, "Send button not found in ChatGPT DOM");
                                     return;
                                 }
                                 sendBtn.click();
@@ -274,8 +316,10 @@ object ChatGPTWebViewBridge {
                                 let waitAssistantTicks = 0;
 
                                 const intervalId = setInterval(() => {
-                                    const currentArticles = document.querySelectorAll('article, [data-message-author-role="assistant"]');
-                                    const target = currentArticles.length > targetIdx ? currentArticles[targetIdx] : null;
+                                    const currentAssistants = document.querySelectorAll('[data-message-author-role="assistant"]');
+                                    const target = currentAssistants.length > priorAssistantCount
+                                        ? currentAssistants[priorAssistantCount]
+                                        : null;
                                     const stopBtn = document.querySelector('button[data-testid="stop-button"]');
                                     const sendBtnBack = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"], button[data-testid*="send"]');
 
@@ -283,7 +327,7 @@ object ChatGPTWebViewBridge {
                                         waitAssistantTicks++;
                                         if (waitAssistantTicks > 350) { // ~28 seconds
                                             clearInterval(intervalId);
-                                            window.AuraBridge.sendError("Timeout waiting for assistant response in DOM");
+                                            window.AuraBridge.sendError($escapedTurnId, "Timeout waiting for assistant response in DOM");
                                         }
                                         return;
                                     }
@@ -294,7 +338,7 @@ object ChatGPTWebViewBridge {
                                         lastLen = curText.length;
                                         fullText = curText;
                                         idleTicks = 0;
-                                        window.AuraBridge.sendChunk(delta);
+                                        window.AuraBridge.sendChunk($escapedTurnId, delta);
                                     } else {
                                         idleTicks++;
                                     }
@@ -304,15 +348,17 @@ object ChatGPTWebViewBridge {
                                     const isDoneGenerating = !stopBtn && lastLen > 0 && (idleTicks >= 30 || (sendBtnBack && idleTicks >= 15));
                                     if (isDoneGenerating || idleTicks > 450) {
                                         clearInterval(intervalId);
-                                        window.AuraBridge.sendDone(fullText);
+                                        delete window.__auraIntervals[$escapedTurnId];
+                                        window.AuraBridge.sendDone($escapedTurnId, fullText);
                                     }
                                 }, 80);
+                                window.__auraIntervals[$escapedTurnId] = intervalId;
                             }, 150);
                         }
 
                         checkAndSend();
                     } catch (fatalErr) {
-                        window.AuraBridge.sendError("DOM Bridge Fatal: " + fatalErr.toString());
+                        window.AuraBridge.sendError($escapedTurnId, "DOM Bridge Fatal: " + fatalErr.toString());
                     }
                 })();
                 """.trimIndent()
@@ -324,6 +370,20 @@ object ChatGPTWebViewBridge {
             }
         }
 
-        deferredResult.await()
+        try {
+            withTimeout(120_000L) { deferredResult.await() }
+        } finally {
+            mainHandler.post {
+                webView?.evaluateJavascript(
+                    "window.__auraIntervals && window.__auraIntervals[$escapedTurnId] && " +
+                        "(clearInterval(window.__auraIntervals[$escapedTurnId]), delete window.__auraIntervals[$escapedTurnId]);",
+                    null,
+                )
+                if (activeTurnId == turnId) {
+                    activeTurnId = null
+                    activeCallbacks = null
+                }
+            }
+        }
     }
 }

@@ -292,10 +292,11 @@ class FloatingChatService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        store.clear()
+        store.clear()
         if (::composeView.isInitialized) {
             try {
                 windowManager.removeView(composeView)
@@ -310,6 +311,7 @@ class FloatingChatService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                 Log.w("FloatingChatService", "Failed to remove closeTargetView: ${e.message}")
             }
         }
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

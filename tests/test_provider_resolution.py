@@ -483,9 +483,9 @@ def test_a_rate_limited_provider_falls_through(monkeypatch, fake_cloud):
     assert router.generate("hello") == "groq reply"
 
 
-def test_an_account_limit_stops_the_chain_rather_than_burning_it(monkeypatch, fake_cloud):
-    # A daily quota is not repaired by asking a different key of the same
-    # account, and each attempt costs a request.
+def test_an_account_limit_falls_through_to_an_independent_provider(monkeypatch, fake_cloud):
+    # The fallback chain represents independently configured providers; a
+    # quota on one provider must not prevent trying the next one.
     from brain.providers.gemini import GeminiProvider
 
     monkeypatch.setattr(
@@ -500,8 +500,7 @@ def test_an_account_limit_stops_the_chain_rather_than_burning_it(monkeypatch, fa
         provider="gemini", fallback_providers=["groq"],
     )
 
-    with pytest.raises(ProviderRateLimitError):
-        router.generate("hello")
+    assert router.generate("hello") == "groq reply"
 
 
 def test_the_account_limit_category_is_the_one_that_stops_failover():

@@ -1,6 +1,6 @@
 """
 High-fidelity Microsoft Edge neural text-to-speech endpoint.
-Provides cloud speech synthesis with zh-CN-XiaoxiaoNeural and other Edge voices.
+Provides cloud speech synthesis with Vietnamese as the default Edge voice.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/voice", tags=["voice"], dependencies=[Depends(ve
 @router.get("/tts")
 async def synthesize_speech(
     text: str = Query(..., description="Text to synthesize into neural audio"),
-    voice: str = Query("zh-CN-XiaoxiaoNeural", description="Microsoft Edge neural voice"),
+    voice: str = Query("vi-VN-HoaiMyNeural", description="Microsoft Edge neural voice"),
     rate: str = Query("+0%", description="Speech rate adjustment (e.g. +0%, +10%, -5%)"),
     pitch: str = Query("+0Hz", description="Speech pitch adjustment (e.g. +0Hz, +2Hz)"),
 ):

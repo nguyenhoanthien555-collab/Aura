@@ -13,6 +13,7 @@ Coordinates bounded background workers:
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
+import inspect
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -55,6 +56,7 @@ class AuraDaemon:
         self,
         task_runtime: Optional[Any] = None,
         tool_registry: Optional[Any] = None,
+        tool_executor: Optional[Any] = None,
         offline: bool = True,
         poll_interval: float = 1.0,
         proactive_engine: Optional[Any] = None,
@@ -79,6 +81,7 @@ class AuraDaemon:
         self._last_prune_tick = 0.0
         self.task_runtime = task_runtime
         self.tool_registry = tool_registry
+        self.tool_executor = tool_executor
 
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
@@ -178,7 +181,11 @@ class AuraDaemon:
 
         try:
             if hasattr(self.task_runtime, "run_all_ready_steps"):
-                processed = self.task_runtime.run_all_ready_steps()
+                worker = self.task_runtime.run_all_ready_steps
+                if inspect.signature(worker).parameters:
+                    processed = worker(self.tool_executor)
+                else:
+                    processed = worker()
                 if processed:
                     self.tasks_processed += processed
             elif hasattr(self.task_runtime, "step"):

@@ -2,6 +2,7 @@
 
 from typing import Any, Optional
 from core.logger import logger
+from brain.capabilities import generate_for as generate_for_provider
 from brain.providers.cooldown import ProviderCooldowns
 from brain.providers.errors import (
     ProviderAuthError,
@@ -144,10 +145,9 @@ class FallbackProvider:
                     str(error)
                 )
 
-                # If it's an account-level limit, do NOT try next providers. Stop immediately!
                 if category == ACCOUNT_LIMIT:
-                    logger.warning("Account-level quota exhaustion detected; stopping provider failover immediately.")
-                    break
+                    logger.info("Provider account quota is exhausted; continuing failover: %s", p_name)
+                    continue
 
                 if index + 1 < len(self.providers):
                     next_p = getattr(self.providers[index + 1], "provider_name", type(self.providers[index + 1]).__name__)
@@ -155,6 +155,43 @@ class FallbackProvider:
                     continue
                 else:
                     break
+
+        if isinstance(last_error, Exception):
+            raise last_error
+        raise ProviderUnavailableError("No cloud provider is configured")
+
+    def generate_for(self, prompt: str, task=None, context: dict | None = None) -> str:
+        """Preserve task routing and context while failing over providers."""
+        last_error = None
+        for provider in self.providers:
+            p_name = getattr(provider, "provider_name", type(provider).__name__)
+            fp = _fingerprint_of(provider)
+
+            entry = self.cooldowns.check(p_name, fp)
+            if entry is not None:
+                self.attempts.append((p_name, "cooldown", entry.reason))
+                last_error = entry.error
+                continue
+
+            try:
+                reply = generate_for_provider(provider, prompt, task, context=context)
+                self.cooldowns.clear(p_name)
+                if not (self.provider_name.startswith("chatgpt_web") and p_name != "chatgpt_web"):
+                    self.active_provider_name = p_name
+                self.attempts.append((p_name, "ok", ""))
+                return reply
+            except Exception as error:
+                last_error = error
+                self.cooldowns.record(p_name, error, fp)
+                category = _category_of(error)
+                self.attempts.append((p_name, category, type(error).__name__))
+                logger.warning(
+                    "Provider failed task-routed generation: %s | Failure category: %s | %s: %s",
+                    p_name,
+                    category,
+                    type(error).__name__,
+                    str(error),
+                )
 
         if isinstance(last_error, Exception):
             raise last_error
@@ -196,7 +233,7 @@ class FallbackProvider:
                     str(error),
                 )
                 if category == ACCOUNT_LIMIT:
-                    break
+                    continue
         if isinstance(last_error, Exception):
             raise last_error
         raise ProviderUnavailableError("No cloud provider is configured or supports function calling")
@@ -286,7 +323,7 @@ class FallbackProvider:
                                 raise
 
                     if category == ACCOUNT_LIMIT:
-                        break
+                        continue
                     continue
 
             # 2. If provider only supports generate, yield its reply as single piece
@@ -320,7 +357,7 @@ class FallbackProvider:
                         str(error),
                     )
                     if category == ACCOUNT_LIMIT:
-                        break
+                        continue
                     continue
 
         if isinstance(last_error, Exception):

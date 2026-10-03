@@ -209,6 +209,7 @@ class AndroidDeviceTaskHandler(
     override suspend fun sendSms(recipient: String, message: String): Result<JsonObject> = runCatching {
         val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(SmsManager::class.java)
+                ?: throw IllegalStateException("This device does not support SMS")
         } else {
             @Suppress("DEPRECATION")
             SmsManager.getDefault()
@@ -289,18 +290,43 @@ class AndroidDeviceTaskHandler(
             put(CalendarContract.Events.DTEND, endMillis)
             put(CalendarContract.Events.TITLE, title)
             put(CalendarContract.Events.DESCRIPTION, description)
-            put(CalendarContract.Events.CALENDAR_ID, 1) // Default primary calendar
+            put(CalendarContract.Events.CALENDAR_ID, writableCalendarId())
             put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
         }
 
         val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
-        val eventId = uri?.lastPathSegment ?: "unknown"
+            ?: throw IllegalStateException("Calendar provider did not create the event")
+        val eventId = uri.lastPathSegment
+            ?: throw IllegalStateException("Calendar provider returned no event ID")
 
         buildJsonObject {
             put("event_id", eventId)
             put("title", title)
             put("start_time", startTime)
             put("status", "created")
+        }
+    }
+
+    private fun writableCalendarId(): Long {
+        val projection = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+            CalendarContract.Calendars.IS_PRIMARY,
+        )
+        val selection = "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
+        val args = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
+        val sortOrder = "${CalendarContract.Calendars.IS_PRIMARY} DESC, ${CalendarContract.Calendars._ID} ASC"
+        val cursor = context.contentResolver.query(
+            CalendarContract.Calendars.CONTENT_URI,
+            projection,
+            selection,
+            args,
+            sortOrder,
+        ) ?: throw IllegalStateException("No writable calendar is available")
+
+        return cursor.use {
+            if (!it.moveToFirst()) throw IllegalStateException("No writable calendar is available")
+            it.getLong(it.getColumnIndexOrThrow(CalendarContract.Calendars._ID))
         }
     }
 

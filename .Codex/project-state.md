@@ -1,5 +1,14 @@
 # AURA project state
 
+## Verified Audit Findings Fixes (2026-10-03) — DELIVERED
+
+- Confirmed findings from `AURA_COMPREHENSIVE_SYSTEMS_AUDIT_2026.md` are being fixed in place across Python services and Android companion code. Static false positives / behavior explicitly supported by the current implementation remain untouched.
+- Provider failover now advances across independently configured providers on account quota exhaustion. Task-routed conversation follow-ups preserve task/context and the phone egress route carries the same Luna grounding as the initial turn.
+- Android fixes cover repeating alarms, writable calendar selection and truthful insert results, missing SMS service, API 34 full-screen-intent access, voice locale/focus/temp-file/silence handling, ChatGPT WebView renderer recovery, durable accessibility polling, secure credential migration, and service teardown.
+- SQLite foreign keys are enabled on each connection; proactive ticks are serialized; the daemon dispatches ready durable tasks through the configured ToolExecutor.
+- Verification: 355 targeted Python tests passed; Android `:app:testDebugUnitTest` and `:app:assembleDebug` passed; APK installed successfully on the paired OPPO Reno6 5G. Diff whitespace review passed with CRLF handled as end-of-line whitespace. No post-install app interaction or server deployment was performed.
+- Android settings version 7 clears credentials embedded in older builds; users must enter rotated credentials again. Actual rotation must occur through the server/provider account outside this code change.
+
 ## Comprehensive Codebase Audit, Stream Truncation, Persona Integrity, Heartbeat Sync & Ledger Continuity (2026-10-03)
 1. **Stream Truncation & DOM Stillness Invariants (`ChatGPTWebViewBridge.kt`, `ChatGPTWebClient.kt`)**:
    - Resolved mid-stream truncation: increased stillness idle ticks from 8 (640ms) to 30 (~2.4s) and verified send button reappearance before declaring stream completion.

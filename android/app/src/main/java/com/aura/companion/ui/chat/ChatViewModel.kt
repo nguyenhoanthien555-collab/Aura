@@ -555,8 +555,10 @@ class ChatViewModel(
             // on the phone goes into the agent loop. Deciding this needs
             // a server round-trip, so it happens here rather than in
             // `send` itself, which is not suspending.
-            if (attachedImageB64 == null && wantsDeviceAction(messageText) && startAgentTask(messageText)) {
-                return@launch
+            if (attachedImageB64 == null) {
+                val deviceAction = wantsDeviceAction(messageText, outgoing.id)
+                    ?: return@launch
+                if (deviceAction && startAgentTask(messageText)) return@launch
             }
 
             val slowNotice = launch {
@@ -662,7 +664,7 @@ class ChatViewModel(
      * server the loop is about to need would fail later and less
      * clearly.
      */
-    private suspend fun wantsDeviceAction(text: String): Boolean {
+    private suspend fun wantsDeviceAction(text: String, outgoingId: String): Boolean? {
 
         if (!AuraAccessibilityService.isEnabled()) return false
 
@@ -671,7 +673,22 @@ class ChatViewModel(
 
         return when (val result = repository.send(text, IntentRouter.PROBE_CONTEXT)) {
             is AuraResult.Ok -> IntentRouter.isAction(result.value.reply)
-            is AuraResult.Failed -> false
+            is AuraResult.Failed -> {
+                if (result.error is AuraError.RateLimited || result.error is AuraError.Unauthorized) {
+                    _state.update { current ->
+                        current.copy(
+                            messages = current.messages.map {
+                                if (it.id == outgoingId) it.copy(failed = true) else it
+                            },
+                            isSending = false,
+                            error = result.error,
+                        )
+                    }
+                    null
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -1031,8 +1048,9 @@ class ChatViewModel(
                     send()
                 }
             },
-            onError = { _ ->
-                // In hands-free loop, if timeout occurs on silence, gently resume listening if still active
+            onError = { _ -> },
+            onSilenceTimeout = {
+                // Resume the hands-free loop after a genuine silence callback.
                 if (_state.value.isHandsFreeMode && !_state.value.isSpeaking && !_state.value.isSending) {
                     viewModelScope.launch {
                         delay(600L)
@@ -1041,7 +1059,7 @@ class ChatViewModel(
                         }
                     }
                 }
-            }
+            },
         )
     }
 

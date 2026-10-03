@@ -2751,6 +2751,25 @@ class TaskRuntime:
         """
         return self.workers.submit(task_id, executor, interactive=interactive)
 
+    def run_all_ready_steps(self, executor: ToolExecutor) -> int:
+        """Dispatch ready durable tasks without replaying already-running work."""
+        if executor is None:
+            return 0
+
+        dispatched = 0
+        for task in self.list_active_tasks():
+            if task.status not in {
+                TaskStatus.CREATED.value,
+                TaskStatus.PENDING.value,
+                TaskStatus.READY.value,
+            }:
+                continue
+            if self.workers.is_running(task.task_id):
+                continue
+            self.execute_compound_task_async(task.task_id, executor)
+            dispatched += 1
+        return dispatched
+
     def resume_all_active(self, executor: ToolExecutor) -> List[DurableTask]:
         """
         On restart:

@@ -1,5 +1,11 @@
 # Architectural decisions
 
+## 2026-10-03 verified audit fixes
+
+- **Provider account quota failover**: `FallbackProvider` may continue to the next separately configured provider after an account/project quota failure. The exhausted provider receives its normal cooldown and diagnostic classification; account limits do not disable independent fallbacks.
+- **Phone egress across tool rounds**: Initial and tool follow-up generations in a `chatgpt_web` conversation use the phone tunnel. `ConversationManager._resolve_tools` accepts an optional generator override while preserving turn task and context; both paths apply the same identity/response grounding.
+- **Credential cleanup**: Settings version 7 removes legacy embedded auth/session credentials during migration and no longer reseeds or resurrects them. Rotated values must be re-entered by the owner; rotation itself is an external account operation.
+
 ## 2026-10-02 MCP Gateway & ChatGPT Main Brain Architecture
 
 - **MCP Gateway Topology**: Aura Cloud serves as an MCP (Model Context Protocol 2024-11-05) Gateway exposing tools across PC, Workspace, Memory, and Android Companion via JSON-RPC 2.0 (`POST /api/mcp`) and Server-Sent Events (`GET /api/mcp/sse`).
