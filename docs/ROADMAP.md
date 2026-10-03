@@ -1,5 +1,10 @@
 # Roadmap
 
+> **Current delivery tracker:** AgentJev phase status, next actions, blockers,
+> and rollout gates are maintained in [`.Codex/roadmap.md`](../.Codex/roadmap.md).
+> This document below records Aura's broader historical product roadmap; its
+> older phase list is not the current AgentJev rollout status.
+
 Where Aura has been and where she is going. Sections are numbered as they
 were specified in the original brief; the numbering is kept even where the
 work landed out of order, because the tests and commit messages reference

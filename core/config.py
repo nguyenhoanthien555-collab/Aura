@@ -589,6 +589,16 @@ DEFAULT_CONFIG = {
             "duplicate_window_seconds": 1800,
         },
     },
+
+    "agentjev": {
+        # AgentJev System One decision routing & tool orchestration
+        "enabled": False,
+        "endpoint": "http://127.0.0.1:8149",
+        "timeout": 5.0,
+        "confidence_threshold": 0.60,
+        "margin_threshold": 0.10,
+        "mcp_only": False,
+    },
 }
 
 

@@ -17,7 +17,6 @@ capability health, timeouts, audit logs, and canonical Evidence generation.
 
 import asyncio
 import json
-import secrets
 import time
 import uuid
 from typing import Any, Optional
@@ -42,13 +41,11 @@ _sse_lock = asyncio.Lock()
 
 def _authenticate_mcp_request(
     request: Request,
-    allow_query_token: bool = False,
-    token_query: Optional[str] = None,
 ) -> str:
     """
     Authenticate via Authorization header (mandatory for all POST/REST endpoints).
-    Query parameter token is strictly restricted to transports where headers cannot
-    be set (e.g. GET /api/mcp/sse).
+    Credentials are accepted only in the Authorization header. Query-string
+    credentials can leak through access logs, browser history, and referrers.
     Fails closed if auth_token is not configured unless AURA_ALLOW_INSECURE=1 is set.
     """
     if not settings.auth_token:
@@ -68,14 +65,6 @@ def _authenticate_mcp_request(
         except HTTPException:
             pass
 
-    # 2. Query token: strictly restricted to allow_query_token transports (e.g. GET /api/mcp/sse)
-    if allow_query_token and token_query:
-        candidate = token_query.strip()
-        if candidate.startswith("Bearer "):
-            candidate = candidate.split(" ", 1)[1].strip()
-        if secrets.compare_digest(candidate, settings.auth_token):
-            return candidate
-
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Unauthorized MCP request",
@@ -83,13 +72,56 @@ def _authenticate_mcp_request(
     )
 
 
+def is_jev_enabled() -> bool:
+    """Check if AgentJev tool orchestration is enabled via environment or config."""
+    import os
+    env_val = os.environ.get("AURA_JEV_ENABLED")
+    if env_val is not None:
+        return env_val.strip().lower() in ("1", "true", "yes")
+    try:
+        from core.config import load_config
+        cfg = load_config()
+        return bool(cfg.get("agentjev", {}).get("enabled", False))
+    except Exception:
+        return False
+
+
+def is_jev_mcp_only() -> bool:
+    """Check if MCP should only expose the unified JEV task tool to external callers (ChatGPT)."""
+    import os
+    env_val = os.environ.get("AURA_MCP_JEV_ONLY")
+    if env_val is not None:
+        return env_val.strip().lower() in ("1", "true", "yes")
+    try:
+        from core.config import load_config
+        cfg = load_config()
+        return bool(cfg.get("agentjev", {}).get("mcp_only", False))
+    except Exception:
+        return False
+
+
 def get_all_mcp_tools() -> list[ToolProtocol]:
     """
-    Collect all registered tools across PC, Workspace, Memory and Android bodies.
+    Collect registered tools across PC, Workspace, Memory and Android bodies.
     Deduplicates by tool name.
+    If AgentJev orchestration is enabled in MCP-only mode, returns strictly the
+    unified aura_jev_task entry point, protecting internal tool internals.
     """
+    if is_jev_mcp_only():
+        if not is_jev_enabled():
+            return []
+        from agent.jev.coordinator import AuraJevTaskTool
+        jev_tool = AuraJevTaskTool()
+        return [jev_tool]
+
     seen: set[str] = set()
     tools: list[ToolProtocol] = []
+
+    if is_jev_enabled():
+        from agent.jev.coordinator import AuraJevTaskTool
+        jev_tool = AuraJevTaskTool()
+        seen.add(jev_tool.name)
+        tools.append(jev_tool)
 
     # 1. Android device tools (via GatewayDeviceBridge)
     try:
@@ -133,6 +165,19 @@ def execute_mcp_tool(name: str, arguments: dict) -> ToolResult:
     """
     Execute a single tool through the authorized ToolExecutor gate.
     """
+    if is_jev_mcp_only():
+        if not is_jev_enabled():
+            raise PermissionError("MCP JEV-only mode is enabled while AgentJev is disabled")
+        if name != "aura_jev_task":
+            raise PermissionError("Only aura_jev_task is available in MCP JEV-only mode")
+    if name == "aura_jev_task" and not is_jev_enabled():
+        raise PermissionError("AgentJev task tool is disabled")
+
+    if name == "aura_jev_task":
+        from agent.jev.coordinator import AuraJevTaskTool
+        tool = AuraJevTaskTool()
+        return tool.execute(**arguments)
+
     if name.startswith("android."):
         from server.routes.device import get_device_executor
         executor = get_device_executor()
@@ -172,8 +217,28 @@ def _format_mcp_result(result: ToolResult) -> dict:
     """
     content = []
     status_val = getattr(result, "status", ToolStatus.SUCCESS.value if result.ok else ToolStatus.FAILED.value)
+    if hasattr(status_val, "value"):
+        status_val = status_val.value
 
-    if not result.ok:
+    data_dict = result.data if isinstance(result.data, dict) else {}
+    cid = data_dict.get("confirmation_id", "")
+    is_pending_confirmation = (
+        status_val == "PENDING_CONFIRMATION"
+        or data_dict.get("status") == "PENDING_CONFIRMATION"
+        or bool(cid and getattr(result, "error_code", None) == "CONFIRMATION_REQUIRED")
+    )
+
+    if is_pending_confirmation and cid:
+        cid = (result.data or {}).get("confirmation_id", "")
+        text_content = (
+            f"[AURA CONFIRMATION REQUIRED]\n"
+            f"Status: PENDING_CONFIRMATION\n"
+            f"Notice: {result.output or result.error}\n"
+            f"Confirmation ID: {cid}\n"
+            f"Session ID: {data_dict.get('session_id', '')}\n"
+            f"Instruction: Ask the user to confirm. To proceed, call aura_jev_task with confirmation_id='{cid}', session_id='{data_dict.get('session_id', '')}', and action='confirm'. To cancel, call with the same session_id and action='cancel'."
+        )
+    elif not result.ok:
         err_code = getattr(result, "error_code", None) or "FAILED"
         err_msg = getattr(result, "error", None) or "Tool execution failed"
         text_content = (
@@ -293,6 +358,13 @@ def handle_jsonrpc_request(req_data: dict) -> dict:
                 "error": {"code": -32602, "message": "Invalid params: 'name' is required"},
             }
 
+        if is_jev_mcp_only() and (not is_jev_enabled() or tool_name != "aura_jev_task"):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": "Tool unavailable in MCP JEV-only mode"},
+            }
+
         try:
             result = execute_mcp_tool(tool_name, arguments)
             call_result = _format_mcp_result(result)
@@ -331,7 +403,7 @@ async def mcp_direct_jsonrpc(
     """
     Direct JSON-RPC 2.0 endpoint for MCP callers (ChatGPT, Claude, bridges).
     """
-    _authenticate_mcp_request(request, allow_query_token=False)
+    _authenticate_mcp_request(request)
     try:
         body = await request.json()
     except Exception:
@@ -356,7 +428,7 @@ async def mcp_list_tools_rest(
     """
     REST endpoint returning MCP-formatted tool catalogue.
     """
-    _authenticate_mcp_request(request, allow_query_token=False)
+    _authenticate_mcp_request(request)
     tools = get_all_mcp_tools()
     return {
         "tools": mcp_export(tools),
@@ -367,12 +439,11 @@ async def mcp_list_tools_rest(
 @router.get("/sse")
 async def mcp_sse_transport(
     request: Request,
-    token: Optional[str] = Query(None),
 ):
     """
     Server-Sent Events transport endpoint for standard MCP SSE clients.
     """
-    _authenticate_mcp_request(request, allow_query_token=True, token_query=token)
+    _authenticate_mcp_request(request)
 
     session_id = uuid.uuid4().hex
     queue: asyncio.Queue = asyncio.Queue()
@@ -429,7 +500,7 @@ async def mcp_sse_post_message(
     Endpoint for SSE clients to POST their JSON-RPC requests.
     Responses are pushed back through the open SSE stream.
     """
-    _authenticate_mcp_request(request, allow_query_token=False)
+    _authenticate_mcp_request(request)
 
     now = time.time()
     async with _sse_lock:

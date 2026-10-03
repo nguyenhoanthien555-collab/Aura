@@ -1,5 +1,26 @@
 # AURA project state
 
+## Current status — AgentJev integration is implementation-only and not rollout-ready
+
+The active phase tracker and release gates are in `.Codex/roadmap.md`; the
+master technical specification remains `AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md`.
+
+The AgentJev adapter/coordinator/MCP implementation is under audit and hardening. `agentjev.enabled` and MCP-only mode are false. JEV/MCP/settings-fixture targeted verification passes 65 tests. Post-fix offline registry/schema checks passed for dev and calibration candidates without a service request or tool execution. The full Python suite reports 4,087 passed, 3 skipped, 1 deselected, and 6 failures in unrelated character consistency, diagnostics trace, provider error visibility, memory prompt, and unknown-provider routing tests. A 20-case Aura evaluation draft has had local dev/calibration scoring on the owner's laptop (no Aura tools executed); a structured diagnostic mismatched high-impact candidate was false-accepted at the current 0.60 threshold. The natural-language builder selects the battery-health tool for the battery request, so this is a JEV diagnostic misclassification rather than evidence of a runtime misroute. Do not enable JEV routing.
+
+Security and protocol corrections reject hidden MCP tool calls, query-string credentials, malformed upstream decisions, ambiguous/compound candidate routing, and confirmation requests without the original session ID. A follow-up audit fixed `get_jev_coordinator()` overwriting its configured device/runtime executor router with a combined executor; a regression now verifies dispatch reaches the configured domain executor.
+
+Production rollout remains gated: draft labels need owner review; dev/calibration data is too small to set thresholds and recorded a dangerous false accept; holdout is untouched; the natural-language multi-candidate choice path is unreachable; durable decision-to-action ledger linkage, side-effect idempotency, in-flight cancellation, durable/authenticated-user-bound confirmation, and connector compatibility remain unverified or unimplemented. One RTX 4060 Laptop/CUDA 12.4 Windows combination is verified. The owner's separately launched AgentJev service is loopback-only at `127.0.0.1:8149`; Aura routing stays disabled.
+
+## Aura + AgentJev Tool Orchestration & MCP Integration (2026-10-03) — INITIAL IMPLEMENTATION
+
+- **Architectural Role**: Integrated AgentJev (`malevrigns/agent-jev`) as an advisory System One decision and candidate routing engine. Aura's `ToolExecutor` and `ToolPolicy` retain sole execution authority.
+- **Protocol & Adapter (`agent/jev/`)**: Protocol `agentjev.decision.v1`, loopback `/api/evaluate` and `/api/info`, bounded state, response validation, concurrency controls, and secret redaction.
+- **Candidate Construction (`agent/jev/candidate.py`)**: Deterministic supported-intent parsing with live registry schema checks, injection defense, and risk/confirmation derivation.
+- **Coordinator & MCP (`agent/jev/coordinator.py`, `server/routes/mcp.py`)**: Boolean/choice evaluation, confidence thresholds, pending confirmation, unified `aura_jev_task`, and optional JEV-only tool exposure.
+- **Operations docs**: `docs/ADR-AGENTJEV-TOOL-ORCHESTRATION.md` and `docs/AGENTJEV_WINDOWS_OPERATIONS.md`.
+- **Status correction**: This is an initial implementation only. It is not production-ready pending the Aura evaluation spike and the remaining blockers in `.Codex/current-task.md`.
+# AURA project state
+
 ## Verified Audit Findings Fixes (2026-10-03) — DELIVERED
 
 - Confirmed findings from `AURA_COMPREHENSIVE_SYSTEMS_AUDIT_2026.md` are being fixed in place across Python services and Android companion code. Static false positives / behavior explicitly supported by the current implementation remain untouched.

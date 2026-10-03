@@ -171,12 +171,14 @@ def test_mcp_endpoint_auth(client):
     resp = client.get("/api/mcp/tools?token=test-mcp-secret")
     assert resp.status_code == 401
 
-    # 6. SEC-AUTH-002: Strictly allow query token on transports with allow_query_token=True (e.g. GET /api/mcp/sse)
+    # 6. SEC-AUTH-002: Reject query credentials on SSE transports too.
     from fastapi import Request
     from server.routes.mcp import _authenticate_mcp_request
+    from fastapi import HTTPException
     req = Request({"type": "http", "headers": []})
-    tok = _authenticate_mcp_request(req, allow_query_token=True, token_query="test-mcp-secret")
-    assert tok == "test-mcp-secret"
+    with pytest.raises(HTTPException) as exc:
+        _authenticate_mcp_request(req)
+    assert exc.value.status_code == 401
 
 
 def test_mcp_auth_fail_closed(client, monkeypatch):

@@ -63,6 +63,14 @@
     "voice.tts.volume"
   ],
   "effective": {
+    "agentjev": {
+      "confidence_threshold": 0.6,
+      "enabled": false,
+      "endpoint": "http://127.0.0.1:8149",
+      "margin_threshold": 0.1,
+      "mcp_only": false,
+      "timeout": 5.0
+    },
     "app": {
       "name": "Aura",
       "version": "0.2.0"
@@ -275,7 +283,7 @@
       "anthropic": "",
       "cerebras": "",
       "chatgpt": "",
-      "chatgpt_web": "••••••••L2kw",
+      "chatgpt_web": "••••••••y0dQ",
       "custom": "",
       "deepseek": "",
       "gemini": "••••••••yiaw",

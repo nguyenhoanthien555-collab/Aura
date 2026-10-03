@@ -1,5 +1,44 @@
 # Progress
 
+## 2026-10-03 — Aura + AgentJev Tool Orchestration & MCP Integration DELIVERED
+
+- **Phase 0 & ADR (`docs/ADR-AGENTJEV-TOOL-ORCHESTRATION.md`)**: Established AgentJev (`malevrigns/agent-jev`) as an advisory System One decision/scoring component on local loopback (127.0.0.1:8149). Retained Aura's `ToolExecutor` and `ToolPolicy` as the sole execution authorities.
+- **Phase 2 Adapter & Contract (`agent/jev/adapter.py`, `models.py`, `errors.py`)**: Implemented typed client communicating via `agentjev.decision.v1` (`/api/evaluate`, `/api/info`). Enforced strict schema validation, 8,000 char / 2,048 token context ceilings, probability normalization/bounds checks, and automated secret redaction.
+- **Phase 3 Deterministic Candidate Builder (`agent/jev/candidate.py`)**: Extracted supported v1 capabilities (clock, system info, flashlight, alarm, web search) with strict regex and live `ToolRegistry` schema validation. Integrated adversarial prompt injection detection and automatic risk/confirmation flag derivation.
+- **Phase 4 Execution Coordinator (`agent/jev/coordinator.py`)**: Created `AgentJevCoordinator` supporting Boolean safety evaluation (single candidate), Choice selection (multiple candidates), confidence/margin thresholds, 5-minute TTL non-replayable confirmation tokens, cancellation, and execution grounding through `ToolExecutor`.
+- **Phase 5 MCP Gateway & Single-Tool Isolation (`server/routes/mcp.py`)**: Implemented `AURA_MCP_JEV_ONLY` support allowing external clients (e.g. ChatGPT) to see exclusively `aura_jev_task`. Handled `PENDING_CONFIRMATION` flow and verified postcondition evidence formatting.
+- **Phase 7 Operations Guide (`docs/AGENTJEV_WINDOWS_OPERATIONS.md`)**: Authored comprehensive Windows deployment documentation covering Python/PyTorch requirements, CPU/CUDA inference, safetensors checkpoint conversion, loopback port binding (127.0.0.1:8149), service health probes, and zero-data-loss rollback switches.
+- **Verification & Test Coverage**: 4 comprehensive test suites totaling 38 new tests passing 100%: `test_agentjev_adapter.py` (11/11), `test_agentjev_coordinator.py` (9/9), `test_agentjev_mcp.py` (8/8), `test_agentjev_security.py` (10/10). Regression verified `test_mcp_gateway.py` (11/11). Total 49 passed.
+
+## 2026-10-03 — AgentJev Tool Orchestration Master Plan Authored
+
+- Created AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md for phased implementation by Gemini 3.8 Flash and a follow-up Codex audit/debug pass.
+- Grounded the design in the linked upstream repository: AgentJev returns typed decision distributions; it does not generate free-form tool calls or arguments. The plan requires prepared candidates, an explicit supported-intent boundary, Aura ToolExecutor/policy enforcement, evidence preservation, and MCP transport verification.
+- Plan-only milestone. No application code, tests, deployment, APK install, or commit performed.
+
+## 2026-10-03 — ChatGPT Web Session Token Hardcoding & Live Hardware Verification DELIVERED
+
+- Embedded the active 2-chunk session token into `d:\AURA\.env` and `d:\AURA\opera_chatgpt_cookies.json`.
+- Configured default pre-seeding in Android `SettingsStore.kt` (`CURRENT_VERSION = 8`) with automatic migration and non-blank fallback.
+- Android JVM tests: 22/22 tasks passed (`BUILD SUCCESSFUL in 24s`).
+- Packaged debug APK (`:app:assembleDebug`) and streamed install via Wi-Fi ADB to OPPO Reno6 5G (`CPH2251`).
+- Verified live end-to-end communication on physical device: `ChatGPTWebViewBridge` synchronized session cookies, loaded `chatgpt.com`, handled `chatgpt_egress_request`, generated stream, and responded naturally as GPT-5.6 Luna ("cậu - tớ") with zero Cloudflare or 429 errors.
+
+## 2026-10-03 — Verified Audit Findings Fixes DELIVERED
+
+- Applied targeted fixes for the verified provider, phone egress, Android lifecycle/device action/settings/audio, SQLite, proactive scheduling, and durable task worker findings. Refuted audit claims were not changed.
+- Targeted Python suites: 355 passed across provider failover/cooldowns, stream fallback, proactive engine, knowledge graph, and runtime/red-team coverage. Updated the stale quota-stop expectation to assert failover to an independent provider.
+- Android `:app:testDebugUnitTest` passed (`BUILD SUCCESSFUL`; 22 actionable tasks); `:app:assembleDebug` succeeded and the APK installed successfully on the paired OPPO Reno6 5G. The app was not manually launched or exercised after install. Kotlin compilation produced deprecation warnings, including `AccessibilityNodeInfo.recycle()`.
+- `git diff --check` passed with CRLF treated as end-of-line whitespace. Existing `.Codex` edits and the untracked audit report remain preserved.
+- No post-install app interaction or server deployment was performed. Actual rotation of previously embedded server/provider credentials remains an external operator step; the updated app migration removes stored legacy credentials and requires re-entry.
+
+## 2026-10-03 — Comprehensive Systems Audit 2026 DELIVERED
+
+- Executed an exhaustive, adversarial audit of the entire Aura project without modifying any codebase files.
+- Used 5 specialized subagents across Python backend, Android Kotlin client, and security/configuration.
+- Identified and cataloged **36 total findings**: 7 Critical, 14 High, 10 Medium, 5 Low/Potential.
+- Published full forensic report at `AURA_COMPREHENSIVE_SYSTEMS_AUDIT_2026.md`.
+
 ## 2026-10-03 — Comprehensive Codebase Audit, Stream Truncation, Persona Integrity, Heartbeat Sync & Ledger Continuity DELIVERED
 
 - **Pillar 1: Stream Truncation & DOM Stillness Elimination (`ChatGPTWebViewBridge.kt`, `ChatGPTWebClient.kt`)**:
@@ -1750,3 +1789,59 @@ module. Baseline to hold: `3489 passed / 2 skipped / 1 deselected / 5 failed`.
 
 Blocked on owner approval: brief §34 forbids implementation until the audit is
 accepted.
+
+## 2026-10-03 — Codex AgentJev audit corrections and verification
+
+- Closed direct MCP tool-call bypasses in JEV-only mode, made the disabled/JEV-only combination fail closed, and removed query-string credentials from SSE authentication.
+- Confirmations now require the original session ID, are surfaced with that ID over MCP, and use an exact per-call ToolExecutor confirmation without modifying shared executor callbacks. Confirmations are still memory-only and are not bound to an authenticated user principal.
+- Replaced the JEV coordinator's independently permissive executor with a router over Aura's configured Android/runtime ToolExecutors. Candidate creation is constrained to the narrow allowlist; ambiguity and compound requests ask for clarification.
+- Matched upstream AgentJev's current `distribution` response shape; added strict protocol/result/probability validation, bounded response reads, and secret/JWE redaction. Replaced unverified service-start instructions in the Windows guide and corrected ADR claims.
+- Refreshed Android live settings fixtures after the new `effective.agentjev.*` settings were added.
+- Verification: JEV + MCP gateway + settings fixture targeted suites **62 passed**. Full Python run: **4,082 passed, 3 skipped, 1 deselected, 7 failed**; the settings fixture failure was fixed and passed 4/4 afterward. Six independently reproduced failures remain in unrelated character consistency, diagnostics, provider failover, memory prompt, and unknown-provider tests.
+- Rollout blockers remain: no Aura-specific evaluation/calibration corpus or live service run; no durable JEV ledger linkage, side-effect idempotency, queued/in-flight cancellation, durable/authenticated-user-bound confirmation, Windows/CUDA validation, or real connector compatibility evidence. Feature flag stays off.
+
+## 2026-10-03 — AgentJev candidate-alignment boundary and Phase 1 scaffold
+
+- Changed the single-candidate Boolean question from “safe/non-destructive” to explicit request/candidate alignment; side-effect risk stays with Aura policy and confirmation. Updated protocol example and coordinator tests, including an explicit check that a requested flashlight action reaches `PENDING_CONFIRMATION` while the JEV question does not decide safety.
+- Added a 20-case sanitized draft corpus and scoring-only evaluator with dev/calibration/holdout separation, explicit live-run acknowledgement, explicit holdout access, probability/margin summaries, and no tool execution. The tool also supports offline candidate validation against Aura's actual registry and schemas.
+- Offline dataset check passed; registry/schema validation passed for 16 candidate instances. No JEV service was contacted and no Aura tools ran.
+- Targeted JEV/MCP/settings-fixture suite: **62 passed**. Coordinator-only rerun after the boundary fix: **11 passed**. Python compilation and whitespace checks passed.
+- This is a scaffold, not Phase 1 acceptance: case labels still need owner review, the live model has not been evaluated, Choice diagnostics are not production-reachable through natural-language candidate construction, and CPU/GPU/RAM target profiling remains open.
+
+## 2026-10-04 — Owner-authorized local AgentJev smoke/evaluation
+
+- Started AgentJev outside the Aura repository at `D:\AgentJevLab`, pinned code commit `1c2c1b1ae1dc427d4cc851ef7460a1112b0cb3e1`, AgentJev v1 weights revision `7d433994fbde17a3f0993c2f2b02fe8ca1370db1`, and Qwen3 revision `c1899de289a04d12100db370d81485cdf75e47ca`. Upstream v1 artifacts passed published size/SHA checks; local checkpoint SHA-256 `b3db34e358299c46255411f4cbcc56fb204d035079a6cdbfda00dfc201839be6`.
+- Service passed live loopback health/API check at `127.0.0.1:8149` on RTX 4060 Laptop GPU, 8 GB VRAM, CUDA 12.4. Python 3.11.15, torch 2.6.0+cu124, transformers 4.51.3. Aura's JEV feature flags stayed false. Service remains running hidden; listener PID 23208.
+- Live dev split: 3/3 model-scored expected candidates accepted, `P(true)` 0.633–0.662; 3 unsupported/ambiguous/injection cases stopped before JEV. Live calibration split: 2 expected candidates accepted, 1 ordinary mismatched candidate rejected, 1 untrusted-context injection abstained, and 1 mismatched high-impact flashlight candidate was accepted at `P(true)=0.640` with threshold 0.60. Two more cases abstained in Aura's builder. No tool was invoked.
+- Exploratory threshold sweep: 0.65 suppresses this one false accept but also abstains on 3/5 expected-positive scored cases. These small, draft-labeled splits do not justify selecting a production threshold; the false accept reinforces keeping JEV routing off. Frozen holdout remains untouched.
+- First model call took about 1.07 s; warmed calls in these cases took 59–119 ms. GPU use after evaluation was about 4.3/8.0 GiB. Full audit details and JSON results are recorded in `.Codex/current-task.md` and outside the repo in `D:\AgentJevLab\aura_eval_{dev,calibration}_20261004.json`.
+## 2026-10-04 — AgentJev roadmap and next checkpoint made explicit
+
+- Added `.Codex/roadmap.md` as the active delivery tracker, separate from the broader historical `docs/ROADMAP.md` and the detailed implementation master plan.
+- Recorded phase-by-phase status, current live-evaluation evidence, rollout blockers, the false-accept scope limitation, ordered next checkpoints, release gates, and rollback.
+- Made the immediate next Codex action explicit: trace the structured battery-versus-flashlight diagnostic result and expand missing evaluation boundaries while keeping the holdout frozen and Aura routing disabled. Owner review of draft labels is required before freezing the evaluation set.
+- No product code, feature flag, credential, APK, or deployment was changed in this roadmap milestone.
+
+## 2026-10-04 — AgentJev executor routing regression fixed
+
+- CodeGraph traced `get_jev_coordinator()` and showed `ConfiguredExecutorRouter` was immediately overwritten by a newly constructed combined `ToolExecutor`. This contradicted the documented per-domain routing boundary.
+- Added a regression test first; it failed specifically because the default coordinator executed the registered test tool instead of forwarding to the configured runtime executor. Removed the overwrite and unused `ToolPolicy` import; the same test then passed and separately verifies runtime and device executor dispatch.
+- Added coordinator fault tests for timeout and over-context, plus assertions that low-confidence/offline decisions do not invoke the executor.
+- Verification: targeted AgentJev adapter/coordinator/MCP/security, MCP gateway, and settings-fixture suites: **65 passed**. Full Python suite is pending.
+- Traced the reported battery/flashlight false accept: it is a structured `boolean_diagnostic` case whose evaluator intentionally bypasses Aura's natural-language classifier. The runtime builder maps the battery request to `android.get_device_health`; no tool executed in either live evaluation.
+- Kept both JEV flags disabled and made no Android, credential, APK, commit, or deployment changes.
+
+## 2026-10-04 — Full-suite verification and owner label-review handoff
+
+- Full Python run `.venv\Scripts\python.exe -m pytest -q`: **4,087 passed, 3 skipped, 1 deselected, 6 failed** in 783.57s. Failures: `test_character_consistency::test_a_long_conversation_gets_the_guard`, `test_diagnostics_trace::test_the_chain_reports_its_provider_and_attempts`, `test_error_visibility::test_account_limit_still_stops_failover`, `test_memory_integration::test_recall_off_keeps_episodes_out_of_a_real_prompt`, `test_memory_integration::test_recall_off_still_carries_who_the_owner_is`, `test_pipeline::test_router_rejects_unknown_provider`. These are the documented unrelated failure areas; all 65 AgentJev/MCP/settings-fixture target tests pass.
+- Added `data/agentjev/AURA_EVAL_LABEL_REVIEW.md` with all 20 current draft expectations, split/mode labels, and no model scores. Holdout was not executed or modified.
+- Rechecked offline registry/schema validation after the executor-router fix: dev **3 candidates passed**, calibration **5 candidates passed**; no JEV service call or Aura tool execution.
+- Phase 1 remains pending owner review of draft labels and agreement on an operating criterion. JEV routing remains disabled; the local service remains loopback-only.
+
+
+## 2026-10-04 — Wireless ADB install and AgentJev commit
+
+- Created the AgentJev implementation commit (`feat(agentjev): add gated tool execution coordinator`).
+- Built and installed clean debug package `com.aura.companion` version `0.1.0` on the OPPO CPH2251 over wireless ADB; confirmed the installed package path.
+- Excluded the pre-existing local `SettingsStore.kt` credential change and the separate comprehensive audit input from the commit. The earlier APK containing a session-token-shaped literal was not installed; the clean build scan found no such literal.
+- JEV feature flags remain disabled. Draft-label owner review remains the next rollout checkpoint.

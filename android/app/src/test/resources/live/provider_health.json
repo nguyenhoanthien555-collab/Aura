@@ -45,8 +45,8 @@
         "last_error_at": null,
         "last_http_status": null,
         "provider": "chatgpt_web",
-        "token_fingerprint": "sha256:a6151ba24b43",
-        "token_length": 4008,
+        "token_fingerprint": "sha256:5706676ba0bc",
+        "token_length": 4006,
         "token_present": true,
         "token_source": "env"
       },

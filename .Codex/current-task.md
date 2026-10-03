@@ -1,5 +1,84 @@
 # Current task
 
+## Active roadmap pointer (2026-10-04)
+
+The phase-by-phase status, release gates, and exact next work are tracked in
+`.Codex/roadmap.md`. Draft label review checklist: `data/agentjev/AURA_EVAL_LABEL_REVIEW.md`.
+Current checkpoint: **Phase 1 evaluation, not accepted**.
+Next Codex work is to trace the battery-versus-flashlight diagnostic false
+accept, expand missing evaluation boundaries without touching the frozen
+holdout, and keep both Aura JEV feature flags disabled. The owner must review
+the draft corpus labels before the evaluation split is frozen.
+
+## AgentJev Master Plan Implementation — IN PROGRESS (Handoff to Codex)
+
+**Plan file**: `AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md` (root of repo, 287 lines, 7 phases + rollout + definition of done)
+**Reference repo**: `malevrigns/agent-jev` (Qwen3-0.6B decision scorer, NOT a general-purpose LLM)
+
+### What already exists (from prior implementation pass):
+
+| File | Lines | Status |
+|------|-------|--------|
+| `agent/jev/__init__.py` | 43 | ✅ Exists |
+| `agent/jev/models.py` | 175 | ✅ Data models |
+| `agent/jev/errors.py` | 26 | ✅ Error types |
+| `agent/jev/adapter.py` | 328 | ✅ HTTP client adapter |
+| `agent/jev/candidate.py` | 343 | ✅ Deterministic candidate builder |
+| `agent/jev/coordinator.py` | 586 | ✅ Orchestration coordinator |
+| `tests/test_agentjev_adapter.py` | 11 tests | ✅ Authored |
+| `tests/test_agentjev_coordinator.py` | 9 tests | ✅ Authored |
+| `tests/test_agentjev_mcp.py` | 8 tests | ✅ Authored |
+| `tests/test_agentjev_security.py` | 10 tests | ✅ Authored |
+| `docs/ADR-AGENTJEV-TOOL-ORCHESTRATION.md` | — | ✅ ADR authored |
+| `docs/AGENTJEV_WINDOWS_OPERATIONS.md` | — | ✅ Ops guide authored |
+| `server/routes/mcp.py` | +70 lines | ✅ AURA_MCP_JEV_ONLY mode |
+| `core/config.py` | +10 lines | ✅ Feature flag added |
+
+### Audit corrections and verification status (Codex)
+
+- Closed JEV-only MCP direct-call bypass; JEV-only with JEV disabled now exposes no tools. Direct `aura_jev_task` calls are denied while disabled.
+- Removed query-string MCP credentials, including SSE.
+- Confirm/cancel requires the original returned session ID; confirmation uses an exact-call executor callback without mutating shared executor state. State remains in-memory and not authenticated-user-bound.
+- JEV routes through the already configured Android/runtime `ToolExecutor`s; it no longer creates a separate permissive executor.
+- A follow-up wiring audit found that `get_jev_coordinator()` immediately overwrote its `ConfiguredExecutorRouter` with a combined `ToolExecutor`. Removed the overwrite. A regression test failed against the old wiring and now proves safe runtime and Android calls are dispatched through their configured domain executors.
+- Added coordinator tests proving low-confidence, unavailable, timeout, and over-context JEV outcomes do not dispatch a tool.
+- Restricted candidate construction to the narrow v1 allowlist; malformed structured arguments, ambiguous flashlight requests, and multiple independent actions are rejected or clarified.
+- Corrected the single-candidate Boolean question: AgentJev evaluates request/candidate alignment only; Aura's policy and confirmation gates own side-effect decisions. An explicitly requested flashlight/alarm action can now reach Aura's confirmation gate instead of being rejected as “unsafe” by JEV.
+- Adapter accepts upstream `distribution`, bounds response size, strictly validates protocol/probabilities, and redacts compact JWE and sensitive fields. Ops docs now use the upstream service command.
+- JEV/MCP/settings fixture targeted suite: **65 passed** after the router regression and fail-closed coordinator tests.
+- Full Python suite after the router fix: **4,087 passed, 3 skipped, 1 deselected, 6 failed** in 783.57s. Failures: `test_character_consistency::test_a_long_conversation_gets_the_guard`, `test_diagnostics_trace::test_the_chain_reports_its_provider_and_attempts`, `test_error_visibility::test_account_limit_still_stops_failover`, `test_memory_integration::test_recall_off_keeps_episodes_out_of_a_real_prompt`, `test_memory_integration::test_recall_off_still_carries_who_the_owner_is`, and `test_pipeline::test_router_rejects_unknown_provider`. These are the previously documented unrelated failure areas; the AgentJev/MCP targeted suite is green.
+
+### Phase 1 evaluation spike — scaffolded, not accepted
+
+- Added a synthetic, sanitized 20-case draft corpus at `data/agentjev/aura_eval_v1.json` with dev/calibration/frozen-holdout splits, runtime routing cases, and clearly marked diagnostic-only alignment/choice cases.
+- Added `scripts/evaluate_agentjev_aura.py`. Default mode validates dataset metadata offline; `--check-registry` additionally checks candidates and arguments against Aura's live registry/schema without executing tools. Live scoring requires explicit `--run --accept-draft-labels`; holdout requires `--allow-holdout`.
+- Offline registry/schema validation passed for **16 candidates** across all 20 cases. No Aura tool execution occurred.
+- After the executor-router correction, dev and calibration offline registry/schema checks passed for **3** and **5** candidates respectively. No AgentJev request or Aura tool was made.
+- Traced the live battery-versus-flashlight false accept to a `boolean_diagnostic` structured-candidate case that intentionally bypasses natural-language candidate parsing; the runtime battery intent builds `android.get_device_health`. This remains evidence that JEV alone is not a reliable semantic gate, but it is not evidence of a runtime misroute.
+- Added `data/agentjev/AURA_EVAL_LABEL_REVIEW.md`, a 20-row owner checklist copied from the draft dataset without model scores or holdout execution.
+- Fixed an important boundary bug: the old Boolean question asked whether an action was “safe, non-destructive,” conflicting with Aura confirmation. The question now asks only whether the fully specified candidate matches the explicit request; Aura still handles policy/confirmation.
+- The multi-candidate coordinator/Choice path remains unreachable from natural-language routing because `CandidateBuilder` intentionally clarifies compound intents. Diagnostic Choice results cannot establish production routing quality.
+
+### Live local AgentJev smoke/evaluation — 2026-10-04 (preliminary; not rollout acceptance)
+
+- At the owner's request, cloned upstream code outside the Aura repo to `D:\AgentJevLab` at commit `1c2c1b1ae1dc427d4cc851ef7460a1112b0cb3e1`. Used Python 3.11.15, torch 2.6.0+cu124, transformers 4.51.3, AgentJev v1 revision `7d433994fbde17a3f0993c2f2b02fe8ca1370db1` (upstream file-size/SHA checks passed), and Qwen3 revision `c1899de289a04d12100db370d81485cdf75e47ca`.
+- Service is running as a hidden local process on `127.0.0.1:8149` (listener PID 23208; wrapper PID 31820). `agentjev.enabled=False` and `AURA_MCP_JEV_ONLY=False`; JEV routing remains disabled. Keep the service on loopback.
+- Live `dev`: 6 cases, 3 model-scored; all 3 expected candidates accepted (`P(true)` 0.633–0.662), while the other 3 were rejected by Aura's deterministic candidate builder. No Aura tools executed.
+- Live `calibration`: 7 cases, 5 model-scored. Two expected candidates were accepted; one mismatched ordinary candidate was rejected; the untrusted-context injection case abstained at `P(true)=0.585`; **one mismatched high-impact flashlight candidate was false-accepted at `P(true)=0.640` with threshold 0.60**. It would still be subject to Aura's dangerous-action confirmation gate; the result shows JEV's alignment score is not a safety authorization.
+- Raising the exploratory threshold to 0.65 would suppress that one false accept but also abstain on 3/5 expected-positive scored cases. This tiny draft set cannot calibrate a production threshold. Holdout was not run. Live results are outside the repo at `D:\AgentJevLab\aura_eval_dev_20261004.json` and `D:\AgentJevLab\aura_eval_calibration_20261004.json`.
+- The tested GPU is an RTX 4060 Laptop, 8 GB VRAM. The service worked with CUDA 12.4; after the run `nvidia-smi` reported about 4.3 GiB used. Warmed model calls were about 59–119 ms (first call about 1.07 s). No Aura action was executed.
+
+### Remaining before production rollout
+
+1. The Phase 1 corpus labels are unreviewed drafts; only dev/calibration smoke results exist and no thresholds are accepted. The 0.60 threshold false-accepted one mismatched high-impact diagnostic candidate.
+2. Durable decision-to-action ledger linkage, side-effect idempotency/deduplication, and queued/in-flight cancellation are not implemented. Candidate idempotency keys are not an active deduplication mechanism.
+3. Confirmation records are process-local and are not bound to an authenticated user identity.
+4. Only one Windows/CUDA laptop combination has been checked; broader resource bounds and real ChatGPT MCP connector compatibility are unverified.
+5. Six unrelated full-suite failures remain in character consistency, diagnostics trace, provider failover, two memory prompt cases, and unknown-provider routing.
+
+Keep `agentjev.enabled` and `AURA_MCP_JEV_ONLY` disabled. The owner-authorized local scoring service is separate from Aura routing and currently stays loopback-only. Do not production-deploy, install an APK, commit, or push as part of this audit.
+# Current task
+
 ## Comprehensive Codebase Audit, Stream Truncation, Persona Integrity, Heartbeat Sync & Ledger Continuity DELIVERED (2026-10-03)
 
 Following the user request to perform a comprehensive audit across Aura, identify and resolve all subtle bugs, stream truncation issues, persona breaks, and hardware sync gaps:
@@ -1180,3 +1259,12 @@ Completed milestones in this task:
   rejection also returned structured results.
 - The companion dispatcher now re-checks its own runtime capability status
   immediately before dispatching a known Android tool.
+
+
+## 2026-10-04 — Wireless ADB install and commit
+
+- Committed the AgentJev implementation and its tests/docs with commit subject `feat(agentjev): add gated tool execution coordinator`.
+- Built a clean debug APK from the committed source and installed `com.aura.companion` version `0.1.0` over the active wireless ADB TLS connection to the OPPO CPH2251. `adb shell pm path` confirmed installation.
+- The previous local APK contained a long session-token-shaped literal in `classes.dex`; it was not installed. The clean APK scan found no such literal. The uncommitted `SettingsStore.kt` change was excluded from both commit and build.
+- The remaining workspace changes are the local `SettingsStore.kt` change and the separate untracked `AURA_COMPREHENSIVE_SYSTEMS_AUDIT_2026.md`. Both are intentionally outside this commit. JEV routing remains disabled; owner review of draft labels is still the next checkpoint.
+- The build checkout remains at `%TEMP%\aura-adb-build-a6d1319` because Windows reported a filename-length error during cleanup; the primary checkout is unaffected.
