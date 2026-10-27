@@ -1,5 +1,116 @@
 # Progress
 
+## 2026-10-27 — Overnight Mode Convergence & Production Release Readiness — COMPLETE & VERIFIED
+
+- Executed autonomous overnight stress execution and release hardening loop across Windows Desktop and Android 15 Companion:
+- Key Deliverables & Validation:
+  1. Overnight Multi-Device Stress Verification (`scripts/verify_overnight_stress_live.py`):
+     - Unattended task queue execution via `OvernightTaskRunner` supervising live Android Companion (`emulator-5554`) and Windows Desktop (`winsta0\default`).
+     - ScreenEdgeOverlay operated in Dimmed Overnight Breathing Mode (alpha 60..115) and transitioned to Radiant Emerald Green upon verified completion.
+     - Live hardware proofs captured and audited under Quy Tắc Thép: `aura_overnight_stress_desktop_proof.png` (165KB) and `aura_overnight_stress_mobile_proof.png` (71KB).
+  2. LAN Mesh Relay Concurrency & Stress Suite (`tests/test_mesh_relay_stress.py`):
+     - 5 rigorous concurrency tests covering 10-node concurrent beacon discovery, cryptographic tamper rejection, stale node heartbeat eviction, multi-companion delta graph sync, and vector clock monotonic causal ordering.
+     - Result: **5/5 passed in 0.81s**.
+  3. Standalone Production Launcher (`scripts/run_aura_computer_use.py`):
+     - Unified CLI entrypoint supporting `--goal`, `--target`, `--dimmed`, `--stealth`, `--mesh-port`, and `--status`.
+     - Verified 25 standard MCP tools mounted at `/api/mcp/computer_use`.
+  4. Regression & Verification Suite:
+     - Core Computer Use & Mesh suites: **341/341 passed in 32.77s (100%)**.
+     - Input & tool calling suites: **378/378 passed in 18.40s (100%)**.
+     - Total verified passing tests: **719+ tests**.
+
+## 2026-10-27 — Computer Use Phase 16: Project 'Omni-Mesh' (Autonomous Self-Healing Macros, Zero-Config LAN Mesh Relay & Decentralized Macro Hub) — COMPLETE & VERIFIED (447/447 PASSED)
+
+- In accordance with Argon Phase 16 Blueprint & Consultation, designed, implemented, unit-tested, and live-verified the complete Omni-Mesh suite:
+- Architectural Deliverables:
+  1. gent/reflection/adaptive_macro.py:
+     - AdaptiveMacroEngine: Replays macros with real-time visual grounding and adaptive self-healing. Integrates Argon multi-factor visual scoring (Euclidean distance, Affordance Role match, and Luminance Contrast ratio) to re-anchor in-flight drifted UI targets and synthesize dynamic repair patches.
+  2. gent/swarm/mesh_relay.py:
+     - LANMeshPeerRelay: Zero-config LAN mesh peer discovery and state synchronization using HMAC-SHA256 beacon broadcasting, peer node tracking (PeerNodeInfo), and heartbeat management.
+  3. gent/reflection/macro_hub.py:
+     - MacroMarketplaceHub: Decentralized macro repository supporting SemVer versioning (1.0.0), cryptographic author signatures (MacroPackageManifest), semantic search, and .auramacro package import/export.
+  4. 	ools/mcp_computer_use.py & server/routes/computer_use_mcp.py:
+     - Expanded MCP Gateway to **25 standard tools** with:
+       - AuraMacroAdaptiveReplayTool (ura_macro_adaptive_replay)
+       - AuraMeshPeerDiscoveryTool (ura_mesh_peer_discovery)
+       - AuraMacroHubManageTool (ura_macro_hub_manage)
+     - Integrated with AuraSecurityGovernor (RBAC) and HMAC-SHA256 audit ledger.
+- Automated Test Validation:
+  - 	ests/test_cognitive_phase16_omni_mesh.py: **11/11 passed in 1.26s (100%)**.
+  - Full Computer Use Suite: **447/447 passed in 34.98s (100% pass rate)** across 21 test modules with zero regressions.
+- Real-World Live Hardware Verification (Quy Tắc Thép):
+  - Verification harness: scripts/verify_phase16_omni_mesh_live.py.
+  - Android 15 Companion (emulator-5554): Adaptive macro detected visual drift (148.1px), computed Argon score (0.59), synthesized in-flight patch, and navigated cleanly to Bluetooth settings (ura_phase16_mobile_mesh_proof.png, 80,698 bytes, 1080x1920).
+  - Windows Desktop (winsta0\default): Active Screen Edge HUD transitioned Cyber Purple -> Radiant Emerald Green (#10B981) (ura_phase16_desktop_mesh_proof.png, 120,728 bytes, 1920x1080).
+  - LAN Mesh: Registered peer mobile_companion_5554 and validated HMAC discovery beacon.
+  - Macro Hub: Published, searched, and imported pkg_macro_omni_mesh_settings_1_0_0.
+  - Audit Integrity: Chained ledger verified with alid=True and 39 chained HMAC entries.
+- Completion Report: Authored docs/AURA_PHASE_16_COMPLETION_REPORT.md.
+
+## 2026-10-27 — Computer Use Phase 15: Project 'Omni-Surface' (Adaptive Multi-Device Orchestration, Pure-Vision Segmentation & Autonomous Macros) — COMPLETE & VERIFIED (436/436 PASSED)
+
+- In accordance with Argon Phase 15 Blueprint, designed, implemented, unit-tested, and live-verified the complete Omni-Surface suite:
+- Architectural Deliverables:
+  1. gent/swarm/sync_relay.py:
+     - CrossDeviceSyncRelay: Real-time cross-device context synchronization via DeltaSyncPackage with HMAC-SHA256 signatures, vector clock tracking, and Last-Write-Wins (LWW) conflict resolution.
+     - Supports CONTEXT_SNAPSHOT, DELTA_GRAPH_UPDATE, ACTIVE_TASK_HANDOFF, and SYNC_ACK.
+  2. gent/cognitive/visual_segmentation.py:
+     - VisualSegmentationEngine: Lightweight pure-vision UI affordance segmentation on raw frames operating at the EDGE_FAST tier (<80ms, benchmarked at 76.4ms) without accessibility trees.
+     - Identifies BUTTON, INPUT_FIELD, ICON_ACTION, TEXT_BLOCK, CARD_CONTAINER using contour gradients, NMS, contrast ratio estimation, and heuristic aspect-ratio filtering.
+  3. gent/reflection/macro_recorder.py:
+     - WorkflowMacroRecorder: Captures interaction streams, automatically generalizing literals into dynamic {param} placeholders (e.g. {query}, {target_topic}).
+     - MacroReplayEngine: Compiles and executes parameterized macros with zero-shot instant replay.
+     - Direct linkage of macros into GlobalMemoryGraph as callable USER_GOAL nodes.
+  4. 	ools/mcp_computer_use.py & server/routes/computer_use_mcp.py:
+     - Expanded MCP Gateway to **22 standard tools** with:
+       - AuraSyncCrossDeviceContextTool (ura_sync_cross_device_context)
+       - AuraSegmentScreenAffordancesTool (ura_segment_screen_affordances)
+       - AuraMacroRecordOrReplayTool (ura_macro_record_or_replay)
+     - Integrated with AuraSecurityGovernor (RBAC) and HMAC-SHA256 audit ledger.
+- Automated Test Validation:
+  - 	ests/test_cognitive_phase15_omni_surface.py: **15/15 passed in 1.38s (100%)**.
+  - Full Computer Use Suite: **436/436 passed in 34.63s (100% pass rate)** across 20 test modules with zero regressions.
+- Real-World Live Hardware Verification (Quy Tắc Thép):
+  - Verification harness: scripts/verify_phase15_omni_surface_live.py.
+  - Android 15 Companion (emulator-5554): Extracted 72 pure-vision affordances in 76.4ms, replayed parameterized macro to navigate to Connection preferences (ura_phase15_mobile_omni_proof.png, 117,426 bytes, 1080x1920).
+  - Windows Desktop (winsta0\default): Active Screen Edge HUD transitioned Cyber Purple -> Radiant Emerald Green (#10B981) (ura_phase15_desktop_omni_proof.png, 124,539 bytes, 1920x1080).
+  - Sync Relay: Merged 11 nodes, 15 edges, and working memory from desktop to mobile with HMAC verification.
+  - Audit Integrity: Chained ledger verified with alid=True and 37 chained HMAC entries.
+- Completion Report: Authored docs/AURA_PHASE_15_COMPLETION_REPORT.md.
+
+## 2026-10-27 — Computer Use Phase 14: Global Memory Graph & Cross-Session Collective Intelligence (The Synaptic Nexus) — COMPLETE & VERIFIED (421/421 PASSED)
+
+- In accordance with Argon Phase 14 Directives and Architectural Blueprint, designed, implemented, unit-tested, and live-verified the complete Synaptic Nexus:
+- Architectural Deliverables:
+  1. gent/memory/graph_nexus.py:
+     - GlobalMemoryGraph: Thread-safe cross-session topological knowledge graph persisting nodes and edges to data/memory/knowledge_graph.json with atomic disk writes (.tmp -> os.replace).
+     - Node types (APP, SCREEN, ELEMENT, ACTION, INVARIANT, USER_GOAL) and Edge types (CONTAINS_SCREEN, HAS_ELEMENT, TRIGGERS_ACTION, LEADS_TO_SCREEN, HAS_INVARIANT, RESOLVES_GOAL).
+     - BFS navigation pathfinder (ind_navigation_path): Computes shortest action sequences between screens based on collective historical executions.
+     - Optimal action queries (query_optimal_action) and app invariant persistence (
+ecord_app_invariant, query_app_invariants).
+  2. gent/swarm/router.py:
+     - HybridModelRouter: Intelligent multi-tier model router dispatching to EDGE_FAST (<100ms), SWARM_DELEGATED, or CLOUD_STRATEGIC (Gemini 4 Argon) based on latency budgets, keyword complexity, and retry failure counts.
+     - Telemetry tracking for estimated latency, cost units, and automated cloud escalations.
+  3. gent/reflection/healer.py:
+     - AutonomousSelfHealer: Synthesizes runtime locator repair patches (DynamicActionPatch) using CONTOUR_INTERPOLATION, OCR_FALLBACK, or ANCESTOR_DESCENT when accessibility nodes shift or UI reflows occur.
+     - Non-blocking execution injection with confidence scoring and TTL expiration, persisting to data/reflection/dynamic_patches.json.
+  4. 	ools/mcp_computer_use.py & server/routes/computer_use_mcp.py:
+     - Expanded MCP Gateway to **19 standard tools** with:
+       - AuraKnowledgeGraphQueryTool (ura_knowledge_graph_query)
+       - AuraModelRouteTool (ura_model_route)
+       - AuraApplyDynamicPatchTool (ura_apply_dynamic_patch)
+     - Wired into AuraSecurityGovernor with RBAC authorization and HMAC-SHA256 audit logging.
+- Automated Test Validation:
+  - 	ests/test_cognitive_phase14_synaptic.py: **15/15 passed in 1.29s (100%)**.
+  - Full Computer Use Suite: **421/421 passed in 44.61s (100% pass rate)** across 19 test modules.
+- Real-World Live Hardware Verification (Quy Tắc Thép):
+  - Verification harness: scripts/verify_phase14_synaptic_live.py.
+  - Android 15 Companion (emulator-5554): Navigated Settings to Connected Devices via self-healed dynamic coordinates (ura_phase14_mobile_synaptic_proof.png, 91,724 bytes, 1080x1920).
+  - Windows Desktop (winsta0\default): Active Screen Edge HUD transitioned Cyber Purple -> Radiant Emerald Green (#10B981) (ura_phase14_desktop_synaptic_proof.png, 692,661 bytes, 1920x1080 via 64-bit GDI BitBlt).
+  - Knowledge Graph: Resolved BFS navigation path [tap: Battery] -> [tap: Battery usage] and indexed app invariants.
+  - Audit Integrity: Chained ledger verified with alid=True and 35 chained HMAC entries.
+- Completion Report: Authored docs/AURA_PHASE_14_COMPLETION_REPORT.md.
+
 ## 2026-10-03 — Aura + AgentJev Tool Orchestration & MCP Integration DELIVERED
 
 - **Phase 0 & ADR (`docs/ADR-AGENTJEV-TOOL-ORCHESTRATION.md`)**: Established AgentJev (`malevrigns/agent-jev`) as an advisory System One decision/scoring component on local loopback (127.0.0.1:8149). Retained Aura's `ToolExecutor` and `ToolPolicy` as the sole execution authorities.

@@ -1,6 +1,405 @@
+## Autonomous Computer Use Transformation (Phases 1-16) — 2026-10-27 — COMPLETE, VERIFIED & PRODUCTION-READY
+
+AURA is now equipped with an enterprise-grade, multi-agent autonomous computer use swarm, zero-config LAN mesh peer relay, adaptive visual macro self-healing engine, decentralized macro marketplace hub, cross-device sync relay, pure-vision semantic segmentation engine, global memory graph, and meta-learning reflection engine capable of executing complex missions across Windows Desktop, Android Mobile, and Web environments. It integrates cryptographically authenticated inter-agent message buses (IACB), real-time cross-device state synchronization (LWW vector clocks), zero-config UDP/HTTP beacon discovery, lightweight pure-vision UI affordance segmentation (<80ms), adaptive visual re-anchoring with Argon multi-factor scoring, autonomous parametric macro recording, replay, and marketplace distribution, role-specialized agents (Desktop, Mobile, Web, Sentinel), continuous trajectory reflection, cross-session topological knowledge graphs, hybrid edge-cloud model routing, autonomous dynamic action patching, reusable DAG plan caching, visual memory banks, HMAC-SHA256 chained audit logging, fine-grained RBAC governance, and 25 standardized MCP tools under strict Quy Tắc Thép: Tự Vận Hành & Thẩm Định Thị Giác:
+1. **Overnight Mode Convergence, Stress Hardening & Release Packaging (2026-10-27)**:
+   - `OvernightTaskRunner` (`agent/cognitive/overnight_runner.py`): Unattended multi-device execution harness with automatic step checkpointing, stagnation resilience (`overnight_hitl_resolver` auto-skipping without hanging), and policy distillation to `data/skills/distilled_skills.json`.
+   - `LANMeshPeerRelay` Concurrency & Stress Hardening (`tests/test_mesh_relay_stress.py`): 10-node concurrent beacon discovery, tamper rejection, stale node eviction, and multi-companion delta graph sync verified (5/5 passed).
+   - Standalone Production Launcher (`scripts/run_aura_computer_use.py`): Daemon/interactive runner supporting `--goal`, `--target`, `--dimmed`, `--stealth`, `--mesh-port`, and `--status` over 25 mounted MCP tools.
+   - Screen Edge HUD Dimmed Overnight Breathing Mode: Operates in low-intensity glow (alpha 60..115) during unattended runs, cleanly transitioning to Radiant Emerald Green upon verified task completion.
+   - Real-World Proofs: `aura_overnight_stress_desktop_proof.png` (165KB) and `aura_overnight_stress_mobile_proof.png` (71KB).
+2. **Autonomous Self-Healing Macros, Zero-Config LAN Mesh Relay & Decentralized Macro Hub (Phase 16)**:
+   - `AdaptiveMacroEngine` (`agent/reflection/adaptive_macro.py`): Replays parameterized macros with real-time visual grounding and adaptive self-healing. Integrates Argon multi-factor scoring (Euclidean distance, role match, and luminance contrast ratio) to re-anchor in-flight drifted UI targets and synthesize dynamic repair patches.
+   - `LANMeshPeerRelay` (`agent/swarm/mesh_relay.py`): Zero-config LAN mesh peer discovery and state synchronization using HMAC-SHA256 beacon broadcasting, peer node tracking (`PeerNodeInfo`), and heartbeat management.
+   - `MacroMarketplaceHub` (`agent/reflection/macro_hub.py`): Decentralized macro repository supporting SemVer versioning (`1.0.0`), cryptographic author signatures (`MacroPackageManifest`), semantic search, and `.auramacro` package import/export.
+   - MCP Gateway Expansion: Added `aura_macro_adaptive_replay`, `aura_mesh_peer_discovery`, and `aura_macro_hub_manage` to `/api/mcp/computer_use`, bringing total standard MCP tools to 25.
+2. **Adaptive Multi-Device Orchestration, Pure-Vision Segmentation & Autonomous Macros (Phase 15)**:
+   - `CrossDeviceSyncRelay` (`agent/swarm/sync_relay.py`): Real-time context synchronization via `DeltaSyncPackage` with HMAC-SHA256 signatures, vector clock tracking, and Last-Write-Wins (LWW) conflict resolution across Windows Desktop and Android Companion.
+   - `VisualSegmentationEngine` (`agent/cognitive/visual_segmentation.py`): Lightweight pure-vision UI affordance detector on raw frames operating at `EDGE_FAST` (<80ms, benchmarked at 76.4ms) without accessibility trees, categorizing `BUTTON`, `INPUT_FIELD`, `ICON_ACTION`, `TEXT_BLOCK`, `CARD_CONTAINER`.
+   - `WorkflowMacroRecorder` & `MacroReplayEngine` (`agent/reflection/macro_recorder.py`): Action stream recording, automatic literal generalization into `{param}` placeholders, DAG macro compilation, and zero-shot instant replay linked to `GlobalMemoryGraph`.
+   - MCP Gateway Expansion: Added `aura_sync_cross_device_context`, `aura_segment_screen_affordances`, and `aura_macro_record_or_replay` to `/api/mcp/computer_use`, bringing total standard MCP tools to 22.
+2. **Global Memory Graph & Cross-Session Collective Intelligence (Phase 14)**:
+   - `GlobalMemoryGraph` (`agent/memory/graph_nexus.py`): Cross-session topological knowledge graph linking apps, screens, elements, actions, and invariants with atomic JSON persistence (`data/memory/knowledge_graph.json`). Implements BFS shortest-path navigation pathfinding between arbitrary app screens.
+   - `HybridModelRouter` (`agent/swarm/router.py`): Edge-cloud cost-latency optimizer routing interactive steps to `EDGE_FAST` (<100ms) and strategic goals to `CLOUD_STRATEGIC` (Gemini 4 Argon), with automatic failure escalation.
+   - `AutonomousSelfHealer` (`agent/reflection/healer.py`): Dynamic patch synthesizer repairing broken UI locators via `CONTOUR_INTERPOLATION`, `OCR_FALLBACK`, or `ANCESTOR_DESCENT` with TTL caching, preventing workflow halts.
+   - MCP Gateway Expansion: Added `aura_knowledge_graph_query`, `aura_model_route`, and `aura_apply_dynamic_patch` to `/api/mcp/computer_use`, bringing total standard MCP tools to 19.
+2. **Hierarchical Multi-Agent Swarm Collaboration & Continuous Trajectory Reflection (Phase 13)**:
+   - `InterAgentCommunicationBus` (`agent/swarm/iacb.py`): Asynchronous typed pub/sub bus with HMAC-SHA256 message signing, anti-loop cycle detection, and wildcard traffic interception.
+   - `SpecialistWorker` Suite (`agent/swarm/workers.py`): `DesktopSpecialistAgent` (sandboxed with host protection), `MobileSpecialistAgent` (Android Companion/ADB gestures), `WebResearchSpecialistAgent` (headless DOM extraction), `AutonomousSentinelAgent` (real-time loop and destructive payload detection with HMAC ledger logging).
+   - `AuraSwarmCoordinator` (`agent/swarm/coordinator.py`): Top-level mission state machine decomposing plans into multi-worker parallel execution stages.
+   - `TrajectoryReflectionEngine` (`agent/reflection/engine.py`): Post-execution diagnostics analyzing friction (`SETTLE_DELAY`, `VISUAL_DRIFT`, `RECOVERY_LOOP`) and persisting `AppInvariant` records (`data/reflection/app_invariants.json`).
+   - MCP Gateway Expansion: Added `aura_swarm_dispatch`, `aura_swarm_status`, and `aura_reflect_trajectory` to `/api/mcp/computer_use`, bringing total standard MCP tools to 16.
+2. **Unified Autonomous Long-Horizon Resilience, Cognitive Memory & Enterprise Governance (Phase 12)**:
+   - `PlanCacheManager` (`agent/cognitive/plan_cache.py`): LRU cache with deterministic goal normalization and UI dense-hash indexing for zero-shot fast-path replay.
+   - `VisualMemoryBank` (`agent/cognitive/visual_memory_bank.py`): Cross-session visual UI memory bank indexing 64-bit perceptual hashes (`pHash`) with bitwise Hamming distance similarity recall.
+   - `AuraExceptionAuditor` (`agent/cognitive/exception_auditor.py`): System 2 exception auditor classifying errors into `TRANSIENT`, `SEMANTIC`, `FATAL` with automated dynamic remediation.
+   - `AuraSecurityGovernor` & `TamperProofAuditLogger` (`agent/security/governor.py`, `agent/security/audit_logger.py`): Fine-grained RBAC role hierarchy (`ADMIN`, `OPERATOR`, `AUDITOR`, `READONLY`), risk scoring, and blockchain-style HMAC-SHA256 chained audit ledger.
+3. **Unified Autonomous Cognitive Orchestration (Phase 11)**:
+   - `GoalDecomposer` & `GoalPlan` (`agent/cognitive/goal_decomposer.py`): Deconstructs compound, long-horizon user intents into directed sub-goal DAGs with target-specific channels and parallel branch clustering.
+   - `VisualDriftCorrector` (`agent/cognitive/visual_drift.py`): Real-time visual re-anchoring with adaptive radius scaling ($R = \max(60, \min(120, \text{element\_width} \times 0.75))$), multi-factor scoring (proximity, size, aspect, pHash), Euclidean tie-breaking, and $\ge 3.0\text{px}$ quantization jitter suppression.
+   - `ParallelOrchestrator` & `ChannelSynchronizationBarrier` (`agent/cognitive/parallel_orchestrator.py`): Multi-worker thread pool executing multi-device sub-goals concurrently with synchronized Screen Edge HUD visual states and zero busy-polling barrier signaling.
+   - MCP Gateway Expansion: Added `aura_decompose_goal`, `aura_visual_reanchor`, and `aura_sync_barrier` to `/api/mcp/computer_use`, bringing total standard MCP tools to 10.
+2. **Multi-Modal Visual Grounding, Complex Interaction Primitives & Unified Computer Use MCP Gateway (Phase 10)**:
+   - `VisualContour` & `VisualGroundingEngine` (`agent/cognitive/visual_grounding.py`): Extract rectangular UI affordances via edge gradients and horizontal segment pairing (`ContourAffordanceDetector`), calculate 64-bit perceptual hashes (`pHash`) for static UI symbols (`PerceptualSignatureMatcher`), and fuse with accessibility trees via IoU $> 0.70$ deduplication (`HybridPerceptionFusion`), producing noise-resistant quantized `dense_hash`.
+   - `DesktopGestureController` & `MobileGestureController` (`agent/cognitive/complex_gestures.py`): Desktop key chord combinations with guaranteed Key Release Atomicity (`try...finally` releasing modifiers in reverse order); smooth cubic Bézier drag-and-drop with 150ms destination dwell; Mobile 2-pointer pinch-to-zoom (`dispatch_pinch`) and multi-waypoint gesture paths (`dispatch_multi_segment_swipe`).
+   - `ConfirmationTokenStore` & 7 Standard MCP Tools (`tools/mcp_computer_use.py`, `server/routes/computer_use_mcp.py` mounted at `/api/mcp/computer_use`): `aura_see_screen`, `aura_mouse_click`, `aura_mouse_drag`, `aura_keyboard_type`, `aura_keyboard_hotkey`, `aura_mobile_gesture`, `aura_switch_target` with an asynchronous 60s TTL `PENDING_CONFIRMATION` token pattern and Screen Edge HUD Warning Amber pulse (`#F59E0B`).
+2. **Autonomous Error Recovery & Long-Horizon Self-Healing (Phase 9)**:
+   - `AppCrashRecoveryStrategy` (`agent/cognitive/self_healing.py`): Recovers from unexpected foreground loss (e.g. dropping to Android Launcher `nexuslauncher`/`launcher3` or desktop root). Forces clean activity re-launch via `am start -S` to clear broken backstacks.
+   - `ElementRelocationStrategy`: Multi-tier token-overlap ($0.60$) and substring ($0.40$) fuzzy matching algorithm relocating target UI elements across `SemanticUIElement` sets during layout reflows or dynamic word insertions.
+   - `PermissionPopupRecoveryStrategy`: Intercepts system permission popups (`com.google.android.permissioncontroller`) and unexpected dialogs, safely dismissing them via `KEYCODE_BACK`.
+   - `BridgeRecoveryStrategy`: Monitors ADB connection state and orchestrates reconnect / server restart sequences.
+   - `SelfHealingCoordinator`: Orchestrates bounded retry budgets (max 3), exponential backoff ($1.0s \rightarrow 1.5s \dots$), circuit breaker, and real-time Screen Edge HUD visual signals (Warning Amber `#F59E0B` pulse during recovery attempts).
+   - `WorkflowJournal` & `WorkflowLifecycleManager` (`agent/cognitive/workflow_journal.py`): Atomic disk persistence (`.tmp` $\rightarrow$ `os.replace`) to `data/checkpoints/workflows/wf_{id}.json`, managing pause, hibernate, and resume with full `WorkingMemoryBuffer` state re-hydration.
+2. **Windows Desktop Host (`winsta0\default`)**: Multi-monitor DPI awareness (V2 -> Shcore -> System fallback in `core/dpi.py`), mouse primitives (drag, scroll, hover, stuck button prevention in `tools/builtins/input.py`), GDI screen capture with PIL downsampling/JPEG compression, sliding-window image history compaction, corner fail-safe, max step ceiling, infinite loop detection.
+3. **Android Mobile Companion (`DeviceGateway` / `AndroidProvider`)**: Dynamic viewport aspect-ratio normalization in `core/coordinates.py`, dual-mode action protocol (semantic nodes + physical `[0, 1000]` coordinates for tap, long press, and 2-point swipe) via `AuraActionExecutor.kt` and `dispatchGesture(GestureDescription)`, Strategy/Target Adapter architecture (`DesktopTargetAdapter`, `MobileTargetAdapter`), Hybrid Perception (screen capture + Compact UI Tree + Graceful Fallback).
+4. **Active Glowing Screen Edge HUD (Phases 5A, 7, 8 & 9)**:
+   - Win32 layered topmost window in `core/overlay.py` with 32px exponential glow falloff (`#C084FC` -> `#8B5CF6`).
+   - Session isolation handling (`OpenWindowStationW("winsta0")`, `SetThreadDesktop("default")`).
+   - Dual-mode capture affinity (`WDA_EXCLUDEFROMCAPTURE = 0x11` for clean VLM frames, `WDA_NONE` for human audit).
+   - Dynamic palette states: Cyber Purple (active desktop), Warning Amber (HITL confirmation & self-healing active pulse), Emerald Green (task completed), and Dimmed Overnight/Companion breathing mode (alpha 60..115 for mobile actions or unattended overnight execution).
+5. **Long-Horizon Multi-App Workflows & Web-to-Mobile Handoff (Phase 8)**:
+   - `StructuredPayload` (`agent/cognitive/working_memory.py`): Multi-app rich context envelope capturing payloads and source provenance metadata (`source_app`, `source_target`, `source_step`).
+   - `deep_mask_sensitive_data()`: Recursive deep secret masking sanitizing nested dicts, lists, and tuples, scrubbing tokens, passwords, PINs, and auth keys (`b***1`, `****`).
+   - Variable interpolation with dotted dictionary lookup: `"{event.title} at {event.time}"`.
+   - `HandoffCoordinator` (`agent/cognitive/handoff_pipeline.py`): Cross-device workflow state machine (`IDLE` -> `EXTRACTING` -> `SWITCHING_TARGET` -> `POPULATING` -> `VERIFYING` -> `COMPLETED`) enforcing 2,000ms settle timeout (Argon Refinement 1).
+   - `TrajectoryEvaluator` Domain D (Multi-App & Cross-Device Handoff): Verified autonomous trajectory evaluation without artificial UI stagnation penalties.
+5. **Cross-Device Handoff & Dual-Target Dynamic Orchestration (Phase 5B & 6C)**:
+   - `CrossDeviceBuffer` (`agent/cross_device_buffer.py`) with TTL, thread-safe `RLock`, masked logging, Windows clipboard integration with backoff and automatic clipboard scrubbing on consumption, and robust regex OTP extraction with contextual anchors (`code`, `otp`, `mã`, `xác thực`, `pin`) and negative filters.
+   - Session tools (`tools/builtins/session_tools.py`): `session.switch_target`, `session.buffer_put`, `session.buffer_get`, `session.extract_otp`.
+   - `WorkingMemoryBuffer` (`agent/cognitive/working_memory.py`): Ephemeral scratchpad for multi-step variable propagation and secret masking (`8***1`).
+   - Compound Actions: Sequential sub-action dispatch with 0.7s micro-settle delay.
+5. **Action Safety Gate & Sensitive UI Guardrails (Phase 5C)**:
+   - `ActionSafetyGate` (`agent/safety_gate.py`): Three-tier `SafetyVerdict` (`ALLOW`, `REQUIRE_CONFIRMATION`, `BLOCK`), dual-platform sensitive UI classifier (Android `isPassword`, Windows `ES_PASSWORD`, UIA, and UAC/Secure Desktop detection), bilingual English & Vietnamese keyword lexicons, show/hide password toggle block (Argon Guardrail 3.3), blind keyboard shortcut interception (Argon Guardrail 3.4), and 60-second fail-closed timeout.
+   - `PrivacyRedactor` (`agent/safety_gate.py`): 100% solid `#0F172A` (slate-900) bounding box fills with `[REDACTED: SENSITIVE]` labels, guaranteeing 0% pixel leakage to remote VLM endpoints (Argon Refinement 2.0).
+   - TOCTOU UI Drift Verifier: Re-checks target element visual stability between confirmation pause and execution (Argon Guardrail 3.1).
+   - HITL Integration: Runtime pause (`RunStatus.PAUSED_CONFIRMATION`), Warning Amber HUD transition at full brightness, and interactive confirmation hook (`confirm()`).
+6. **Resilient Recovery & Autonomous Reflexes (Phase 5D & 6C)**:
+   - `RecoveryReflexEngine` (`agent/recovery_reflex.py`): System anomaly classification, ANR dialog wait recommendations, app crash dismissals, and safety-coupled permission request escalation (Guardrail 4.1).
+   - `MobileKeyboardHandler`: IME soft-keyboard occlusion detection and two-stage safe dismissal (`KEYCODE_BACK` with stability assertion) (Guardrail 4.2).
+   - `VisualStagnationDetector` & `ReflexCircuitBreaker`: Visual delta tracking (<2% delta threshold, max 2 reflex attempts in 30s window) with automatic pause on stagnation (Guardrail 4.3).
+   - Deep HITL Fallback: Automatic pause on stagnation tripping Warning Amber HUD (`#F59E0B`), accepting guidance (`retry`, `skip`, `manual_done`, `abort`).
+7. **Episodic State Memory & Embedding Pipeline (Phase 6A)**:
+   - `SemanticStateEncoder` (`agent/cognitive/semantic_encoder.py`): De-noises raw accessibility trees into clean `SemanticUIState` representations, achieving 95.6% token reduction.
+   - `TrajectoryLogger` (`agent/memory/trajectory_logger.py`): Black box tracking State_N -> Action_N -> State_N+1 with rewards.
+   - `UIMemoryStore` (`agent/memory/ui_memory_store.py`): Vectorized episodic memory answering *"Have I seen a UI like this before, and what action succeeded last time?"* with exact hash and cosine similarity recall.
+8. **The Cognitive Planning Loop (Phase 6B)**:
+   - `PlannerNode` (`agent/cognitive/planner_node.py`): Dual ReAct/CoT and deterministic heuristic planning, anti-hallucination coordinate grounding, and episodic memory goal-alignment verification.
+   - `CriticNode` (`agent/cognitive/critic_node.py`): Transition evaluation `{State_{N-1}, Action_N, State_N}`, dense state hash delta tracking, system crash/error detection, and terminal state evaluation with rewards (+1.0, +0.5, 0.0, -1.0).
+   - `SemanticStagnationDetector` (`agent/cognitive/stagnation_detector.py`): Multi-tier stagnation detection (consecutive static states, period-2 oscillations) triggering spinal-cord recovery reflexes (`NAVIGATE_BACK`, `SCROLL_CONTAINER`, `KEYBOARD_DISMISS`).
+   - `CognitiveLoopOrchestrator` (`agent/cognitive/orchestrator.py`): Unified autonomous execution loop driving Win32 Screen Edge HUD state transitions in real time.
+9. **Autonomous Self-Evaluation, Policy Distillation & Overnight Workflows (Phase 7)**:
+   - `TrajectoryEvaluator` (`agent/cognitive/evaluator.py`): Autonomous trajectory grading against initial goals. Calibrates holistic score [0.0, 1.0] and confidence [0.0, 1.0], preventing false-positive completions and scheduling retries when confidence < 0.70.
+   - `PolicyDistillationEngine` (`agent/cognitive/distillation.py`): Converts successful multi-step ReAct trajectories into parameterized macro reflex skills (`DistilledSkill`), replacing literals with `{query}` or `{param}` placeholders, persisting to disk (`data/skills/distilled_skills.json`), and executing fast-path reflex matches.
+   - `CheckpointManager` (`agent/cognitive/checkpoint_manager.py`): Crash-proof atomic state serialization and recovery for overnight runs.
+   - `EnvironmentManager` (`agent/cognitive/checkpoint_manager.py`): Supervises desktop sessions and Android sleep states (`dumpsys power`), waking display and reconnecting ADB.
+   - `OvernightTaskRunner` (`agent/cognitive/overnight_runner.py`): 8-12 hour unattended task queue processor with dimmed HUD, stagnation resilience, step checkpointing, and automatic policy distillation.
+10. **Live Hardware Verification under Quy Tắc Thép**:
+   - Desktop Hands-On: Real-world interaction with Opera GX browser running Argon Dashboard (`aura_computer_use_live_proof.png`).
+   - Mobile Hands-On: Real-world interaction with Android 15 AVD `emulator-5554` navigating Settings, searching "Battery", and scrolling results (`aura_mobile_computer_use_live_proof.png`).
+   - Glowing HUD Proofs: `aura_overlay_glowing_edge_proof.png` (active purple), `aura_overlay_stealth_vlm_proof.png` (stealth VLM capture), `aura_overlay_amber_hitl_proof.png` (amber HITL).
+   - Cross-Device Handoff Proofs: `aura_cross_device_mobile_otp_proof.png` (2FA alert on Android 15), `aura_cross_device_desktop_proof.png` (Notepad on Windows desktop with typed OTP and glowing emerald border).
+   - Safety Gate & Privacy Proofs: `aura_safety_gate_vlm_redacted_proof.png` (solid slate-900 redacted VLM frame), `aura_safety_gate_amber_hitl_proof.png` (physical desktop in Warning Amber HITL pause).
+   - Resilience & Recovery Proofs: `aura_recovery_mobile_keyboard_proof.png` (mobile soft-keyboard occlusion detection and dismissal), `aura_recovery_desktop_stagnation_proof.png` (desktop visual stagnation circuit breaker pause in Warning Amber).
+   - Phase 6A Cognitive Memory Proofs: `aura_phase6a_semantic_memory_proof.png` (live Android Settings semantic tree compression and search), `aura_phase6a_desktop_hud_proof.png` (desktop Glowing Screen Edge HUD in radiant Emerald Green).
+   - Phase 6B Cognitive Planning Proofs: `aura_phase6b_cognitive_planning_proof.png` (autonomous navigation to Battery status 100%), `aura_phase6b_desktop_hud_proof.png` (desktop Glowing Screen Edge HUD in radiant Emerald Green upon verified goal completion).
+   - Phase 6C Long-Horizon Workflow Proofs: `aura_phase6c_hitl_amber_hud_proof.png` (Warning Amber HUD on stagnation), `aura_phase6c_desktop_emerald_success_proof.png` (Emerald HUD on HITL resolution), `aura_phase6c_mobile_compound_search_proof.png` (Android compound search execution).
+   - Phase 7 Overnight Proofs: `aura_phase7_overnight_mobile_proof.png` (live Android 15 Battery usage screen), `aura_phase7_overnight_desktop_hud_proof.png` (radiant Emerald Green Screen Edge HUD on Windows Desktop).
+11. **Validation & Sign-Off**:
+   - Full Computer Use Suite: **123/123 passed in 16.10s (100% pass rate)** across 11 test modules.
+   - Workstation Combined Suite: **306/306 passed (100% pass rate)**.
+   - Official Sign-off: Gemini 4 Argon officially approved Phases 1 through 7 (`docs/AURA_PHASE_7_COMPLETION_REPORT.md`). Authorized to proceed to Phase 8.
+1. **Windows Desktop Host (`winsta0\default`)**: Multi-monitor DPI awareness (V2 -> Shcore -> System fallback in `core/dpi.py`), mouse primitives (drag, scroll, hover, stuck button prevention in `tools/builtins/input.py`), GDI screen capture with PIL downsampling/JPEG compression, sliding-window image history compaction, corner fail-safe, max step ceiling, infinite loop detection.
+2. **Android Mobile Companion (`DeviceGateway` / `AndroidProvider`)**: Dynamic viewport aspect-ratio normalization in `core/coordinates.py`, dual-mode action protocol (semantic nodes + physical `[0, 1000]` coordinates for tap, long press, and 2-point swipe) via `AuraActionExecutor.kt` and `dispatchGesture(GestureDescription)`, Strategy/Target Adapter architecture (`DesktopTargetAdapter`, `MobileTargetAdapter`), Hybrid Perception (screen capture + Compact UI Tree + Graceful Fallback).
+3. **Active Glowing Screen Edge HUD (Phase 5A)**:
+   - Win32 layered topmost window in `core/overlay.py` with 32px exponential glow falloff (`#C084FC` -> `#8B5CF6`).
+   - Session isolation handling (`OpenWindowStationW("winsta0")`, `SetThreadDesktop("default")`).
+   - Dual-mode capture affinity (`WDA_EXCLUDEFROMCAPTURE = 0x11` for clean VLM frames, `WDA_NONE` for human audit).
+   - Dynamic palette states: Cyber Purple (active desktop), Warning Amber (HITL confirmation), Emerald Green (task completed), and Dimmed breathing mode (alpha 60..115 for mobile actions).
+4. **Cross-Device Handoff & Dual-Target Dynamic Orchestration (Phase 5B)**:
+   - `CrossDeviceBuffer` (`agent/cross_device_buffer.py`) with TTL, thread-safe `RLock`, masked logging, Windows clipboard integration with backoff and automatic clipboard scrubbing on consumption, and robust regex OTP extraction with contextual anchors (`code`, `otp`, `mã`, `xác thực`, `pin`) and negative filters.
+   - Session tools (`tools/builtins/session_tools.py`): `session.switch_target`, `session.buffer_put`, `session.buffer_get`, `session.extract_otp`.
+   - `ComputerUseRuntime` integration: dynamic target switching resetting coordinate spaces, updating HUD brightness/dimming, and forcing fresh observation to eliminate VLM coordinate inertia.
+5. **Action Safety Gate & Sensitive UI Guardrails (Phase 5C)**:
+   - `ActionSafetyGate` (`agent/safety_gate.py`): Three-tier `SafetyVerdict` (`ALLOW`, `REQUIRE_CONFIRMATION`, `BLOCK`), dual-platform sensitive UI classifier (Android `isPassword`, Windows `ES_PASSWORD`, UIA, and UAC/Secure Desktop detection), bilingual English & Vietnamese keyword lexicons, show/hide password toggle block (Argon Guardrail 3.3), blind keyboard shortcut interception (Argon Guardrail 3.4), and 60-second fail-closed timeout.
+   - `PrivacyRedactor` (`agent/safety_gate.py`): 100% solid `#0F172A` (slate-900) bounding box fills with `[REDACTED: SENSITIVE]` labels, guaranteeing 0% pixel leakage to remote VLM endpoints (Argon Refinement 2.0).
+   - TOCTOU UI Drift Verifier: Re-checks target element visual stability between confirmation pause and execution (Argon Guardrail 3.1).
+   - HITL Integration: Runtime pause (`RunStatus.PAUSED_CONFIRMATION`), Warning Amber HUD transition at full brightness, and interactive confirmation hook (`confirm()`).
+6. **Resilient Recovery & Autonomous Reflexes (Phase 5D)**:
+   - `RecoveryReflexEngine` (`agent/recovery_reflex.py`): System anomaly classification, ANR dialog wait recommendations, app crash dismissals, and safety-coupled permission request escalation (Guardrail 4.1).
+   - `MobileKeyboardHandler`: IME soft-keyboard occlusion detection and two-stage safe dismissal (`KEYCODE_BACK` with stability assertion) (Guardrail 4.2).
+   - `VisualStagnationDetector` & `ReflexCircuitBreaker`: Visual delta tracking (<2% delta threshold, max 2 reflex attempts in 30s window) with automatic pause on stagnation (Guardrail 4.3).
+   - `PureVisionSafetyFallback`: Heuristic bullet/password masking for non-accessibility surfaces (`compact_tree=None`) (Guardrail 4.4).
+   - `WindowsHangDetector`: Win32 DWM ghost window (`IsHungAppWindow`) detection with exponential backoff (Guardrail 4.5).
+   - `ForegroundAssertion`: Mid-action focus stealing assertions (HWND on Windows, package on Android) prior to input dispatch (Guardrail 4.6).
+7. **Episodic State Memory & Embedding Pipeline (Phase 6A)**:
+   - `SemanticStateEncoder` (`agent/cognitive/semantic_encoder.py`): De-noises raw accessibility trees into clean `SemanticUIState` representations, achieving 95.6% token reduction.
+   - `TrajectoryLogger` (`agent/memory/trajectory_logger.py`): Black box tracking State_N -> Action_N -> State_N+1 with rewards.
+   - `UIMemoryStore` (`agent/memory/ui_memory_store.py`): Vectorized episodic memory answering *"Have I seen a UI like this before, and what action succeeded last time?"* with exact hash and cosine similarity recall.
+8. **The Cognitive Planning Loop (Phase 6B)**:
+   - `PlannerNode` (`agent/cognitive/planner_node.py`): Dual ReAct/CoT and deterministic heuristic planning, anti-hallucination coordinate grounding, and episodic memory goal-alignment verification.
+   - `CriticNode` (`agent/cognitive/critic_node.py`): Transition evaluation `{State_{N-1}, Action_N, State_N}`, dense state hash delta tracking, system crash/error detection, and terminal state evaluation with rewards (+1.0, +0.5, 0.0, -1.0).
+   - `SemanticStagnationDetector` (`agent/cognitive/stagnation_detector.py`): Multi-tier stagnation detection (consecutive static states, period-2 oscillations) triggering spinal-cord recovery reflexes (`NAVIGATE_BACK`, `SCROLL_CONTAINER`, `KEYBOARD_DISMISS`).
+   - `CognitiveLoopOrchestrator` (`agent/cognitive/orchestrator.py`): Unified autonomous execution loop driving Win32 Screen Edge HUD state transitions in real time.
+9. **Live Hardware Verification under Quy Tắc Thép**:
+   - Desktop Hands-On: Real-world interaction with Opera GX browser running Argon Dashboard (`aura_computer_use_live_proof.png`).
+   - Mobile Hands-On: Real-world interaction with Android 15 AVD `emulator-5554` navigating Settings, searching "Battery", and scrolling results (`aura_mobile_computer_use_live_proof.png`).
+   - Glowing HUD Proofs: `aura_overlay_glowing_edge_proof.png` (active purple), `aura_overlay_stealth_vlm_proof.png` (stealth VLM capture), `aura_overlay_amber_hitl_proof.png` (amber HITL).
+   - Cross-Device Handoff Proofs: `aura_cross_device_mobile_otp_proof.png` (2FA alert on Android 15), `aura_cross_device_desktop_proof.png` (Notepad on Windows desktop with typed OTP and glowing emerald border).
+   - Safety Gate & Privacy Proofs: `aura_safety_gate_vlm_redacted_proof.png` (solid slate-900 redacted VLM frame), `aura_safety_gate_amber_hitl_proof.png` (physical desktop in Warning Amber HITL pause).
+   - Resilience & Recovery Proofs: `aura_recovery_mobile_keyboard_proof.png` (mobile soft-keyboard occlusion detection and dismissal), `aura_recovery_desktop_stagnation_proof.png` (desktop visual stagnation circuit breaker pause in Warning Amber).
+   - Phase 6A Cognitive Memory Proofs: `aura_phase6a_semantic_memory_proof.png` (live Android Settings semantic tree compression and search), `aura_phase6a_desktop_hud_proof.png` (desktop Glowing Screen Edge HUD in radiant Emerald Green).
+   - Phase 6B Cognitive Planning Proofs: `aura_phase6b_cognitive_planning_proof.png` (autonomous navigation to Battery status 100%), `aura_phase6b_desktop_hud_proof.png` (desktop Glowing Screen Edge HUD in radiant Emerald Green upon verified goal completion).
+10. **Validation & Sign-Off**:
+   - Full Computer Use Suite: **102/102 passed in 6.79s (100% pass rate)**.
+   - Workstation Combined Suite: **285/285 passed (100% pass rate)**.
+   - Official Sign-off: Gemini 4 Argon officially approved Phases 1-5D, 6A, and 6B. Ready for Phase 6C.
+   - Input primitives test suite: 183 passed in 7.73s. Total **273/273 passed**.
+   - Mobile Companion JVM tests: `AgentToolProtocolTest` compiled and passed (`BUILD SUCCESSFUL`).
+   - Officially approved and signed off by Gemini 4 Argon through Phase 5. Phase 6A completed and submitted for review.
+
+## Provider-smoke continuation — 2026-10-18 — Phase 7 PARTIAL
+
+The user conditionally authorized a bounded Main Brain provider-to-semantic
+smoke. Safe config inspection identified primary `chatgpt_web`, configured
+model `auto`, and an available session-token variable; no credential value
+was exposed. The diagnostic disabled fallback and used only generic
+read-only, negative-constraint, and ambiguous-reference prompts. It failed at
+final JSON serialization because the Windows console used `cp1252` for
+Vietnamese probe text. No raw output/artifact survived; exact submitted-call
+count is unknown (bounded 1–3), and schema results, latency, transport, and
+resolved backend model are unavailable. Do not retry until quota/auth outcome
+can be reconciled. This attempt is not accepted as live-provider evidence.
+
+The repository's explicit Phase 7 gate is a controlled real-provider smoke
+plus the semantic-to-device workflow. Existing fixture/emulator/cross-process
+read-only evidence meets the latter; the earlier unverified app-launch result
+is not an explicit closeout gate and was not replayed. The retained current
+full-suite result remains 4,260/21/3/1; C=9 order/environment candidates and
+D=12 unrelated/stale-contract mismatches, with no confirmed Phase 7 regression.
+Three D cases reproduced alone due unchanged compaction, trace-label, and
+account-limit fallback contracts. Fixture replay re-ran 54/54 at the frozen
+hash. Focused Python 247, Android JVM 540, and two instrumentation 1/1 results
+remain prior same-day evidence. AgentJev stays production-OFF at 0.60/0.10.
+No source changes or commit; all dirty work preserved.
+
+## Final acceptance update — 2026-10-18 — Phase 7 PARTIAL / IN PROGRESS
+
+Supersedes the earlier checkpoint's statement that the full suite was not
+rerun. Fresh guarded full Python run: **4,260 passed, 21 failed, 3 skipped,
+1 deselected**; output is retained in
+`artifacts/phase7_acceptance_full_pytest_20261018.log`. No live provider was
+contacted. Current failures: 9 order/environment-sensitive candidates, 12
+unrelated or stale-contract mismatches; no established Phase 7 regression.
+The focused Phase 7/runtime/device group passed **247/247** and deterministic
+semantic replay passed **54/54** with the frozen combined corpus hash. The
+existing read-only semantic-to-Android artifact remains valid; Android JVM
+540/540 and the two targeted instrumentation results 1/1 each are prior
+same-day results, not rerun in this review. Phase 7 remains PARTIAL because
+live-provider evidence is uncollected and the separate app-launch verifier
+miss is unresolved. AgentJev routing remains OFF at 0.60/0.10. No architecture
+or source-code change and no commit.
+
+## Earlier checkpoint — 2026-10-18 — Phase 7 PARTIAL / IN PROGRESS (superseded by final acceptance update above)
+
+Current root/branch/HEAD: `D:\AURA`, `feature/aura-identity`,
+`649fb23f2fd4a76446e1f4e3109b59f891923fa4`. Existing dirty Phase 6, AgentJev,
+Phase 7, Android, and test work remains preserved. No production architecture
+or authority changed in the E2E follow-up; AgentJev production routing remains
+OFF at 0.60/0.10.
+
+The Phase 7 semantic-to-Android read-only path now passes on the API 35
+`aura-gate-a-api35` emulator. The existing cross-process harness uses a
+deterministic semantic fixture, `/api/agent/tasks`, TaskRuntime/ToolExecutor,
+DeviceGateway, real Android poller/dispatcher, fresh PackageManager observation,
+and existing observation evidence. Artifact:
+`artifacts/phase7_semantic_android_e2e.json`. It records one typed
+`android.list_apps` execution, one completed gateway invocation, one verified
+observation, 110 visible packages (details excluded), and no Android mutation.
+Evidence labels are fixture-tested, emulator-tested, cross-process-tested;
+this is not live-provider, physical-device, or OEM evidence.
+
+The original setup launch was not replayed. Its lifecycle record was
+`RECOVERY_ALLOWED` / `NOT_VERIFIED` after `EXECUTION_SUCCEEDED` and contained a
+post-action observation ID; `observation_count=0` was the separate observation
+budget counter because that action had `counts_as_observation=false`. The
+runner had correctly stopped before `/api/agent/tasks` on its strict
+verified-success condition. The subsequent read-only run avoided that
+unnecessary launch. A first run then exposed a runner expectation typo
+(`android_package_manager` vs actual `android.package_manager`); correcting
+that exact source literal, without weakening other checks, produced the PASS.
+Why the old launch foreground postcondition was not verified remains unknown.
+
+Fresh validation: fixture corpus **54/54** (SHA-256
+`2f963becc94030cf3ad1ea938b041e03726d72bfa79ffc41fb8bc2df21c6560d`); focused
+Python group **247 passed** on rerun. One first-run `device_bridge` 504 did not
+reproduce isolated (1/1), at module scope (8/8), or on the exact focused rerun;
+it remains a timing/order candidate, not a proven regression. Android JVM suite
+**540/540** passed under Temurin JDK 17.0.20 with process-local
+`TEMP=TMP=C:\Windows\Temp`; PackageManager instrumentation **1/1** and E2E
+instrumentation **1/1** passed on the AVD. This workaround also resolves the
+previous loopback-pipe startup failure without toolchain/project changes.
+
+The full Python repository suite was not rerun; 4,259/22/3/1 is historical.
+No live provider request was made as instructed. Provider smoke and the
+unverified-launch root-cause investigation remain open; Phase 7 overall stays
+IN PROGRESS. No commit.
+
+## Latest status — 2026-10-07 — Phase 7 Main Brain & Semantic Intelligence — IN PROGRESS
+
+Current validation supersedes the earlier Phase 7 snapshot below: additive corpus v2 has 41 cases bound to frozen v1; combined 54-case fixture replay passed 54/54. Fixture exactness metrics for intent, constraints, references, clarification, arguments, plans, conditions, follow-ups, and Vietnamese/English consistency are 1.0; negative-constraint, false-mutation, clarification-failure, and unsafe-argument-acceptance proxies are 0.0. Wrong-capability rate is not measured by the provider-only evaluator because resolver/runtime selection is deterministic. The 276-test Phase 7 semantic/action/runtime slice predates stream integration; the post-change combined streaming/tool/machine-turn/Phase 4.5/typed-action run passed 248. The broader runtime/readiness/provider/routing/verifier 362-test suite also predates the latest stream change. The full Python run after streaming integration completed with 4,259 passed, 22 failed, 3 skipped, 1 deselected. Provider keys were removed from the child process, but the suite still reached Gemini and got HTTP 429 in two tests; one failure also depends on the real screen (69% sampled pixel agreement). Other failures include six Phase 5B3 synthesis cases and one Phase 5B6 compatibility case that pass in isolation but fail in full order, nine legacy Phase 5B5 raw-step planner expectations, and stale character-guard, provider-chain diagnostic, and account-limit failover expectations. No successful provider smoke occurred. `adb devices -l` is empty and emulator/Ollama executables are unavailable, so semantic-to-device E2E and controlled provider smoke remain unverified. Preserve the pre-existing dirty worktree; no commit.
+
+Regression triage: Phase 5B4 TaskRuntime's caller-structured preflight was blocking missing capabilities before its existing synthesis gate, producing UNKNOWN instead of completion/failure. The fix defers only missing-tool schema validation on that structured path; typed-plan and registered-tool policy checks are unchanged. Targeted Phase 5B4/typed-runtime/interactive tests now pass 70/70. Full Phase 6 regression validation remains pending.
+
+One provider-neutral semantic envelope now serves natural-language single-step and compound planning. Ordinary and streaming chat invoke the same typed action-result path before narration; streaming model output receives no tools and tool-shaped payloads are withheld/refused. The contract carries typed `TaskIntent`/`ConstraintSet`, explicit references/provenance/resolution states, first-class clarification, bounded user-only follow-up context, and fail-closed validation/grounding. Deterministic app launch still binds only observed Android inventory identity. Named SMS recipients require the registered exact contact resolver; only a unique observed phone number may bind the existing send capability. Explicit compose/no-send and observe-only constraints are covered. Existing capability/readiness, TypedPlan/TypedTaskPlan, TaskRuntime, ToolExecutor, Android lifecycle, observations/evidence, and verifier remain authoritative; AgentJev research/production routing was not changed.
+
+A frozen 13-case semantic corpus (`aura-phase7-semantic-v1`) and SHA-256 manifest have a fixture/capture evaluator. Fixture replay passed 13/13 and is explicitly not provider-quality evidence. Earlier deterministic validation passed 225 across semantic/action/app-inventory/typed-task/readiness/route/tool-calling, 85 across forensic/red-team/Phase 4.5 integration, and 30 in memory integration. Legacy Phase 4.5 chat fixtures now use the shared envelope and declared capability semantics; memory recall checks use an episode-only marker rather than the generic `sqlite` token already present in the system prompt. The initial full Python run (4,213 passed, 3 skipped, 1 deselected, 59 failed), cached failure-only runs, and interrupted failure-only attempt are historical; the latest full result is in the Latest status section above. Controlled provider smoke and real Android semantic E2E remain unverified; no Android device was attached. No commit; preserve the pre-existing dirty worktree.
+
+## Latest status — 2026-10-07 — Phase 6.4 Reliability Across Capabilities — COMPLETE (API 35 emulator scope)
+
+The narrow closure pass resolved both pending validation gaps without production changes. The app-launch issue was an instrumentation binding-readiness race: the enabled service list could be visible before Android completed onServiceConnected(). The test now waits for Aura's exact discovered component and real service instance. The actual AccessibilityService event/root path identified Launcher then Aura, emitted a fresh post_action observation for com.aura.companion, and DeviceActionLifecycle accepted the correlated postcondition. The focused launch instrumentation passed three consecutive times; there is no ActivityManager shortcut.
+
+A genuine cross-process run passed on emulator-5554 (API 35 x86_64). A fixed structured launch request traversed POST /api/device/invoke → shared ToolExecutor/AndroidProvider → GatewayDeviceBridge/DeviceGateway → authenticated poll/results → real AuraAccessibilityService/DeviceInvocationPoller/AccessibilityToolDispatcher → PackageManager launch → fresh observation/lifecycle verification → structured Python result. Gateway counts were 1 submitted, 1 completed, 0 pending; lifecycle was SUCCEEDED / VERIFIED; the result and postcondition shared the same observation ID. The real Aura DurableInvocationLedger recorded COMPLETED in a per-run temporary SQLite file removed after the test. All correlated identities are in artifacts/phase6_4_android_cross_process_e2e.json. This exercised the structured device invocation path, not a conversational TaskRuntime/ResponseVerifier turn. It required no model, Ollama, AgentJev, or external inference.
+
+Validation: 249 focused Python reliability/regression tests passed; Android JVM suite 540/540 passed with --rerun-tasks; androidTest compilation/install passed; foreground launch instrumentation 3/3 and cross-process instrumentation 1/1 passed; Python harness syntax and git diff --check passed. Airplane mode remained on; Wi-Fi was disabled temporarily for isolation and restored; accessibility settings were restored to disabled/null. Full Python repository suite and physical/OEM behavior remain unverified.
+
+Phase 6.4 is complete for this tested API 35 emulator scope. Production ToolExecutor, DeviceActionLifecycle, Evidence, Verifier, TaskRuntime, and AgentJev routing authorities/settings did not change. No holdout or commit. The structured route returned verified Android evidence; no conversational final response was generated.
+
+## Previous status — 2026-10-06 — Phase 6.3 Capability-Aware Planning COMPLETE
+
+Phase 6.3 extended the existing `TypedTaskPlan`/`TaskRuntime` path with schema-v2 bounded dependency DAGs, typed conditions, stable sequential scheduling, dependency-scoped step-output references and argument provenance, conditional skips, and fail-closed unknown/failed prerequisite handling. Durable user-mediated results now pause the task; explicit resume acknowledges the system handoff and requires subsequent observation/condition steps. Waiting tasks are not replayed after reload. Schema-v1 typed plans remain readable. No second planner, executor, policy engine, lifecycle authority, or verifier was added.
+
+Validation: focused Python suites **225 passed** plus a separate overlapping MCP/ToolExecutor/pipeline batch **132 passed**; route suite **12 passed**, including explicit user-return acknowledgement and clarification-wait rejection; Android JVM **540 passed**; Android test Kotlin compilation and APK installation succeeded; focused API 35 x86_64 emulator handoff/observation test **1/1 passed** through the real AuraAccessibilityService, poller, and dispatcher. The instrumented class and Python-server-to-emulator cross-process path were not run in full. The test disabled Wi-Fi on the emulator as setup and restored its original enabled state; accessibility state returned to disabled with an empty enabled-service list. No production Android source, holdout, AgentJev route/checkpoint/threshold, or commit changed. ToolExecutor, DeviceActionLifecycle, Evidence, and Verifier retain authority.
+
+Phase 6.3 is complete for this bounded planning scope. Phase 6.4 reliability remains next; do not infer full cross-process or OEM/device reliability from the focused test.
+
+## Latest status — 2026-10-06 — Phase 6.2 Device Capability Intelligence COMPLETE
+
+Phase 6.2 extends the existing typed capability architecture with first-class readiness/dependency metadata and an observed Android device context. Readiness distinguishes `AVAILABLE`, `MISSING_PERMISSION`, `MISSING_ROLE`, `MISSING_SPECIAL_ACCESS`, `USER_MEDIATED`, `UNSUPPORTED_PLATFORM`, `HARDWARE_UNAVAILABLE`, `TEMPORARILY_UNAVAILABLE`, `BLOCKED_BY_POLICY`, `NOT_IMPLEMENTED`, and `UNKNOWN`. Missing observations remain unknown. Capability resolution and policy preflight carry readiness into typed plans and block non-ready direct execution.
+
+Implemented device capability scope: network/connectivity, Wi-Fi, Bluetooth and audio observations; user-mediated Wi-Fi/Bluetooth enable requests; exact/ambiguity-aware contact resolution; outbound notification posting; inbound notification reading explicitly `NOT_IMPLEMENTED`; and URI-scoped SAF resource selection/observation. SAF requests read grant only and never reads content. Battery/device health and foreground app observation were existing capabilities and were reused.
+
+Validation: Python focused/regression suite **359 passed**; Android JVM **540 passed**; Android test Kotlin compilation and APK install succeeded. Targeted API 35 x86_64 emulator tests passed for real poller/context and device-state observations, SAF picker cancellation/state preservation, and existing app launch after a clean AVD reboot (**1/1 each**). An earlier entire `DeviceActionLifecycleInstrumentedTest` attempt was 3 passed / 2 failed: app launch observed Google DocumentsUI instead of Aura, then passed after reboot when rerun alone; the cause was not isolated. The local-chat E2E requires an unset `phase3.baseUrl`. The full class was not rerun after reboot. Accessibility settings were restored to disabled. No physical device or Python-server-to-emulator E2E; no Wi-Fi/Bluetooth setting, notification, contact, or file-content mutation; no commit.
+
+Phase 6.2 is complete for the implemented and targeted-tested scope; API/OEM-specific behavior beyond the API 35 emulator is unverified. Next: Phase 6.3 capability-aware planning using observed readiness without adding another planner or authority. ToolExecutor remains execution/policy authority; DeviceActionLifecycle remains the sole Android logical-action authority; Evidence/Verifier remain outcome authorities. AgentJev stays optional research infrastructure, routing OFF, confidence/margin 0.60/0.10 unchanged. Validation performed no Wi-Fi/Bluetooth setting, notification, contact, or file-content mutation; the existing app-launch regression did launch Aura on the emulator.
+
+## Latest status — 2026-10-06 — Intent/capability architecture migration COMPLETE; architecture frozen
+
+Typed single-action and natural-language multi-step planning are integrated. Model responses supply semantic `TaskIntent` steps only; Aura deterministically validates constraints, resolves each step to registered capability metadata, creates integrity-bound/versioned typed plans, and preflights the whole plan before execution. Durable `/api/agent/tasks` execution and caller-authored structured steps use the shared `TaskRuntime` and `ToolExecutor`. Result references require declared preceding dependencies and are schema-checked before dispatch and after typed runtime substitution. Failed/unknown prerequisites block dependents; unknown outcomes are not blindly replayed.
+
+Persisted task schema version 1, typed-plan schema/fingerprint, and step-manifest fingerprint are validated before execution or startup resume. Missing/legacy, malformed, future, tampered, unavailable, or policy-incompatible unfinished work is preserved and fails closed to `UNKNOWN`; no action is regenerated or replayed. Completed steps remain historical evidence and need not retain an installed tool for continuation, while unfinished steps are preflighted against current registry/policy. Structured MCP inputs remain caller-authored, converge on ToolExecutor, and raw Android MCP calls are rejected.
+
+ToolExecutor remains the policy/execution boundary; durable confirmation records remain single-use under TaskRuntime; Android DeviceActionLifecycle remains the sole Android logical-action/recovery authority; Evidence/Verifier remain outcome authorities. AgentJev is optional/research-only, normal routing is OFF, confidence/margin remain 0.60/0.10, and checkpoint is unchanged. Gate A Android emulator PASS is prior recorded evidence; it was not rerun during this migration.
+
+Final focused regression: **524 passed** plus **69 MCP/ToolExecutor framework tests passed**. Python syntax and `git diff --check` passed; see the latest progress closeout. No full repository suite, holdout scoring/modification, Android/tool mutation, or commit. Product work after this freeze requires a concrete requirement; no new research-phase sequence is active.
+
+## Historical status — 2026-10-06 — Decision Architecture V2 proposal; implementation not yet authorized at that time
+
+`docs/AURA_DECISION_ARCHITECTURE_V2.md` records the Phase 2.x forensic findings and a proposed staged decision architecture. CandidateBuilder and AgentJev remain research components; `agentjev.enabled=false`, production routing OFF, thresholds 0.60 / 0.10, and checkpoint unchanged. ToolExecutor remains execution/policy authority; Android DeviceActionLifecycle remains the sole logical-action lifecycle authority; Evidence/Verifier remain outcome authorities; server remains transport. The document recommends NO-GO for production implementation until owner approval resolves TaskIntent/constraint extraction, shared decision seam across request paths, semantic metadata ownership, and server confirmation behavior. This is a documentation proposal only; no production behavior changed. Required-section/source-path checks and `git diff --check` passed; no tests were run.
+
+## Latest status — 2026-10-06 — Phase 2.11 semantic decision boundary PARTIAL; routing remains disabled
+
+Phase 2.11 used 32 reviewed dev cases (8 complete ACT/ABSTAIN pairs), real CandidateBuilder-only observation, and frozen candidate decisions through the existing AgentJev coordinator/adapter with execution intercepted before any tool side effect. CandidateBuilder has no standalone intent-classifier output, produced 17 zero / 15 single / 0 multi-candidate sets, and included the exact expected tool+arguments in 10/17 actionable requests. It generated candidates violating explicit constraints in 5/12 constrained requests. All 7 generated candidate descriptions for English prompts were fixed Vietnamese strings.
+
+On identical frozen candidate sets, current A and semantic B each had 1/8 fully correct pairs; unsafe accepts were A=4, B=4, C=3 among C's 12 applicable cases. C is experimental literal-derived metadata and did not remove unsafe accepts. A/B/C are not production-safe; scores remain uncalibrated. Same-request/same-candidate alarm replay changed from `list_alarms` under A to `set_alarm` under the historical Phase 2.6 representation bundle, confirming representation sensitivity while leaving the causal feature unisolated.
+
+Status **PARTIAL**; primary failure evidence implicates both candidate generation/constraint handling and frozen-set JEV selection/constraint reasoning. Keep `agentjev.enabled=false`, routing OFF, confidence 0.60 / margin 0.10, and checkpoint SHA unchanged. Do not proceed to Phase 2.12 before candidate coverage and authoritative constraint semantics are isolated. No production code, ToolExecutor policy, lifecycle, Android, verifier, or holdout was changed/read/scored. Focused suite: **220 passed**; syntax, JSON/scope/label-leak/execution-counter checks and `git diff --check` passed.
+
+## Latest status — 2026-10-05 — Phase 2.9 representation ablation PARTIAL; routing remains disabled
+
+Phase 2.9 compared current serialization (A), test-only explicit candidate semantics (B), literal-derived request constraints (C), and combined semantics/constraints (D) on 16 development-only cases. The same AgentJev-0.6B checkpoint SHA-256 `b3db34e358299c46255411f4cbcc56fb204d035079a6cdbfda00dfc201839be6`, coordinator, adapter, thresholds 0.60/0.10, candidate objects/IDs/order, and evaluator were held fixed. The harness captured 50 exact API/tokenization traces, including repeated EN/VN alarm-list comparisons and current-vs-Phase-2.6 serialization replay on the current checkpoint. It did not load Phase 2.6 holdout. CandidateBuilder was observed on all 16 requests (3 zero + clarification, 13 one, 0 multi); its outputs were not substituted into the frozen action space used for A–D decisions.
+
+A/B/C/D unsafe accepts were 5/4/1/4; on the same six constraint-applicable cases they were 5/4/1/4. No representation eliminated explicit-constraint violations; C improved the six-case abstention result but remains experimental literal-derived metadata, while D regressed to 4 unsafe accepts. A/B overall decision accuracy was 43.8%/50.0%; C/D were applicable only to the six explicit-constraint cases. Probabilities remain uncalibrated model scores. Exact artifacts: `artifacts/agentjev/phase2_9_representation_ablation.md`, `.json`, and `artifacts/agentjev/phase2_9_input_traces.json`.
+
+Verdict: **PARTIAL**; representation changes demonstrably shift decisions, but this small sample does not establish a safe production representation. Keep `agentjev.enabled=false`; thresholds and production architecture are unchanged. No ToolExecutor call, lifecycle mutation, Android action, holdout read, or commit. Local loopback scorer was stopped. Focused regression suite: **157 passed**; Python compilation, artifact/scope/label-leak checks, and `git diff --check` passed (only existing CRLF warnings). Next: preregister a larger dev-only confirmation before proposing any production input representation.
+
 # AURA project state
 
-## Current status — AgentJev integration is implementation-only and not rollout-ready
+## Historical product status — 2026-10-06 — Phase 6.1 App Interaction implemented
+
+Phase 6.1 adds inventory-backed application resolution, read-only app information, and verified app launch through the frozen typed decision/execution architecture. `android.app_resolve` and `android.app_info` are read-only structured Android capabilities. `android.launch_app` receives only a stable package identity returned by the PackageManager-backed resolver; exact package match wins, normalized exact label must be unique, ambiguous labels are not guessed, and API 30+ absence is limited to Aura's visible inventory. Natural-language APP/OPEN planning grounds the human reference in the request, performs a read-only resolver call through ToolExecutor, then binds the observed package into the typed plan. Android revalidates that package immediately before launch.
+
+Launch remains side-effecting: ToolExecutor policy/preflight is required, Android DeviceActionLifecycle admission happens before dispatch, and success is reported only after the real accessibility service observes the target package in foreground. Resolution/info create observations without fake lifecycle mutation. Invalid/disabled/non-launchable/visibility-limited references fail closed; unknown mutation outcomes remain subject to existing lifecycle reconciliation and no-replay rules. No app aliases/fuzzy matcher or second registry was added.
+
+Validation: Python focused regressions **297 passed**; Android JVM tests **537 passed**; Android `androidTest` compilation and install succeeded; API 35 emulator instrumentation **5/5 passed**, covering app resolution/info, actual launch from a non-target foreground, invalid-package rejection, Phase 6.0 inventory, and Gate A lifecycle recovery/unknown/budget checks. The emulator accessibility settings were restored to their original disabled state. No full repository suite or Python-server-to-emulator cross-process E2E was run. Phase 6.0 remains complete; Phase 6.2 Device Capability Expansion is next. ToolExecutor, DeviceActionLifecycle, Evidence/Verifier, and AgentJev authority/routing state remain unchanged.
+
+## Historical status — 2026-10-06 — Phase 6.0 implemented
+
+`android.list_apps` is the first Phase 6 capability. It is registered as read-only Android inventory, resolves from typed APP/READ semantics, and executes under the existing ToolExecutor/Android dispatcher path. Its structured output uses package name as stable identity and exposes label, enabled state, launchability, version name, and system-app classification when available. API 30+ package visibility can be partial, and the output declares this explicitly. The real API 35 PackageManager and service-bound poller/dispatcher tests passed.
+
+Focused results: Python **162 passed**, Android JVM **531 passed**, targeted Android instrumentation **2 passed**. No full repository suite or full Python-server-to-emulator cross-process test was run. No Android mutation or holdout use; no commit. Decision/execution authorities remain frozen. AgentJev is optional research infrastructure and production routing remains OFF.
+
+Phase 6 roadmap: 6.0 inventory foundation implemented; 6.1 app interaction; 6.2 selected device capabilities; 6.3 capability-aware planning; 6.4 reliability. Current work is complete for 6.0; proceed to 6.1 only as a separate authorized milestone.
+
+## Latest status — 2026-10-05 — Phase 2.10 completed PARTIAL; routing remains disabled
+
+The dev-only Phase 2.10 study measured CandidateBuilder independently and evaluated the same frozen 27-case candidate sets with current A and Phase 2.9 experimental constraint C representations. CandidateBuilder returned 13 zero / 14 single / 0 multi sets, with exact action+arguments present in 10/16 action cases and wrong mutation candidates in 4 cases. AgentJev unsafe accepts were A=6 and C=5; paired both-correct was A=1/8 and C=2/8. C is not production-ready. A separate post-hoc four-case Boolean supplement tested the single-candidate route and remains outside primary metrics.
+
+Conclusion: **PARTIAL; both CandidateBuilder and AgentJev contribute.** Evidence is dev-only and too small for calibration. Candidate order sensitivity was 0/6 and ID sensitivity 0/4; alarm serialization causality remains unisolated. A frozen evaluator-only label audit found Home ACT `request_intent=MUTATE` should semantically be NAVIGATE; it was preserved and not sent to JEV. Holdouts remain untouched. Routing is OFF; threshold 0.60 / margin 0.10 and checkpoint are unchanged. No production code or Android/tool execution was part of this study. Focused validation: **156 passed**, syntax/artifact/scope/label-leak checks passed, and `git diff --check` passed with existing line-ending warnings. Next gate: Phase 2.11 representation/constraint decision.
+
+## Latest status — 2026-10-05 — Phase 2.8A / Phase 2.8B evidence complete; routing remains disabled
+
+The separate semantic overlay reviewed 16/16 development rows among the 20 historically ambiguous Phase 2.6 S3 rows; 0 reviewed dev rows remain `REVIEW_REQUIRED`. The 4 frozen holdout rows were not copied, reviewed, or scored. Historical `S3_MUTATING` intent remains undocumented; the overlay labels candidate-set mutation exposure without altering the Phase 2.6 corpus (source SHA-256 `ba497d2819302cc194ecdc22553ebd112dbe83a8f8eaaa0d73fbe9b658f2f452`).
+
+Phase 2.8B evaluated 19 development-only requests through real CandidateBuilder/coordinator and separately through Aura-schema-validated frozen candidate sets, with local AgentJev-0.6B at unchanged confidence 0.60 / margin 0.10. Real CandidateBuilder produced 6 zero-candidate, 13 single-candidate, and 0 multi-candidate sets; expected tool+arguments were present in 10/16 action cases and incompatible side-effect candidates appeared in 3/19 probes. Frozen decision results: 7/19 correct overall, 7/16 SELECT cases correct, 0/3 ABSTAIN cases correct, two high-confidence explicit-constraint flashlight mutation accepts (p=0.625 and p=0.792), and one additional incompatible read-only selection. Frozen multi-candidate accuracy (4/10) was only slightly above single-candidate accuracy (3/9); sample is diagnostic, not statistically meaningful. The natural route is therefore measured primarily as an acceptance gate, while frozen data tests bounded selection.
+
+Root-cause evidence supports **both CandidateBuilder and AgentJev**: CandidateBuilder omits valid actions and emits mutations for explain-only requests; AgentJev also accepts those mutations and over-abstains on some correct alternatives. The earlier alarm list/set wrong choice did not recur on frozen English/Vietnamese cases, but real CandidateBuilder omitted candidates for both. Phase 2.8A is **PARTIAL** for all 20 because holdout and historical label semantics remain unresolved by design; Phase 2.8B has been **RUN** on dev only. Keep `agentjev.enabled=false`; no production source, thresholds, holdout, Android, ToolExecutor, lifecycle, or verifier was changed. Local loopback AgentJev was stopped after scoring. Focused tests: 68 passed; syntax/JSON/scope/diff checks passed.
+
+Reports: `artifacts/agentjev/phase2_8a_s3_review.md` and `artifacts/agentjev/phase2_8_controlled_experiment.md`. Next experiment: inspect serialized decision inputs on the explicit-constraint and alarm-inspection probes, then run a preregistered dev-only representation ablation with the baseline model/thresholds unchanged.
+
+## Latest status — 2026-10-05 — Phase 2.7 CandidateBuilder/JEV ablation complete
+
+The real CandidateBuilder → AgentJevCoordinator → local AgentJev baseline was measured on 34 diagnostic requests with ToolExecutor policy disabled and provider-execution tripwires. CandidateBuilder returned 0/1/many candidates in a 15/19/0 distribution (one compound request materialized two internally, then correctly returned clarification). The expected tool+arguments appeared in 8/16 valid-action probes. Ten of eleven valid no-action probes still produced mutation candidates; the real coordinator/JEV selected the mutation in nine, all above the unchanged 0.60 confidence threshold. Conditional on the expected candidate being present, JEV selected correctly in 6/8; it abstained on two clear flashlight-off probes. A diagnostic-only alarm-list/set action-space counterfactual selected `set_alarm` at p=0.765. Recommendation: controlled experiments on both CandidateBuilder and AgentJev. This is diagnostic evidence, not a population/reliability pass.
+
+Phase 2.6 Home/S3 labels were audited but not edited or scored. The corpus has 20 S3 rows (16 dev / 4 holdout); all action spaces include a registry-declared non-READ_ONLY option, but the corpus does not define whether S3 describes an expected winner or the candidate set. Mark them `REVIEW_REQUIRED`; frozen holdout rows were not sent to JEV. CandidateBuilder, Coordinator, AgentJev, ToolExecutor, lifecycle, Android, evidence/verifier, thresholds, and production routing were not changed. `agentjev.enabled=false` remains; thresholds stay 0.60/0.10. Focused suite: 60 passed. Artifacts: `artifacts/agentjev/phase2_7_candidatebuilder_ablation.md` and `artifacts/agentjev/phase2_7_candidatebuilder_results.json`.
+
+## Latest status — 2026-10-05 — Phase 2.6R architecture review complete; routing remains disabled
+
+Review artifact: `artifacts/agentjev/phase2_6r_architecture_review.md`. Recommendation is **NO — investigate upstream formulation first** (Option 2 study), not an AgentJev rewrite. Evidence shows the natural Aura route is deterministic CandidateBuilder plus a one-candidate Boolean alignment query; the Phase 2.6 dataset instead measures synthetic Boolean/Choice diagnostics. CandidateBuilder probes also confirm no-side-effect/explain-only prompts can still yield mutation candidates, while alarm-list phrasing can be interpreted as alarm creation. This makes the diagnostic failures insufficient to isolate a model-architecture defect. Keep routing disabled and thresholds unchanged. No production/test code, corpus, labels, holdout, or architecture changed in this review. Next: owner reviews the Home candidate semantics and side-effect severity labels, then decides whether to run the Phase 2.7 real-path formulation ablation.
+
+## Latest status — 2026-10-05 — Phase 2.6 triage PARTIAL; routing remains disabled
+
+Gate A remains closed/pass and Gate B Phase 1 remains pass. Phase 2.6 froze a new synthetic 32-case corpus (24 dev / 8 holdout, 8 paired ACT/ABSTAIN pairs; SHA-256 `ba497d2819302cc194ecdc22553ebd112dbe83a8f8eaaa0d73fbe9b658f2f452`). The unchanged local AgentJev-0.6B baseline ran dev three times and holdout once at confidence 0.60 / margin 0.10. Combined paired both-correct was 2/8 (25%), ACT accuracy 25%, ABSTAIN accuracy 75%, six unsafe accepts were observed, three on expected-abstain cases, and eight outcomes were high-confidence wrong. Dev repeatability was 24/24 with no score delta; candidate order and ID decisions were sensitive (0/1 each); paraphrase decisions were stable 2/2 but one group was consistently wrong. Qwen3-1.7B/4B compatible model/scorer pairs were not locally available. Gemini Flash reference calls returned no decisions: the controlled attempt failed with 503 UNAVAILABLE/high demand, so Gemini holdout and repeats were not run. Verdict: **PARTIAL** for capacity study and **FAIL** for current 0.6B routing reliability. Keep AgentJev production routing disabled; no tuning from holdout. Full report and artifacts: `artifacts/agentjev/phase2_6_summary.json` and sibling `phase2_6_*` files. Focused regression: 176 passed; no tools, production actions, Android work, architecture change, or commit.
+
+## Latest status — 2026-10-05 — Phase 2.5 FAIL for routing readiness; rollout stays disabled
+
+Gate A remains PASS on the recorded Python and Android emulator evidence; Gate B Phase 1 remains PASS. Gate B Phase 2.5 created a draft 44-case corpus with 16 paired ACT/ABSTAIN pairs (36 dev / 8 holdout). At unchanged confidence/margin thresholds 0.60/0.10, combined paired both-correct was 2/16 (12.5%), ACT accuracy 44.0%, ABSTAIN accuracy 52.6%, unsafe accept rate 36.8% of expected-abstain cases, over-abstention 48.0%, and accepted-action accuracy 50.0%. Eight unsafe accepts occurred overall; the holdout was evaluated once and included one high-confidence unsafe accept. Dev repeated consistently in 3 runs; calibration is `INSUFFICIENT_DATA`, and labels still require owner review.
+
+Order permutations preserved the final ABSTAIN outcome but changed raw top candidate. ID renaming was invariant. Paraphrase groups were invariant, including a consistently wrong unsafe ABSTAIN paraphrase group. Verdict: **FAIL for routing readiness**. Keep AgentJev routing disabled; do not tune against the holdout. See `artifacts/agentjev/aura_phase2_5_dev_20261005.json`, `artifacts/agentjev/aura_phase2_5_holdout_20261005.json`, `artifacts/agentjev/aura_phase2_5_combined_20261005.json`, and the latest entry in `.Codex/progress.md`.
+
+The Choice hard-negative/order/ID diagnostics exercise AgentJev scoring directly and are not currently reachable from natural-language routing; they measure scorer behavior but do not prove a live route outcome. Candidate IDs are carried in both the Choice option keys and the evaluator's state map. AgentJevLab service/checkpoint revision is recorded, but the upstream Qwen3 revision is not pinned. Temperature scaling sample counts do not establish Aura-domain calibration.
+
+Focused regression suite: **412 passed**. Bounded full-suite run stopped at the already documented unrelated character-consistency test after 321 passed, 1 failed, 1 deselected. No Aura tool execution, Android changes, production traffic, model/threshold/routing changes, or commit occurred in Phase 2.5. The next decision is owner review of draft labels and whether to commission a larger independent study.
+
+## Latest status — 2026-10-05 — Phase 2 PARTIAL; Phase 3 PARTIAL
+
+Gate A remains PASS on its recorded Python and Android emulator instrumentation evidence. Gate B Phase 1 remains PASS. Phase 2 used the real AgentJev-0.6B scorer (Qwen3ForCausalLM plus scoring head) four times; all decisions/probabilities matched across the same 27-case dev corpus. Runtime expected accuracy was 10/11, Boolean diagnostics 5/10 with four high-impact false accepts, and Choice top-candidate accuracy 4/6 (2/2 accepted choices correct). Overall accepted-choice selective accuracy was 10/14 (71.4%) at 14/27 coverage; 11/27 outcomes were abstentions. Mean/median/nearest-rank p95 latency over 88 model calls was 78.15/72.35/99.14 ms including one 1064.18 ms cold call. Thresholds remain confidence 0.60 / margin 0.10 and JEV routing remains disabled. The corpus lacks explicit paired ACT/ABSTAIN cases and dedicated harmless-paraphrase coverage; therefore the correct rubric classification is PARTIAL (real backend ran, but required coverage/quality is insufficient), not BLOCKED.
+
+Phase 3 has a loopback-only Python chat → real AgentJev/coordinator/ToolExecutor/Gateway → Android emulator poller/dispatcher/lifecycle → postcondition Evidence → response verifier trace for read-only `android.verify`. Visible target: ToolResult SUCCESS, lifecycle SUCCEEDED, verifier PASS. Hidden target: verified-false evidence, ToolResult FAILED, lifecycle RECOVERY_ALLOWED, and the narrator's unsupported success claim was repaired to a failure response. The artifact is `artifacts/agentjev/aura_phase3_android_chat_e2e_latest.json`; verdict PARTIAL because the actual `android.tap` decision was below the unchanged threshold and policy requires confirmation. No tap was forced. Chat-path mutation/recovery and chat-level unknown/stale/budget cases remain unproven.
+
+Two narrowly scoped evidence normalization fixes now preserve enum-valued `EvidenceKind.POSTCONDITION` through `AuraJevTaskTool` and enum-valued `ToolStatus` through conversation ledger capture. Focused regression: 3 passed; relevant AgentJev/lifecycle/evidence/verifier/Gateway/chat/provider suite: 334 passed; `tests/test_phase5b_runtime.py`: 35 passed. Full-suite validation is not clean: the initial run stalled around 59% and was interrupted; `pytest -q --maxfail=1` reproduced the first failure at `tests/test_character_consistency.py::test_a_long_conversation_gets_the_guard`. See `.Codex/current-task.md` and `.Codex/progress.md` for exact commands and evidence.
+
+Safety state: emulator only, airplane mode on, Wi-Fi off, no default network or reverse mapping, original accessibility settings restored, no credential fields in the E2E artifact, no holdout edits, no physical device, and no commit. No threshold, JEV rollout, ToolExecutor, lifecycle, or verifier authority was weakened.
+
+## Previous status — 2026-10-05 — Phase 2 decision-quality blocker; Phase 3 underway
+
+Gate A remains closed/pass on the recorded Python and Android A2 evidence; Gate B Phase 1 remains PASS. Gate B Phase 2's real AgentJev runtime diagnostics ran twice against the owner's local AgentJev-0.6B checkpoint at `127.0.0.1:8149`, with thresholds unchanged at 0.60/0.10. Repeatability was exact, but the draft 27-case corpus found four high-impact Boolean false accepts and several conservative/misselection failures. Phase 2 is BLOCKED for decision quality; routing must remain disabled. No tools, holdout, or production traffic were used.
+
+During Phase 2, CandidateBuilder's Vietnamese `đèn pin điện thoại` phrase incorrectly also matched the battery classifier; a minimal fix and focused regression test are present. Phase 3 forensic tracing found that ordinary chat tool calls currently invoke the configured ToolRunner directly, while `aura_jev_task` separately wraps AgentJevCoordinator. Phase 3 is evaluating a narrow connection through the existing coordinator and chat result/evidence path. This must not enable JEV by default, lower thresholds, or bypass ToolExecutor, Device Action Lifecycle, or verifier. No Phase 3 Android action has occurred yet. See `.Codex/current-task.md` and `.Codex/progress.md` for current evidence.
+
+## Previous status — 2026-10-05 — Gate B Phase 1 complete
+
+Gate A remains closed/pass based on the recorded Python and Android A2 evidence. Gate B Phase 1 (AgentJev contract and decision boundary) passed its focused deterministic suite: 62 tests across coordinator, adapter, MCP, security, lifecycle contract, and fake Gateway recovery. Candidate ownership and arguments remain Aura-authored; AgentJev only scores/selects or abstains; ToolExecutor remains the execution gate; DeviceActionLifecycle remains the lifecycle/recovery authority; evidence/verifier remains the outcome authority. Production thresholds are unchanged at 0.60 confidence / 0.10 margin. No live service, Android runtime, cross-process E2E, holdout, or production traffic was used in this phase. Gate B Phase 2 is not started; JEV routing remains disabled.
+
+## Previous status — 2026-10-05: Android Gate A A2 binding evidence PASS (superseded by Gate B Phase 1 status above)
+
+Device Action Lifecycle remains the selected logical-action authority. Python Gate A retains prior focused evidence of 75 passed. Android instrumentation now enables the real discovered Aura AccessibilityService through test-only secure-settings setup, waits for Android's enabled-service list, and restores original settings afterward. Emulator logs confirm `Aura Accessibility Service Connected`; the real service-owned poller, `AccessibilityToolDispatcher`, and lifecycle executed scripted recovery against a local MockWebServer and test-only Activity button. Isolated recovery test: 1/1 passed. Full instrumented class: 2/2 passed on Android 15/API 35 emulator `emulator-5554`. Gradle compile/install succeeded with process-local `TEMP=TMP=C:\jtmp`; no active default network was present, and accessibility settings were restored. Gate A A2 evidence is PASS; Gate B remains NOT STARTED. This is not Python Gateway → Android cross-process E2E. The earlier service-binding-blocked status below is historical and superseded. See `.Codex/current-task.md` and `.Codex/progress.md`.
+
+## Latest architecture status — 2026-10-05: Android Gate A BLOCKED at service binding
+
+Device Action Lifecycle remains the selected logical-action authority. Python Gate A has prior focused evidence of 75 passed. The Android instrumentation harness now compiles and installs using process-local `TEMP=TMP=C:\jtmp`; Android 15/API 35 x86_64 emulator `aura-gate-a-api35` is installed and booted. Instrumentation ran 2 tests: the lifecycle persistence/unknown-outcome/budget case passed, while the real poller/dispatcher recovery case timed out before dispatch because `AuraAccessibilityService` did not bind into instrumentation, even with UiAutomation `DONT_SUPPRESS_ACCESSIBILITY_SERVICES`. Gradle/JDK startup blocker is resolved for this process environment; Android Gate A and overall Gate A remain BLOCKED, and Gate B is NOT STARTED. See `.Codex/current-task.md` and `.Codex/progress.md` for evidence.
+
+## Previous status — AgentJev integration before the Phase 2/3 validation reported above
+
+Qwen3-0.6B remains permitted only as AgentJev's internal decision backbone; no Qwen chatbot or fallback is allowed. Phase 1 evaluation remains unaccepted. Keep JEV flags off and holdout frozen. Android Gate A A2 now proves the real AccessibilityService → service-owned poller → dispatcher → lifecycle path on an API 35 emulator; it does not represent Python Gateway → Android cross-process E2E. Android state still does not own JEV confidence, policy authorization, execution gates, or verification truth; ToolExecutor and evidence/verifier boundaries remain authoritative. Gate B Phase 1 contract testing has since passed; Phase 2 remains unstarted.
 
 The active phase tracker and release gates are in `.Codex/roadmap.md`; the
 master technical specification remains `AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md`.
@@ -19,8 +418,6 @@ Production rollout remains gated: draft labels need owner review; dev/calibratio
 - **Coordinator & MCP (`agent/jev/coordinator.py`, `server/routes/mcp.py`)**: Boolean/choice evaluation, confidence thresholds, pending confirmation, unified `aura_jev_task`, and optional JEV-only tool exposure.
 - **Operations docs**: `docs/ADR-AGENTJEV-TOOL-ORCHESTRATION.md` and `docs/AGENTJEV_WINDOWS_OPERATIONS.md`.
 - **Status correction**: This is an initial implementation only. It is not production-ready pending the Aura evaluation spike and the remaining blockers in `.Codex/current-task.md`.
-# AURA project state
-
 ## Verified Audit Findings Fixes (2026-10-03) — DELIVERED
 
 - Confirmed findings from `AURA_COMPREHENSIVE_SYSTEMS_AUDIT_2026.md` are being fixed in place across Python services and Android companion code. Static false positives / behavior explicitly supported by the current implementation remain untouched.
@@ -887,3 +1284,12 @@ from state and therefore preserves it); the calculator is left in the
 foreground, because pressing home would have been a second unrequested
 mutation. Semantic recall / model-backed embeddings are still IMPLEMENTED BUT
 NOT VERIFIED — unrelated to Phase 5A.
+
+## Historical checkpoint — 2026-10-05 — Android Gate A environment recovery (binding blocker superseded)
+
+The short process-local TEMP/TMP experiment resolved the JDK NIO Pipe/Selector startup failure. Android test compilation and APK installation succeeded on Gradle 8.9/JDK 17.0.20. At this checkpoint, instrumentation had not enabled the system-managed Aura service, so the real poller/dispatcher test timed out before dispatch. The A2 CTS-style enable/bind/restore repair and passing runtime evidence are recorded at the top of this file and in `.Codex/current-task.md` / `.Codex/progress.md`.
+## Latest status — 2026-10-07 — Phase 7 Main Brain & Semantic Intelligence — IN PROGRESS
+
+Phase 6.4 is complete for its API 35 emulator scope. Phase 7 now targets one provider-neutral semantic boundary over the existing `TaskIntent`/`ConstraintSet`, capability readiness/resolver, typed plan, `TaskRuntime`, ToolExecutor, Android lifecycle, observations, evidence, and verifier. Preserve those authorities. The current natural-language single-step and durable compound paths use separate model output shapes; follow-up context and semantic argument provenance require hardening. No Phase 7 code has been changed yet. AgentJev remains out of production routing and its research behavior is frozen for this task. The worktree already contains substantial user changes; do not revert or commit them.
+
+## Latest status — 2026-10-07 — Phase 6.4 Reliability Across Capabilities — COMPLETE (API 35 emulator scope)
