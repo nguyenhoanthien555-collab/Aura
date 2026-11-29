@@ -33,15 +33,23 @@ def build_registry(
     """
 
     config = config or {}
+    register_core_capabilities(config)
 
     registry = ToolRegistry()
 
-    for tool in _builtin_tools(config, memory, vision):
+    for tool in _builtin_tools(config, memory, vision, registry=registry):
 
         try:
             registry.register(tool)
         except ValueError as error:
             logger.warning("Could not register tool: %s", error)
+
+    # Rehydrate active dynamic tools from SQLite provenance
+    try:
+        from tools.builder.rehydrate import rehydrate_active_tools
+        rehydrate_active_tools(registry)
+    except Exception as exc:
+        logger.warning("Dynamic tool startup rehydration encountered error: %s", exc)
 
     return registry
 
@@ -50,13 +58,43 @@ def _builtin_tools(
     config: dict,
     memory=None,
     vision=None,
+    registry=None,
 ) -> list[ToolProtocol]:
 
     tools: list[ToolProtocol] = []
 
     from tools.builtins.clock import CurrentTimeTool
+    from tools.builtins.chat import ReactToMessageTool
+    from tools.builtins.sandbox import (
+        ExecuteSandboxPythonTool,
+        SynthesizeCustomTool,
+    )
+
+    from tools.builtins.memory_tools import (
+        ForgetFactTool,
+        RememberFactTool,
+    )
 
     tools.append(CurrentTimeTool())
+    tools.append(ReactToMessageTool())
+    tools.append(ExecuteSandboxPythonTool())
+    tools.append(SynthesizeCustomTool(registry=registry))
+    tools.append(RememberFactTool())
+    tools.append(ForgetFactTool())
+
+    from tools.builtins.web import FetchWebContentTool, WebSearchTool
+    tools.append(WebSearchTool())
+    tools.append(FetchWebContentTool())
+
+    from tools.builtins.workspace import (
+        WorkspaceGitDiffTool,
+        WorkspaceGitStatusTool,
+        WorkspaceSearchFilesTool,
+    )
+    workspace_roots = _list_setting(config, "allowed_paths")
+    tools.append(WorkspaceGitStatusTool(workspace_roots))
+    tools.append(WorkspaceGitDiffTool(workspace_roots))
+    tools.append(WorkspaceSearchFilesTool(workspace_roots))
 
     roots = _list_setting(config, "allowed_paths")
 
@@ -68,6 +106,10 @@ def _builtin_tools(
 
         tools.append(ReadFileTool(roots))
         tools.append(ListDirectoryTool(roots))
+        from tools.builtins.hygiene import PlanFileOrganizationTool
+        tools.append(PlanFileOrganizationTool(roots))
+        from tools.builtins.artifact_verifier import VerifyArtifactTool
+        tools.append(VerifyArtifactTool(roots))
 
     writable = _list_setting(config, "writable_paths")
 
@@ -95,6 +137,14 @@ def _builtin_tools(
         tools.append(AppendToFileTool(writable))
         tools.append(CreateDirectoryTool(writable))
         tools.append(DeleteFileTool(writable))
+        if roots:
+            from tools.builtins.engineering import EngineeringProposePatchTool, EngineeringApplyPatchTool
+            tools.append(EngineeringProposePatchTool(roots, writable))
+            tools.append(EngineeringApplyPatchTool(writable))
+        import os
+        if os.name == 'nt':
+            from tools.builtins.hygiene import ApplyFileOrganizationTool, RestoreFileOrganizationTool
+            tools.extend([ApplyFileOrganizationTool(writable),RestoreFileOrganizationTool(writable)])
 
         # Section 24's screenshots, gated on the same list and for the
         # same reason: the picture is a file appearing on disk, so the
@@ -130,8 +180,10 @@ def _builtin_tools(
         # would let the two disagree, and the failure would be a tool that
         # registers and then writes to nothing.
         from tools.builtins.memory import RememberTool
+        from tools.builtins.memory import ForgetTool, RememberTool
 
         tools.append(RememberTool(memory))
+        tools.append(ForgetTool(memory))
 
     applications = _mapping_setting(config, "applications")
 
@@ -189,22 +241,19 @@ def _builtin_tools(
     # at best - a confirmation per call unless they widen
     # `tools.auto_approve` too.
     if vision is not None and vision.is_available():
-
         from tools.builtins.vision import DescribeScreenTool
-
         tools.append(DescribeScreenTool(vision))
-
     else:
         logger.debug(
             "describe_screen not registered: vision is off"
         )
 
-    tools.extend(_pc_tools())
+    tools.extend(_pc_tools(config))
 
     return tools
 
 
-def _pc_tools() -> list[ToolProtocol]:
+def _pc_tools(config: dict = None) -> list[ToolProtocol]:
     """
     Section 24's PC layer, as much of it as this machine can actually do.
 
@@ -232,6 +281,7 @@ def _pc_tools() -> list[ToolProtocol]:
 
     from tools.builtins.system import (
         ListProcessesTool,
+        RescanHardwareTool,
         SystemInformationTool,
         default_process_source,
     )
@@ -240,6 +290,20 @@ def _pc_tools() -> list[ToolProtocol]:
     # answer on every platform Aura runs on. A field they cannot fill is
     # left out of the description rather than reported as a zero.
     tools.append(SystemInformationTool())
+    tools.append(RescanHardwareTool())
+
+    allowed = (config or {}).get("allowed") or []
+    if "open_url" in allowed:
+        from tools.builtins.desktop import OpenUrlTool
+        tools.append(OpenUrlTool())
+
+    if "desktop.set_clipboard" in allowed or "set_clipboard" in allowed:
+        from tools.builtins.desktop import DesktopSetClipboardTool
+        tools.append(DesktopSetClipboardTool())
+
+    if "desktop.get_clipboard" in allowed or "get_clipboard" in allowed:
+        from tools.builtins.desktop import DesktopGetClipboardTool
+        tools.append(DesktopGetClipboardTool())
 
     processes = default_process_source()
 
@@ -277,13 +341,16 @@ def _pc_tools() -> list[ToolProtocol]:
 
         from tools.builtins.input import (
             ClickMouseTool,
+            DragMouseTool,
+            HoverMouseTool,
             MoveMouseTool,
             PressKeysTool,
+            ScrollMouseTool,
             TypeTextTool,
         )
 
         # The same window source the desktop tools got, deliberately. The
-        # `window` argument on these three is a safety guard - "only type
+        # `window` argument on these is a safety guard - "only type/interact
         # if this window is in front" - and a guard reading a second,
         # separately-timed enumeration would be answering about a desktop
         # nobody else saw. Passing None here would not disable the guard,
@@ -291,6 +358,9 @@ def _pc_tools() -> list[ToolProtocol]:
         # the wrong reason on a machine that can read its own windows.
         tools.append(MoveMouseTool(synthesizer, windows))
         tools.append(ClickMouseTool(synthesizer, windows))
+        tools.append(DragMouseTool(synthesizer, windows))
+        tools.append(ScrollMouseTool(synthesizer, windows))
+        tools.append(HoverMouseTool(synthesizer, windows))
         tools.append(TypeTextTool(synthesizer, windows))
         tools.append(PressKeysTool(synthesizer, windows))
 
@@ -299,6 +369,17 @@ def _pc_tools() -> list[ToolProtocol]:
             "move_mouse, click_mouse, type_text and press_keys not "
             "registered: input synthesis is unavailable on this platform"
         )
+
+    # Android tools attached via the shared device registry
+    try:
+        from server.routes.agent import get_device_registry
+        device_reg = get_device_registry()
+        existing_names = {getattr(t, "name", "") for t in tools}
+        for tool in device_reg.all():
+            if tool.name not in existing_names:
+                tools.append(tool)
+    except Exception as error:
+        logger.debug("Android tools not attached to builtin tools: %s", error)
 
     return tools
 
@@ -367,6 +448,9 @@ def _warn_about_policy(executor: ToolExecutor) -> None:
     if not policy.enabled:
         return
 
+    if getattr(policy, "allow_all", False) or "*" in policy.allowed:
+        return
+
     if not policy.allowed:
         logger.warning(
             "tools.enabled is true but tools.allowed is empty, so no tool "
@@ -388,6 +472,8 @@ def _warn_about_policy(executor: ToolExecutor) -> None:
 
 
 
+from core.capabilities.factory import register_core_capabilities
+
 def build_tools(
     config: dict | None = None,
     events=None,
@@ -403,6 +489,7 @@ def build_tools(
     """
 
     config = config or {}
+    register_core_capabilities(config)
 
     executor = ToolExecutor(
         registry=build_registry(config, memory, vision),
@@ -422,3 +509,4 @@ def build_tools(
     _warn_about_policy(executor)
 
     return executor
+

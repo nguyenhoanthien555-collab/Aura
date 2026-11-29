@@ -5,6 +5,7 @@ Aura Core Application
 from core.logger import logger
 from core.config import load_config
 from core.temporal import TemporalClock
+from core.dpi import enable_dpi_awareness
 
 from brain.chat_engine import ChatEngine
 from brain.response import Response
@@ -13,6 +14,7 @@ from brain.response import Response
 class Aura:
 
     def __init__(self, engine: ChatEngine | None = None):
+        enable_dpi_awareness()
         self.config = load_config()
 
         # ChatEngine is the composition root: it owns memory,

@@ -245,8 +245,8 @@ def test_fallback_logs_the_actual_exception_type(caplog):
     assert "authentication" not in caplog.text
 
 
-def test_account_limit_still_stops_failover(caplog):
-    """The short-circuit must survive the diagnostics change."""
+def test_account_limit_is_visible_and_fails_over_without_retry(caplog):
+    """Quota exhaustion cools down this account and tries the next provider."""
 
     working = WorkingProvider()
 
@@ -262,10 +262,11 @@ def test_account_limit_still_stops_failover(caplog):
     )
 
     with caplog.at_level(logging.WARNING, logger="Aura"):
-        with pytest.raises(ProviderRateLimitError):
-            chain.generate("hi")
+        assert chain.generate("hi") == "reply from working provider"
 
-    assert "stopping provider failover immediately" in caplog.text
+    assert chain.active_provider_name == "working"
+    assert chain.attempts[0][1] == ACCOUNT_LIMIT
+    assert chain.cooldowns.check("first") is not None
 
 
 # ----------------------------------------------------------------------

@@ -21,7 +21,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
 from brain.providers.errors import (
+    ProviderAuthError,
     ProviderRateLimitError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
 )
 from server import config as server_config
@@ -356,6 +358,20 @@ def test_an_unavailable_provider_is_503():
     assert failure.code == "provider_unavailable"
 
 
+def test_an_auth_error_is_502():
+    failure = classify(ProviderAuthError("invalid api key"))
+
+    assert failure.status == 502
+    assert failure.code == "provider_auth_error"
+
+
+def test_a_timeout_is_504():
+    failure = classify(ProviderTimeoutError("request timed out"))
+
+    assert failure.status == 504
+    assert failure.code == "provider_timeout"
+
+
 def test_an_unrecognised_error_stays_a_500():
     # Deliberate: guessing "provider problem" for an exception this layer
     # was never taught to read is the mistake `_category_of` was fixed
@@ -447,7 +463,7 @@ def test_no_physical_device_executor_is_registered_in_server_mode():
     )
 
     # Nothing that reaches a machine. `current_time` reads a clock.
-    assert executor.available() == ["current_time"]
+    assert set(executor.available()) == {"current_time", "react_to_message"}
 
 
 def test_readiness_never_claims_a_physical_device_capability():

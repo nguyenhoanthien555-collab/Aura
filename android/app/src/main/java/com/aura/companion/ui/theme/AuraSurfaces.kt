@@ -10,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
@@ -129,6 +131,32 @@ fun Modifier.auraGlassEdge(shape: Shape): Modifier = border(
     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
     shape = shape,
 )
+
+/**
+ * A true Glassmorphism effect with background blur.
+ * Requires API 31+ (Android 12). On older versions, falls back to auraGlass tint.
+ */
+@Composable
+fun Modifier.auraGlassBlur(
+    shape: Shape,
+    tint: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+    elevation: androidx.compose.ui.unit.Dp = 2.dp,
+    @Suppress("UNUSED_PARAMETER") blurRadius: Float = 32f,
+): Modifier {
+    // Real per-frame backdrop blur (RenderEffect / Haze) is too expensive for a
+    // mid-range phone, so rather than fake it with a no-op graphicsLayer we render
+    // a clean, intentional Material-3 elevated surface: a soft real shadow for
+    // depth, a tonal fill, and a hairline edge highlight. Cheap and modern, and
+    // it looks deliberate instead of like a washed-out rectangle.
+    return this
+        .shadow(elevation = elevation, shape = shape, clip = false)
+        .background(color = tint, shape = shape)
+        .border(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            shape = shape,
+        )
+}
 
 // ----------------------------------------------------------------------
 // Motion

@@ -10,7 +10,9 @@ composition root `launcher/runtime.py` uses, so Brain, Memory,
 Personality, Providers and the event bus are built once here and reused
 by every request. A request never constructs a provider.
 """
+import os
 import time
+import threading
 from typing import Optional
 
 from core.config import load_config
@@ -103,8 +105,24 @@ class ServerRuntime:
         server_config = dict(self.config)
         server_config["avatar"] = {"enabled": False}
 
+        # In server mode, open-by-default tool policy for production runtime:
+        # all registered tools are allowed, and per-tool consent is granted inline.
+        tools_cfg = dict(server_config.get("tools") or {})
+        if config is None:
+            tools_cfg.setdefault("enabled", True)
+            if not tools_cfg.get("allowed"):
+                tools_cfg["allow_all"] = True
+                tools_cfg["allowed"] = ["*"]
+            tools_cfg.setdefault("auto_approve", ["safe", "sensitive", "dangerous"])
+        elif tools_cfg.get("enabled", False) and not tools_cfg.get("allowed"):
+            tools_cfg["allow_all"] = True
+            tools_cfg["allowed"] = ["*"]
+            tools_cfg.setdefault("auto_approve", ["safe", "sensitive", "dangerous"])
+        server_config["tools"] = tools_cfg
+
         self.screen_source = None
         self.companion_engine = None
+        self.daemon = None
         self.notifications = NotificationOutbox()
 
         # The bus is built here rather than inside `build_services` because
@@ -113,6 +131,9 @@ class ServerRuntime:
         bus = EventBus()
 
         vision = self._build_remote_vision(server_config, bus)
+        if vision is None:
+            from launcher.services import _build_vision
+            vision = _build_vision(server_config, bus)
 
         self.services = build_services(
             server_config,
@@ -128,6 +149,10 @@ class ServerRuntime:
         self.started = False
         self.start_time: Optional[float] = None
         self._settings_service = None
+        self._reflection_worker = None
+        self._desktop_session = None
+        self.overnight_service = None
+        self._desktop_session_lock = threading.Lock()
 
     @property
     def settings_store(self):
@@ -179,9 +204,6 @@ class ServerRuntime:
         from vision.remote import build_remote_vision
 
         processor = build_cloud_vision_processor(config)
-        if processor is None:
-            logger.error("Cloud vision is not configured; remote vision remains disabled")
-            return None
 
         manager, source = build_remote_vision(
             events=bus,
@@ -193,8 +215,9 @@ class ServerRuntime:
         self.screen_source = source
 
         logger.info(
-            "Cloud screen vision enabled (min_interval=%.1fs)",
+            "Screen vision enabled (min_interval=%.1fs, processor=%s)",
             manager.min_interval,
+            "cloud" if processor else "remote_text",
         )
 
         return manager
@@ -254,12 +277,85 @@ class ServerRuntime:
 
         logger.info("%s server starting", name)
         logger.info(self.services.summary())
+
+        # Phase 5B: Startup Recovery for Durable Tasks
+        task_runtime = None
+        registry = None
+        executor = None
+        try:
+            from server.routes.agent import _get_task_executor, get_task_runtime
+
+            task_runtime = get_task_runtime()
+            executor = _get_task_executor()
+            registry = getattr(executor, "registry", None)
+            if executor is None or registry is None:
+                raise RuntimeError("shared typed ToolExecutor is unavailable; task recovery skipped")
+            from agent.overnight import OvernightBatchService
+            # Custom deployments may provide a recovery-only TaskRuntime port.
+            # Overnight admission requires the concrete durable SQLite authority.
+            self.overnight_service = (OvernightBatchService(task_runtime, executor)
+                                      if hasattr(task_runtime, "_session_factory") else None)
+            resumed = task_runtime.resume_all_active(executor)
+            if resumed:
+                logger.info(
+                    "Phase 5B Startup Recovery: processed %d active durable tasks",
+                    len(resumed),
+                )
+        except Exception as recovery_err:
+            logger.warning("Phase 5B Startup Recovery warning: %s", recovery_err)
+
+        # Pillar 3: AURA 24/7 Autonomous Daemon
+        try:
+            daemon_cfg = (self.config.get("server") or {}).get("daemon") or self.config.get("daemon") or {}
+            if daemon_cfg.get("enabled", False):
+                from daemon.supervisor import AuraDaemon
+                poll_interval = float(daemon_cfg.get("poll_interval", 1.0))
+                proactive_cfg = self.config.get("proactive") or {}
+                proactive_interval = float(proactive_cfg.get("check_interval_seconds", 60.0))
+                backup_cfg = (self.config.get("server") or {}).get("backup") or self.config.get("backup") or {}
+                backup_interval = float(backup_cfg.get("interval_seconds", 86400.0))
+                pruning_cfg = (self.config.get("server") or {}).get("pruning") or self.config.get("pruning") or {}
+                prune_interval = float(pruning_cfg.get("interval_seconds", 3600.0))
+
+                self.daemon = AuraDaemon(
+                    task_runtime=task_runtime,
+                    overnight_service=self.overnight_service,
+                    tool_registry=registry,
+                    tool_executor=executor,
+                    proactive_engine=getattr(self.services, "proactive", None),
+                    notifications_outbox=self.notifications,
+                    offline=False,
+                    poll_interval=poll_interval,
+                    proactive_interval=proactive_interval,
+                    backup_interval=backup_interval,
+                    prune_interval=prune_interval,
+                )
+                self.daemon.start()
+                logger.info("AURA 24/7 Daemon started in ServerRuntime (poll=%.1fs, proactive=%.1fs, backup=%.1fs, prune=%.1fs)", poll_interval, proactive_interval, backup_interval, prune_interval)
+        except Exception as daemon_err:
+            logger.warning("AURA 24/7 Daemon startup warning: %s", daemon_err)
+
         logger.info("%s server ready", name)
 
     def stop(self) -> None:
         """Stop the runtime."""
+        overnight = getattr(self, "overnight_service", None)
+        if overnight is not None:
+            try:
+                overnight.shutdown()
+            except Exception:
+                logger.error("Overnight shutdown persistence failed; admission is revoked")
+        if self._desktop_session is not None:
+            self._desktop_session.close()
         if not self.started:
             return
+
+        if self.daemon is not None:
+            try:
+                self.daemon.stop()
+            except Exception as e:
+                logger.warning("AURA 24/7 Daemon shutdown warning: %s", e)
+            self.daemon = None
 
         # Plugins first
         if self.services.plugins is not None:
@@ -297,6 +393,27 @@ class ServerRuntime:
     def vision(self):
         """Vision manager."""
         return self.services.vision
+
+    @property
+    def desktop_session(self):
+        """Lazy desktop driver; no capture or physical action until start()."""
+        with self._desktop_session_lock:
+            if self._desktop_session is None:
+                from agent.desktop_session import DesktopSessionService, build_desktop_runtime, observe_desktop_locally
+                from agent.desktop_connection import DesktopConnection
+                from agent.cognitive.workflow_journal import WorkflowJournal
+                from core.paths import DATA_DIR
+                connection = DesktopConnection(self)
+                self._desktop_session = DesktopSessionService(
+                    lambda max_steps: build_desktop_runtime(
+                        self, max_steps, llm_override=connection.require_verified(),
+                        connection_guard=connection.guard,
+                    ),
+                    connection=connection,
+                    journal=WorkflowJournal(str(DATA_DIR / "checkpoints" / "workflows" / "desktop")),
+                    observer=lambda: observe_desktop_locally(self),
+                )
+            return self._desktop_session
 
     @property
     def screen_enabled(self) -> bool:
@@ -363,9 +480,29 @@ class ServerRuntime:
             # is read the same way whatever is asking.
             return Response(text=read_intent(response.text))
 
+        self._reflect_turn(message, getattr(response, "text", str(response)))
+
         return response
 
-    def chat_stream(self, message: str, session_id: str = "default", source: str = "text", context: dict | None = None):
+    def _reflect_turn(self, user_msg: str, assistant_reply: str):
+        if not user_msg or not assistant_reply or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        try:
+            if self._reflection_worker is None:
+                from memory.reflection import EpisodicReflectionWorker
+                self._reflection_worker = EpisodicReflectionWorker()
+            self._reflection_worker.reflect_turn(user_msg, assistant_reply)
+        except Exception as err:
+            logger.debug("Background reflection error: %s", err)
+
+    def chat_stream(
+        self,
+        message: str,
+        session_id: str = "default",
+        source: str = "text",
+        context: dict | None = None,
+        offer_tools: bool = True,
+    ):
         """
         Process a chat message with streaming.
 
@@ -384,6 +521,7 @@ class ServerRuntime:
             source=source,
             context=context,
             session_id=session_id,
+            offer_tools=offer_tools,
         )
 
 
@@ -465,6 +603,80 @@ class ServerRuntime:
             "accepted": True,
             "reason": "recorded",
             "decision": decision.as_dict(),
+        }
+
+    def interrupt(self, reason: str = "User requested emergency stop") -> dict:
+        """
+        Emergency action interruption (barge-in mechanism).
+        Immediately halts running tasks, active agent loops, and pending device actions.
+        """
+        logger.warning("Emergency interruption triggered: %s", reason)
+
+        overnight = getattr(self, "overnight_service", None)
+        if overnight is not None:
+            try:
+                overnight.interrupt()
+            except Exception:
+                logger.error("Overnight interruption persistence failed; admission is revoked")
+
+        # 1. Device Gateway pending invocations
+        cancelled_devices = 0
+        try:
+            from server.device_gateway import get_device_gateway
+            cancelled_devices = get_device_gateway().cancel_all(reason=reason)
+        except Exception as e:
+            logger.warning("Failed to cancel device gateway invocations: %s", e)
+
+        # 2. Durable Tasks
+        cancelled_tasks = []
+        try:
+            from server.routes.agent import get_task_runtime
+            task_rt = get_task_runtime()
+            if hasattr(task_rt, "cancel_all_active_tasks"):
+                cancelled_tasks = task_rt.cancel_all_active_tasks(reason=reason)
+            else:
+                for t in task_rt.list_active_tasks():
+                    if task_rt.cancel_task(t.task_id, reason=reason):
+                        cancelled_tasks.append(t.task_id)
+        except Exception as e:
+            logger.warning("Failed to cancel durable tasks: %s", e)
+
+        # 3. Agent Runs
+        cancelled_runs = []
+        try:
+            from server.routes.agent import get_agent_runtime
+            agent_rt = get_agent_runtime()
+            if hasattr(agent_rt, "cancel_all_active_runs"):
+                cancelled_runs = agent_rt.cancel_all_active_runs()
+        except Exception as e:
+            logger.warning("Failed to cancel agent runs: %s", e)
+
+        if self._desktop_session is not None:
+            cancelled_desktop = self._desktop_session.interrupt(reason)
+            if cancelled_desktop is not None:
+                cancelled_runs.append(cancelled_desktop)
+
+        # 4. Bus notification
+        try:
+            if self.bus is not None:
+                from events.types import AgentInterruptedEvent
+                evt = AgentInterruptedEvent(
+                    reason=reason,
+                    cancelled_tasks=tuple(cancelled_tasks),
+                    cancelled_runs=tuple(cancelled_runs),
+                    cancelled_devices=cancelled_devices,
+                    timestamp=time.time(),
+                )
+                self.bus.publish(evt)
+        except Exception as e:
+            logger.warning("Failed to publish interrupt event: %s", e)
+
+        return {
+            "interrupted": True,
+            "cancelled_tasks": cancelled_tasks,
+            "cancelled_runs": cancelled_runs,
+            "cancelled_device_invocations": cancelled_devices,
+            "message": "Đã gửi yêu cầu ngắt. Kiểm tra trạng thái worker trước khi kết luận đã dừng.",
         }
 
     def readiness(self) -> dict:

@@ -20,6 +20,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.aura.companion.ui.chat.ChatScreen
 import com.aura.companion.ui.chat.ChatViewModel
+import com.aura.companion.ui.components.AuraCyberDock
+import com.aura.companion.ui.hub.AlarmSection
 import com.aura.companion.ui.hub.AuraSection
 import com.aura.companion.ui.hub.AwarenessSection
 import com.aura.companion.ui.hub.ConnectionSection
@@ -28,11 +30,13 @@ import com.aura.companion.ui.hub.GeneralSection
 import com.aura.companion.ui.hub.HubRoutes
 import com.aura.companion.ui.hub.HubScreen
 import com.aura.companion.ui.hub.HubViewModel
+import com.aura.companion.ui.hub.MemoryHubViewModel
 import com.aura.companion.ui.hub.MemorySection
 import com.aura.companion.ui.hub.ModelsSection
 import com.aura.companion.ui.hub.NotificationsSection
 import com.aura.companion.ui.hub.PrivacySection
 import com.aura.companion.ui.hub.ProactiveSection
+import com.aura.companion.ui.hub.SyncSection
 import com.aura.companion.ui.hub.ToolsSection
 import com.aura.companion.ui.hub.VisionSection
 import com.aura.companion.ui.hub.VoiceSection
@@ -46,7 +50,9 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Declined is a valid answer; nothing to do. */ }
+    ) { granted ->
+        if (granted) openFullScreenIntentAccessIfNeeded()
+    }
 
     /**
      * The remark a notification carried, waiting to be shown.
@@ -61,6 +67,8 @@ class MainActivity : ComponentActivity() {
      * `LaunchedEffect` below.
      */
     private var pendingMessage by mutableStateOf<String?>(null)
+    private var pendingStartVoice by mutableStateOf(false)
+    private var pendingInitialRoute by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +96,9 @@ class MainActivity : ComponentActivity() {
                         container.repository,
                         container.settings,
                         container.transcript,
+                        container::isOnline,
+                        container.context,
+                        container.voiceManager,
                     )
                 )
 
@@ -99,6 +110,11 @@ class MainActivity : ComponentActivity() {
                     factory = HubViewModel.factory(
                         container.settings,
                         container.repository,
+                        container.syncClient,
+                        container.syncOutbox,
+                        container.syncInbox,
+                        container.cursorStore,
+                        container.context,
                     )
                 )
 
@@ -113,7 +129,37 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(pendingStartVoice) {
+                    if (pendingStartVoice) {
+                        pendingStartVoice = false
+                        chatViewModel.startVoiceInput()
+                    }
+                }
+
+                LaunchedEffect(pendingInitialRoute) {
+                    pendingInitialRoute?.let { targetRoute ->
+                        pendingInitialRoute = null
+                        if (targetRoute != ROUTE_CHAT) {
+                            navController.navigate(targetRoute) {
+                                popUpTo(ROUTE_CHAT) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
+
                 val back: () -> Unit = { navController.popBackStack() }
+
+                val navigateTab: (String) -> Unit = { targetRoute ->
+                    if (targetRoute == ROUTE_CHAT) {
+                        navController.popBackStack(ROUTE_CHAT, false)
+                    } else {
+                        navController.navigate(targetRoute) {
+                            popUpTo(ROUTE_CHAT) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    }
+                }
 
                 NavHost(navController = navController, startDestination = ROUTE_CHAT) {
 
@@ -121,6 +167,13 @@ class MainActivity : ComponentActivity() {
                         ChatScreen(
                             viewModel = chatViewModel,
                             onOpenSettings = { navController.navigate(HubRoutes.HUB) },
+                            onOpenAlarms = { navController.navigate(HubRoutes.ALARMS) },
+                            bottomBar = {
+                                AuraCyberDock(
+                                    currentRoute = ROUTE_CHAT,
+                                    onNavigate = navigateTab,
+                                )
+                            },
                         )
                     }
 
@@ -142,6 +195,12 @@ class MainActivity : ComponentActivity() {
                                     container.settings.current.notificationsEnabled,
                                 )
                                 navController.popBackStack()
+                            },
+                            bottomBar = {
+                                AuraCyberDock(
+                                    currentRoute = HubRoutes.HUB,
+                                    onNavigate = navigateTab,
+                                )
                             },
                         )
                     }
@@ -168,11 +227,37 @@ class MainActivity : ComponentActivity() {
                     }
 
                     composable(HubRoutes.MEMORY) {
-                        MemorySection(hubState, hubViewModel, back)
+                        val memoryViewModel: MemoryHubViewModel = viewModel(
+                            factory = MemoryHubViewModel.factory(container.repository)
+                        )
+                        MemorySection(
+                            state = hubState,
+                            viewModel = hubViewModel,
+                            memoryViewModel = memoryViewModel,
+                            onBack = back,
+                            bottomBar = {
+                                AuraCyberDock(
+                                    currentRoute = HubRoutes.MEMORY,
+                                    onNavigate = navigateTab,
+                                )
+                            },
+                        )
                     }
 
                     composable(HubRoutes.PROACTIVE) {
                         ProactiveSection(hubState, hubViewModel, back)
+                    }
+
+                    composable(HubRoutes.ALARMS) {
+                        AlarmSection(
+                            onBack = back,
+                            bottomBar = {
+                                AuraCyberDock(
+                                    currentRoute = HubRoutes.ALARMS,
+                                    onNavigate = navigateTab,
+                                )
+                            },
+                        )
                     }
 
                     composable(HubRoutes.VISION) {
@@ -189,12 +274,23 @@ class MainActivity : ComponentActivity() {
                             viewModel = hubViewModel,
                             onRequestPermission = ::askForNotifications,
                             onOpenSystemSettings = ::openNotificationSettings,
+                            onOpenOverlaySettings = ::openOverlaySettings,
                             onBack = back,
                         )
                     }
 
                     composable(HubRoutes.TOOLS) {
-                        ToolsSection(hubState, hubViewModel, back)
+                        ToolsSection(
+                            state = hubState,
+                            viewModel = hubViewModel,
+                            onBack = back,
+                            bottomBar = {
+                                AuraCyberDock(
+                                    currentRoute = HubRoutes.TOOLS,
+                                    onNavigate = navigateTab,
+                                )
+                            },
+                        )
                     }
 
                     composable(HubRoutes.PRIVACY) {
@@ -212,11 +308,25 @@ class MainActivity : ComponentActivity() {
                     }
 
                     composable(HubRoutes.DIAGNOSTICS) {
-                        DiagnosticsSection(hubState, hubViewModel, back)
+                        DiagnosticsSection(
+                            state = hubState,
+                            viewModel = hubViewModel,
+                            onBack = back,
+                            bottomBar = {
+                                AuraCyberDock(
+                                    currentRoute = HubRoutes.DIAGNOSTICS,
+                                    onNavigate = navigateTab,
+                                )
+                            },
+                        )
                     }
 
                     composable(HubRoutes.GENERAL) {
                         GeneralSection(hubState, hubViewModel, back)
+                    }
+
+                    composable(HubRoutes.SYNC) {
+                        SyncSection(hubState, hubViewModel, back)
                     }
 
                     composable(HubRoutes.CONNECTION) {
@@ -258,12 +368,22 @@ class MainActivity : ComponentActivity() {
      * rotation does not replay a notification the user already saw.
      */
     private fun takeNotificationMessage(intent: Intent?) {
+        val message = intent?.getStringExtra(EXTRA_MESSAGE)
+        if (message != null) {
+            intent.removeExtra(EXTRA_MESSAGE)
+            pendingMessage = message
+        }
 
-        val message = intent?.getStringExtra(EXTRA_MESSAGE) ?: return
+        if (intent?.getBooleanExtra(EXTRA_START_VOICE, false) == true) {
+            intent.removeExtra(EXTRA_START_VOICE)
+            pendingStartVoice = true
+        }
 
-        intent.removeExtra(EXTRA_MESSAGE)
-
-        pendingMessage = message
+        val route = intent?.getStringExtra(EXTRA_INITIAL_ROUTE)
+        if (route != null) {
+            intent.removeExtra(EXTRA_INITIAL_ROUTE)
+            pendingInitialRoute = route
+        }
     }
 
     /**
@@ -279,10 +399,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openOverlaySettings() {
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:$packageName")
+                )
+            )
+        }
+    }
+
     private fun askForNotifications() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openFullScreenIntentAccessIfNeeded()
         }
+    }
+
+    private fun openFullScreenIntentAccessIfNeeded(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        val manager = getSystemService(android.app.NotificationManager::class.java) ?: return false
+        if (manager.canUseFullScreenIntent()) return false
+        return runCatching {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+                    .setData(android.net.Uri.parse("package:$packageName"))
+            )
+            true
+        }.getOrDefault(false)
     }
 
     /**
@@ -294,6 +440,7 @@ class MainActivity : ComponentActivity() {
      * "tap to allow" row becomes a dead end.
      */
     private fun openNotificationSettings() {
+        if (openFullScreenIntentAccessIfNeeded()) return
         runCatching {
             startActivity(
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -305,5 +452,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ROUTE_CHAT = "chat"
         const val EXTRA_MESSAGE = "aura_message"
+        const val EXTRA_START_VOICE = "start_voice"
+        const val EXTRA_INITIAL_ROUTE = "initial_route"
     }
 }

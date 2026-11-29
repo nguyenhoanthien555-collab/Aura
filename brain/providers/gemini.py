@@ -37,7 +37,16 @@ class GeminiProvider(BaseProvider):
 
         self.client = genai.Client(api_key=api_key)
 
-        self.model = model or config["llm"]["model"]
+        # The cloud model is its own setting: prefer an explicit override,
+        # then `gemini_model`, then the shared `cloud_model`, and only then
+        # a current, known default.
+        llm = config["llm"]
+        self.model = (
+            model
+            or llm.get("gemini_model")
+            or llm.get("cloud_model")
+            or "gemini-flash-latest"
+        )
         self.max_output_tokens = int(config["llm"].get("max_output_tokens", 768))
         self.temperature = float(config["llm"].get("temperature", 0.7))
 
@@ -75,14 +84,44 @@ class GeminiProvider(BaseProvider):
 
         return config
 
-    def generate(self, prompt: str) -> str:
+    def _extract_image_part(self, context: dict | None):
+        if not context or not context.get("image"):
+            return None
+        import base64
+        from google.genai import types
+        try:
+            raw_b64 = context["image"]
+            if not isinstance(raw_b64, str) or len(raw_b64) > 12 * 1024 * 1024:
+                logger.warning("Image base64 exceeds memory threshold (>12MB), skipping")
+                return None
+            mime = context.get("image_mime") or "image/jpeg"
+            img_bytes = base64.b64decode(raw_b64)
+            if len(img_bytes) > 8 * 1024 * 1024:
+                logger.warning("Decoded image exceeds 8MB limit, skipping")
+                return None
+            return types.Part.from_bytes(data=img_bytes, mime_type=mime)
+        except Exception as e:
+            logger.warning("Failed to decode image part for Gemini: %s", e)
+            return None
+
+    def generate(self, prompt: str, context: dict | None = None) -> str:
         from brain.providers.base import split_prompt_to_messages
         system_instruction, canonical_messages = split_prompt_to_messages(prompt)
 
+        image_part = self._extract_image_part(context)
+
         contents = []
-        for msg in canonical_messages:
+        user_attached = False
+        for i, msg in enumerate(canonical_messages):
             role = "user" if msg.role == "user" else "model"
-            contents.append({"role": role, "parts": [{"text": msg.content}]})
+            parts = [{"text": msg.content}]
+            if image_part and not user_attached and i == len(canonical_messages) - 1 and role == "user":
+                parts.append(image_part)
+                user_attached = True
+            contents.append({"role": role, "parts": parts})
+
+        if image_part and not user_attached:
+            contents.append({"role": "user", "parts": [image_part]})
 
         try:
             response = self.client.models.generate_content(
@@ -163,14 +202,24 @@ class GeminiProvider(BaseProvider):
             raise ProviderUnavailableError("Gemini is unavailable") from error
         raise error
 
-    def stream(self, prompt: str):
+    def stream(self, prompt: str, context: dict | None = None):
         from brain.providers.base import split_prompt_to_messages
         system_instruction, canonical_messages = split_prompt_to_messages(prompt)
 
+        image_part = self._extract_image_part(context)
+
         contents = []
-        for msg in canonical_messages:
+        user_attached = False
+        for i, msg in enumerate(canonical_messages):
             role = "user" if msg.role == "user" else "model"
-            contents.append({"role": role, "parts": [{"text": msg.content}]})
+            parts = [{"text": msg.content}]
+            if image_part and not user_attached and i == len(canonical_messages) - 1 and role == "user":
+                parts.append(image_part)
+                user_attached = True
+            contents.append({"role": role, "parts": parts})
+
+        if image_part and not user_attached:
+            contents.append({"role": "user", "parts": [image_part]})
 
         stream = self.client.models.generate_content_stream(
             model=self.model,
@@ -220,17 +269,19 @@ class GeminiProvider(BaseProvider):
                 except Exception:
                     content_obj = None
 
+                tool_id = m.get("tool_call_id") or ""
                 if isinstance(content_obj, list):
                     for env in content_obj:
+                        tid = env.get("tool_call_id") or tool_id
                         wire_messages.append({
-                            "role": "function",
-                            "name": env.get("tool", "unknown"),
+                            "role": "tool",
+                            "tool_call_id": tid,
                             "content": json.dumps(env, ensure_ascii=False),
                         })
                 else:
                     wire_messages.append({
-                        "role": "function",
-                        "name": m.get("name", "unknown") if hasattr(m, "get") else "unknown",
+                        "role": "tool",
+                        "tool_call_id": tool_id,
                         "content": content_str,
                     })
             elif role == "assistant" and m.get("tool_calls"):
@@ -251,6 +302,10 @@ class GeminiProvider(BaseProvider):
         }
         if self.temperature is not None:
             payload["temperature"] = self.temperature
+        if self.thinking_level:
+            # Match the existing configured thinking level on the native-tool
+            # endpoint too; otherwise it silently uses the model's default.
+            payload["reasoning_effort"] = self.thinking_level
 
         headers = {
             "Content-Type": "application/json",
@@ -271,6 +326,7 @@ class GeminiProvider(BaseProvider):
                 return extract_turn(data["choices"][0]["message"])
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8", "replace")
+            e.signature_rejected = e.code == 400 and ("thought_signature" in error_body.lower() or "thought signature" in error_body.lower())
             logger.debug("Gemini HTTP Error %s: %s", e.code, error_body)
             self._raise_cloud_error(e)
         except Exception as error:

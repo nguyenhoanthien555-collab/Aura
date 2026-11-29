@@ -20,10 +20,27 @@ load_dotenv()
 
 from server.config import cors_policy, enforce_auth_policy, settings
 from server.runtime import init_runtime, is_initialized, shutdown_runtime
-from server.routes import health, chat, ws_chat, screen, notifications, settings as settings_routes
+from server.routes import capabilities, health, chat, ws_chat, screen, notifications, settings as settings_routes
 from server.routes import agent as agent_routes
 from server.routes import device as device_routes
+from server.routes import pairing as pairing_routes
+from server.routes import sync as sync_routes
+from server.routes import system as system_routes
+from server.routes import confirmations as confirmations_routes
+from server.routes import memory as memory_routes
+from server.routes import voice as voice_routes
+from server.routes import mcp as mcp_routes
+from server.routes import computer_use_mcp, console
+from server.routes import overnight
+from server.routes import briefing
+from server.routes import dream
+from server.routes import sentinel
+from server.routes import ambient
+from core.ambient import AmbientController
 from core.logger import logger
+from server.discovery import LanAdvertisement
+from server.companion_maintenance import CompanionMaintenance
+from server.runtime import get_runtime
 
 
 @asynccontextmanager
@@ -54,12 +71,22 @@ async def lifespan(app: FastAPI):
             "Aura API server started on %s:%s", settings.host, settings.port
         )
 
-    yield
-
-    # Shutdown
-    logger.info("Shutting down Aura API server...")
-    shutdown_runtime()
-    logger.info("Aura API server stopped")
+    advertisement = LanAdvertisement()
+    maintenance = CompanionMaintenance(settings, get_runtime())
+    ambient_controller = AmbientController(settings)
+    get_runtime().ambient_controller = ambient_controller
+    try:
+        await advertisement.start(settings)
+        maintenance.start()
+        await ambient_controller.start()
+        yield
+    finally:
+        await ambient_controller.close()
+        await maintenance.close()
+        await advertisement.close()
+        logger.info("Shutting down Aura API server...")
+        shutdown_runtime()
+        logger.info("Aura API server stopped")
 
 
 app = FastAPI(
@@ -76,18 +103,35 @@ app.add_middleware(CORSMiddleware, **cors_policy())
 
 # Routes
 app.include_router(health.router)
+app.include_router(capabilities.router)
 app.include_router(chat.router)
 app.include_router(ws_chat.router)
 app.include_router(screen.router)
 app.include_router(notifications.router)
 app.include_router(settings_routes.router)
 app.include_router(agent_routes.router)
+app.include_router(agent_routes.tasks_router)
 app.include_router(device_routes.router)
+app.include_router(pairing_routes.router)
+app.include_router(sync_routes.router)
+app.include_router(system_routes.router)
+app.include_router(confirmations_routes.router)
+app.include_router(memory_routes.router)
+app.include_router(voice_routes.router)
+app.include_router(mcp_routes.router)
+app.include_router(computer_use_mcp.router)
+app.include_router(console.router)
+app.include_router(overnight.router)
+app.include_router(briefing.router)
+app.include_router(dream.router)
+app.include_router(sentinel.router)
+app.include_router(ambient.router)
 
 
 @app.get("/")
+@app.get("/healthz")
 async def root():
-    """Root endpoint."""
+    """Root & Healthz endpoint."""
     return {
         "name": "Aura API",
         "version": "0.2.0",
@@ -97,6 +141,7 @@ async def root():
 
 
 @app.head("/", include_in_schema=False)
+@app.head("/healthz", include_in_schema=False)
 async def root_head():
     """Render probes the public readiness route with HEAD."""
     return None

@@ -44,6 +44,7 @@ from brain.providers.http_chat import (
     provider_message,
 )
 from brain.providers.openai import OpenAIProvider
+from brain.providers.chatgpt import ChatGPTProvider
 from brain.providers.openai_compatible import OpenAICompatibleProvider
 from brain.providers.qwen import QwenProvider
 from brain.providers.xai import XAIProvider
@@ -57,6 +58,7 @@ from core.config import DEFAULT_CONFIG
 # untested.
 COMPATIBLE = (
     OpenAIProvider,
+    ChatGPTProvider,
     CerebrasProvider,
     XAIProvider,
     DeepSeekProvider,
@@ -440,10 +442,9 @@ def test_a_per_minute_limit_lets_the_chain_continue():
         "billing hard limit reached",
     ],
 )
-def test_an_exhausted_account_stops_the_chain(message):
-    # Waiting cannot help and each further attempt costs a request, so
-    # `FallbackProvider` stops rather than burning every remaining
-    # provider.
+def test_an_exhausted_account_is_classified_for_provider_failover(message):
+    # The wrapper may try a separately configured provider while retaining
+    # this category for cooldown and diagnostics.
     error = classify_failure("X", 429, json.dumps({"error": {"message": message}}))
 
     assert isinstance(error, ProviderRateLimitError)

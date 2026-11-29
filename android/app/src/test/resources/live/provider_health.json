@@ -1,10 +1,12 @@
 {
-  "active": "",
-  "chain": [],
-  "in_fallback": false,
-  "problems": [
-    "provider chain unavailable (ValueError)"
+  "active": "antigravity",
+  "chain": [
+    "antigravity",
+    "gemini"
   ],
+  "cooldowns": {},
+  "in_fallback": false,
+  "problems": [],
   "providers": {
     "anthropic": {
       "configured": false,
@@ -12,11 +14,29 @@
       "in_chain": false,
       "state": "unconfigured"
     },
+    "antigravity": {
+      "configured": true,
+      "healthy": true,
+      "in_chain": true,
+      "state": "active"
+    },
     "cerebras": {
       "configured": false,
       "healthy": false,
       "in_chain": false,
       "state": "unconfigured"
+    },
+    "chatgpt": {
+      "configured": false,
+      "healthy": false,
+      "in_chain": false,
+      "state": "unconfigured"
+    },
+    "chatgpt_web": {
+      "configured": true,
+      "healthy": false,
+      "in_chain": false,
+      "state": "idle"
     },
     "custom": {
       "configured": false,
@@ -31,10 +51,10 @@
       "state": "unconfigured"
     },
     "gemini": {
-      "configured": false,
+      "configured": true,
       "healthy": false,
-      "in_chain": false,
-      "state": "unconfigured"
+      "in_chain": true,
+      "state": "standby"
     },
     "groq": {
       "configured": false,
@@ -49,12 +69,6 @@
       "state": "unconfigured"
     },
     "mock": {
-      "configured": true,
-      "healthy": false,
-      "in_chain": false,
-      "state": "idle"
-    },
-    "ollama": {
       "configured": true,
       "healthy": false,
       "in_chain": false,
@@ -85,6 +99,6 @@
       "state": "unconfigured"
     }
   },
-  "ready": false,
-  "requested": "gemini"
+  "ready": true,
+  "requested": "antigravity"
 }

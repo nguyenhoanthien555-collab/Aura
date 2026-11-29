@@ -3,6 +3,8 @@ package com.aura.companion.accessibility
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import com.aura.companion.data.remote.DeviceActionDispatchContext
+import com.aura.companion.data.remote.DeviceActionLifecycleSnapshot
 
 /**
  * The structured tool protocol - the device half of the agent
@@ -25,6 +27,8 @@ data class ToolCallDirective(
     @SerialName("tool_call_id") val toolCallId: String,
     val tool: String,
     val arguments: JsonObject = JsonObject(emptyMap()),
+    @SerialName("action_context") val actionContext: DeviceActionDispatchContext? = null,
+    @SerialName("invocation_id") val invocationId: String = "",
 )
 
 @Serializable
@@ -62,6 +66,8 @@ data class ToolResultReport(
      * without trusting that two calls in a row saw different screens.
      */
     val observation: ObservationPayload? = null,
+    /** Android-owned bounded lifecycle state returned to the recovery decision layer. */
+    @SerialName("action_lifecycle") val actionLifecycle: DeviceActionLifecycleSnapshot? = null,
 )
 
 /**
@@ -115,17 +121,35 @@ object DeviceToolCatalog {
         ToolSpec("android.get_ui_tree", emptySet(), setOf("max_depth"), false),
         ToolSpec("android.find_node", setOf("text"), emptySet(), false),
         ToolSpec("android.screenshot", emptySet(), emptySet(), false),
-        ToolSpec("android.tap", emptySet(), setOf("node_id", "text"), true),
-        ToolSpec("android.long_press", emptySet(), setOf("node_id", "text"), true),
-        ToolSpec("android.swipe", setOf("direction"), emptySet(), true),
+        ToolSpec("android.tap", emptySet(), setOf("node_id", "text", "x", "y"), true),
+        ToolSpec("android.long_press", emptySet(), setOf("node_id", "text", "x", "y", "duration_ms"), true),
+        ToolSpec("android.swipe", emptySet(), setOf("direction", "start_x", "start_y", "end_x", "end_y", "duration_ms"), true),
         ToolSpec("android.type_text", setOf("text"), setOf("node_id"), true),
-        ToolSpec("android.press_key", setOf("key"), emptySet(), true),
+        ToolSpec("android.press_key", setOf("key"), setOf("node_id"), true),
         ToolSpec("android.back", emptySet(), emptySet(), true),
         ToolSpec("android.home", emptySet(), emptySet(), true),
         ToolSpec("android.launch_app", setOf("package"), emptySet(), true),
+        ToolSpec("android.app_resolve", setOf("reference"), emptySet(), false),
+        ToolSpec("android.app_info", setOf("reference"), emptySet(), false),
         ToolSpec("android.wait_for", setOf("condition"),
             setOf("timeout_ms"), false),
         ToolSpec("android.verify", setOf("check"), emptySet(), false),
+        // Phase 5A. No arguments at all: an inventory is the whole
+        // current list or it is nothing. A filter argument would let a
+        // caller ask "is X installed" and receive an empty answer that
+        // reads the same whether X is absent or the query was wrong.
+        ToolSpec("android.list_apps", emptySet(), emptySet(), false),
+        ToolSpec("android.get_network_state", emptySet(), emptySet(), false),
+        ToolSpec("android.get_wifi_state", emptySet(), emptySet(), false),
+        ToolSpec("android.get_bluetooth_state", emptySet(), emptySet(), false),
+        ToolSpec("android.get_audio_state", emptySet(), emptySet(), false),
+        ToolSpec("android.wifi.request_enable", emptySet(), emptySet(), true),
+        ToolSpec("android.bluetooth.request_enable", emptySet(), emptySet(), true),
+        ToolSpec("android.notification.post", setOf("title", "body"), emptySet(), true),
+        ToolSpec("android.notification.observe", emptySet(), emptySet(), false),
+        ToolSpec("android.resource.select", emptySet(), emptySet(), true),
+        ToolSpec("android.resource.get_selected", emptySet(), emptySet(), false),
+        ToolSpec("android.resource.get_selected", emptySet(), emptySet(), false),
     ).associateBy { it.name }
 
     sealed interface Validation {
@@ -167,6 +191,22 @@ object DeviceToolCatalog {
             return Validation.BadArguments(
                 "$tool does not accept ${foreign.joinToString(", ")}"
             )
+        }
+
+        if (tool == "android.tap" || tool == "android.long_press") {
+            val hasNode = "node_id" in provided || "text" in provided
+            val hasCoords = "x" in provided && "y" in provided
+            if (provided.isNotEmpty() && !hasNode && !hasCoords) {
+                return Validation.BadArguments("$tool requires node_id, text, or (x, y) coordinates")
+            }
+        }
+
+        if (tool == "android.swipe") {
+            val hasDir = "direction" in provided
+            val hasCoords = "start_x" in provided && "start_y" in provided && "end_x" in provided && "end_y" in provided
+            if (provided.isNotEmpty() && !hasDir && !hasCoords) {
+                return Validation.BadArguments("$tool requires direction or (start_x, start_y, end_x, end_y) coordinates")
+            }
         }
 
         return Validation.Ok(spec)

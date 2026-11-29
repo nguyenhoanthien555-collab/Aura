@@ -27,7 +27,7 @@ class AgentToolProtocolTest {
     // ------------------------------------------------------------------
 
     @Test
-    fun the_catalogue_declares_the_same_fourteen_capabilities_the_server_mirrors() {
+    fun the_catalogue_declares_the_same_capabilities_the_server_mirrors() {
         val expected = setOf(
             "android.get_foreground_app",
             "android.get_ui_tree",
@@ -43,6 +43,24 @@ class AgentToolProtocolTest {
             "android.launch_app",
             "android.wait_for",
             "android.verify",
+            // Phase 5A. The count is deliberately not in this test's name
+            // any more: it was "fourteen", and a name that has to change
+            // every time a capability lands is a name that stops being
+            // read. The set is the contract; the server's AndroidProvider
+            // mirrors exactly this.
+            "android.list_apps",
+            "android.app_resolve",
+            "android.app_info",
+            "android.get_network_state",
+            "android.get_wifi_state",
+            "android.get_bluetooth_state",
+            "android.get_audio_state",
+            "android.wifi.request_enable",
+            "android.bluetooth.request_enable",
+            "android.notification.post",
+            "android.notification.observe",
+            "android.resource.select",
+            "android.resource.get_selected",
         )
 
         assertEquals(expected, DeviceToolCatalog.TOOLS.keys)

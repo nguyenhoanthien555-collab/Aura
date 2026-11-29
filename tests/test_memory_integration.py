@@ -315,7 +315,7 @@ def test_recall_off_keeps_episodes_out_of_a_real_prompt(pipeline, clock):
 
     llm = StubLLM()
 
-    pipeline.observe("user", "I just finished the sqlite migration")
+    pipeline.observe("user", "I just finished the episode-marker-orchid-7f42 migration")
     pipeline.recall_enabled = False
 
     manager_with(pipeline=pipeline, clock=clock, llm=llm).chat(
@@ -325,9 +325,9 @@ def test_recall_off_keeps_episodes_out_of_a_real_prompt(pipeline, clock):
     # "sqlite" and not "migration": the query carries "migration" into the
     # prompt as the user's own message whatever recall does, so asserting
     # on it would fail with recall correctly off - and, in the paired test
-    # below, would pass with recall entirely broken. "sqlite" appears only
-    # in the stored episode, so it is the one word here that discriminates.
-    assert "sqlite" not in llm.prompts[0].lower()
+    # below, would pass with recall entirely broken. The unique marker
+    # appears only in the stored episode, so it discriminates retrieval.
+    assert "episode-marker-orchid-7f42" not in llm.prompts[0].lower()
 
 
 def test_recall_on_puts_them_in_the_same_prompt(pipeline, clock):
@@ -336,7 +336,7 @@ def test_recall_on_puts_them_in_the_same_prompt(pipeline, clock):
 
     llm = StubLLM()
 
-    pipeline.observe("user", "I just finished the sqlite migration")
+    pipeline.observe("user", "I just finished the episode-marker-orchid-7f42 migration")
     pipeline.recall_enabled = True
 
     manager_with(pipeline=pipeline, clock=clock, llm=llm).chat(
@@ -346,7 +346,7 @@ def test_recall_on_puts_them_in_the_same_prompt(pipeline, clock):
     prompt = llm.prompts[0]
 
     assert MEMORY in prompt
-    assert "sqlite" in prompt.lower()
+    assert "episode-marker-orchid-7f42" in prompt.lower()
 
 
 def test_recall_off_still_carries_who_the_owner_is(pipeline, clock):
@@ -363,7 +363,7 @@ def test_recall_off_still_carries_who_the_owner_is(pipeline, clock):
     pipeline.user_model.confirm(
         "identity.primary_language", "Vietnamese", category="identity"
     )
-    pipeline.observe("user", "I just finished the sqlite migration")
+    pipeline.observe("user", "I just finished the episode-marker-orchid-7f42 migration")
     pipeline.recall_enabled = False
 
     manager_with(pipeline=pipeline, clock=clock, llm=llm).chat(
@@ -374,7 +374,7 @@ def test_recall_off_still_carries_who_the_owner_is(pipeline, clock):
 
     assert MEMORY in prompt
     assert "Vietnamese" in prompt
-    assert "sqlite" not in prompt.lower()
+    assert "episode-marker-orchid-7f42" not in prompt.lower()
 
 
 def test_a_machine_turn_cannot_be_recalled_later(pipeline, clock):

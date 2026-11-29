@@ -8,6 +8,10 @@ import re
 
 class BaseProvider(ABC):
 
+    def generate_data(self, prompt: str) -> str:
+        """Text-only provider inference. Agentic providers must override this boundary."""
+        return self.generate(prompt)
+
     @abstractmethod
     def generate(self, prompt: str) -> str:
         """
@@ -50,6 +54,8 @@ def split_prompt(prompt: str) -> tuple[str, str]:
         "===== AGENT RULES =====",
         "===== INTENT RULES =====",
         "===== TOOLS =====",
+        "===== LIVE CAPABILITIES =====",
+        "===== CAPABILITIES =====",
     }
 
     if parts[0].strip():
@@ -101,6 +107,8 @@ def split_prompt_to_messages(prompt: str):
         "===== AGENT RULES =====",
         "===== INTENT RULES =====",
         "===== TOOLS =====",
+        "===== LIVE CAPABILITIES =====",
+        "===== CAPABILITIES =====",
         "===== CONTEXT =====",
         "===== CURRENT TIME =====",
         "===== MEMORY =====",

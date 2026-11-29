@@ -51,12 +51,14 @@ PROVIDER_KEYS = {
     "mistral": "MISTRAL_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "openai": "OPENAI_API_KEY",
+    "chatgpt": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "cerebras": "CEREBRAS_API_KEY",
     "xai": "XAI_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "qwen": "QWEN_API_KEY",
     "custom": "CUSTOM_API_KEY",
+    "chatgpt_web": "CHATGPT_SESSION_TOKEN",
 }
 
 # Providers with no vendor endpoint of their own, mapped to the variable
@@ -69,11 +71,11 @@ PROVIDER_KEYS = {
 # which is what the phone writes. `_skip_reason` names them.
 OWNER_DEFINED_ENDPOINTS = {"custom": "CUSTOM_BASE_URL"}
 
-# Ollama takes no key, only a reachable host. Listed separately so that
-# `provider: ollama` still resolves through the chain builder (and can
-# therefore carry cloud fallbacks) while _skip_reason knows it needs no
-# secret to explain.
-KEYLESS_PROVIDERS = ("ollama",)
+# Cloud-only: every provider now authenticates with a key (see
+# PROVIDER_KEYS). `mock` is handled separately in `_create_provider` and
+# is not listed here. Kept as an (empty) tuple because the settings
+# validator and `_skip_reason` still consume it.
+KEYLESS_PROVIDERS: tuple[str, ...] = ("antigravity",)
 
 # The providers built on `brain/providers/http_chat.py`, which take an
 # identical constructor. Registering one is a row here and a small file,
@@ -90,6 +92,7 @@ KEYLESS_PROVIDERS = ("ollama",)
 # phone as "unknown provider" and looks like a typo by the operator.
 HTTP_CHAT_PROVIDERS = {
     "openai": ("brain.providers.openai", "OpenAIProvider", "openai_model"),
+    "chatgpt": ("brain.providers.chatgpt", "ChatGPTProvider", "chatgpt_model"),
     "anthropic": (
         "brain.providers.anthropic", "AnthropicProvider", "anthropic_model",
     ),
@@ -151,7 +154,19 @@ class BrainRouter:
 
         config = load_config().get("llm") or {}
 
+        # Aura is cloud-only: there is no local provider to force a request
+        # onto, so the primary the operator selected is always the primary
+        # that is built. The former offline-forcing block - which rewrote
+        # `name` to local_aura and filtered the chain down to local
+        # providers whenever `llm.offline`/AURA_OFFLINE was set - was
+        # removed with the local LLM subsystem.
         fallback_names = self._fallback_names(config)
+        if (
+            name != "gemini"
+            and "gemini" not in fallback_names
+            and os.getenv("GEMINI_API_KEY")
+        ):
+            fallback_names.insert(0, "gemini")
 
         # The primary is built through the same guarded path as a
         # fallback. It used to be built inline and a `None` raised
@@ -413,13 +428,13 @@ class BrainRouter:
         or whether its key was present.
         """
 
-        if name == "ollama":
-            # Needs no key, so there is nothing to check first: it is
-            # built, and a wrong host surfaces when a request is made.
-            # Reachability is deliberately not probed here - construction
-            # must not require network access (see the module docstring).
-            from brain.providers.ollama import OllamaProvider
-            return OllamaProvider()
+        if name == "antigravity":
+            from brain.providers.antigravity import AntigravityProvider
+            return AntigravityProvider(
+                model=config.get("antigravity_model") or os.getenv("ANTIGRAVITY_MODEL", "gemini-3.8-flash-low"),
+                timeout=float(config.get("timeout", 60.0)),
+                effort=config.get("antigravity_effort") or os.getenv("ANTIGRAVITY_EFFORT", "low"),
+            )
 
         if name == "gemini":
             if not os.getenv("GEMINI_API_KEY"):
@@ -455,6 +470,24 @@ class BrainRouter:
                 model=config.get("fallback_model") or config.get("openrouter_model") or "openrouter/free",
                 timeout=float(config.get("timeout", 45.0)),
                 max_tokens=int(config.get("max_output_tokens", 768)),
+            )
+
+        if name == "chatgpt_web":
+            if not os.getenv("CHATGPT_SESSION_TOKEN"):
+                return None
+            from brain.providers.chatgpt_web import ChatGPTWebProvider
+            base_url = (
+                config.get("chatgpt_web_base_url")
+                or os.getenv("CHATGPT_BASE_URL")
+                or "https://chatgpt.com"
+            )
+            bridge_url = config.get("chatgpt_web_bridge_url") or os.getenv("CHATGPT_BRIDGE_URL")
+            return ChatGPTWebProvider(
+                session_token=None,
+                model=config.get("chatgpt_web_model") or "auto",
+                timeout=float(config.get("timeout", 60.0)),
+                base_url=base_url,
+                bridge_url=bridge_url,
             )
 
         spec = HTTP_CHAT_PROVIDERS.get(name)
@@ -520,8 +553,80 @@ class BrainRouter:
         )
 
 
-    def generate(self, prompt: str) -> str:
+    def generate_data(self, prompt: str) -> str:
+        """Never downgrade a data-only request to an unrestricted agent call."""
+        generate = getattr(self.provider, "generate_data", None)
+        if not callable(generate):
+            from brain.providers.errors import ProviderUnavailableError
+            raise ProviderUnavailableError("Selected provider has no data-only inference contract")
+        return generate(prompt)
+
+    def generate(self, prompt: str, **kwargs) -> str:
         """
         Generate a response using the configured provider.
         """
+        if kwargs and hasattr(self.provider, "generate"):
+            try:
+                return self.provider.generate(prompt, **kwargs)
+            except TypeError:
+                pass
         return self.provider.generate(prompt)
+
+    def generate_for(self, prompt: str, task=None, context: dict | None = None) -> str:
+        if hasattr(self.provider, "generate_for"):
+            try:
+                return self.provider.generate_for(prompt, task, context=context)
+            except TypeError:
+                return self.provider.generate_for(prompt, task)
+        if context and hasattr(self.provider, "generate"):
+            try:
+                return self.provider.generate(prompt, context=context)
+            except TypeError:
+                pass
+        return self.provider.generate(prompt)
+
+    def stream(self, prompt: str, **kwargs):
+        """
+        Stream a response using the configured provider.
+        """
+        if hasattr(self.provider, "stream"):
+            if kwargs:
+                try:
+                    return self.provider.stream(prompt, **kwargs)
+                except TypeError:
+                    pass
+            return self.provider.stream(prompt)
+        if hasattr(self.provider, "generate"):
+            def _fallback_stream():
+                if kwargs:
+                    try:
+                        reply = self.provider.generate(prompt, **kwargs)
+                    except TypeError:
+                        reply = self.provider.generate(prompt)
+                else:
+                    reply = self.provider.generate(prompt)
+                if reply:
+                    yield reply
+            return _fallback_stream()
+        raise AttributeError(f"Provider {self.active_chain()} does not support stream")
+
+    def generate_with_tools(self, system: str, messages: list, tools: list, **kwargs):
+        """
+        Generate a structured tool-calling turn using the active provider.
+        """
+        if hasattr(self.provider, "generate_with_tools"):
+            if kwargs:
+                try:
+                    return self.provider.generate_with_tools(system, messages, tools, **kwargs)
+                except TypeError:
+                    pass
+            return self.provider.generate_with_tools(system, messages, tools)
+        raise AttributeError(f"Provider {self.active_chain()} does not support generate_with_tools")
+
+    def get_provenance(self):
+        """
+        Returns the BrainProvenance of the active provider.
+        """
+        from brain.provenance import extract_provenance
+        return extract_provenance(self.provider)
+

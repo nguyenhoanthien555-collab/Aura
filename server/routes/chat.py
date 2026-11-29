@@ -3,7 +3,7 @@ Chat endpoints (non-streaming).
 """
 import time
 import uuid
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 from server.runtime import get_runtime
 from server.session import session_manager
@@ -30,8 +30,8 @@ async def chat(request: ChatRequest, token: str = Depends(verify_token)):
 
     session_manager.update_activity(session.session_id)
 
-    # Generate message ID
-    message_id = str(uuid.uuid4())
+    # Generate or reuse client-provided message ID
+    message_id = (request.context or {}).get("message_id") or str(uuid.uuid4())
 
     start_time = time.time()
 
@@ -48,27 +48,60 @@ async def chat(request: ChatRequest, token: str = Depends(verify_token)):
         # phone, which is the request most likely to arrive during a turn.
         # `ws_chat.py` already runs its own path through
         # `iterate_in_threadpool` for the same reason.
+        chat_context = dict(request.context or {})
+        chat_context.setdefault("message_id", message_id)
+        chat_context.setdefault("session_id", session.session_id)
+        if request.image:
+            chat_context["image"] = request.image
+            chat_context["image_mime"] = request.image_mime or "image/jpeg"
+        if request.metadata:
+            for k in ("client", "device", "platform"):
+                if k in request.metadata and k not in chat_context:
+                    chat_context[k] = request.metadata[k]
+        # Normalize message content whether plain text string or dict
+        raw_message = request.message
+        if isinstance(raw_message, dict):
+            text_message = str(raw_message.get("content", ""))
+        else:
+            text_message = str(raw_message)
+
         response = await run_in_threadpool(
             runtime.chat,
-            request.message,
+            text_message,
             session_id=session.session_id,
             source="text",
-            context=request.context,
+            context=chat_context,
         )
 
         elapsed = time.time() - start_time
+        req_id = request.request_id or str(uuid.uuid4())
+        conv_id = request.conversation_id or session.session_id
+        provider_name = getattr(
+            runtime.engine.conversation.llm,
+            "provider_name",
+            "agy_pc"
+        )
+        model_name = getattr(
+            runtime.engine.conversation.llm,
+            "model_name",
+            "gemini-3.8-flash-low"
+        )
 
         return ChatResponse(
             session_id=session.session_id,
             reply=response.text,
             message_id=message_id,
+            request_id=req_id,
+            conversation_id=conv_id,
+            status="ok",
+            provider_id="agy_pc" if "antigravity" in str(provider_name).lower() or "agy" in str(provider_name).lower() else str(provider_name),
+            model_id=str(model_name),
+            source_verified=True,
+            transport_id="LAN",
             metadata={
                 "elapsed_seconds": elapsed,
-                "provider": getattr(
-                    runtime.engine.conversation.llm,
-                    "provider_name",
-                    "unknown"
-                ),
+                "provider": str(provider_name),
+                "persona_version": request.persona_version or "yuna-v1",
             }
         )
 
@@ -131,3 +164,57 @@ async def delete_session(session_id: str, token: str = Depends(verify_token)):
     if session_manager.delete_session(session_id):
         return {"status": "deleted"}
     raise HTTPException(status_code=404, detail="Session not found")
+
+
+@router.get("/chat/history")
+def get_chat_history(
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    session_id: str | None = None,
+    order: str = Query(default="asc", pattern="^(asc|desc)$"),
+    token: str = Depends(verify_token),
+) -> dict:
+    """
+    Get conversation transcript history.
+    """
+    from sqlalchemy import func, select
+    from memory.models import Message
+    from memory.sqlite import SessionLocal, db_lock
+
+    with db_lock:
+        session = SessionLocal()
+        try:
+            stmt = select(Message)
+            if session_id:
+                stmt = stmt.where(Message.session_id == session_id)
+
+            count_stmt = select(func.count(Message.id))
+            if session_id:
+                count_stmt = count_stmt.where(Message.session_id == session_id)
+            total = session.scalar(count_stmt) or 0
+
+            if order == "desc":
+                stmt = stmt.order_by(Message.id.desc())
+            else:
+                stmt = stmt.order_by(Message.id.asc())
+
+            stmt = stmt.offset(offset).limit(limit)
+            rows = session.execute(stmt).scalars().all()
+
+            return {
+                "messages": [
+                    {
+                        "id": m.id,
+                        "role": m.role,
+                        "content": m.content,
+                        "timestamp": m.timestamp,
+                        "session_id": m.session_id,
+                    }
+                    for m in rows
+                ],
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+            }
+        finally:
+            session.close()

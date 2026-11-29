@@ -15,6 +15,8 @@ PERSONA = "===== PERSONA ====="
 
 CONTEXT = "===== CONTEXT ====="
 
+HOST_ENVIRONMENT = "===== HOST ENVIRONMENT ====="
+
 # When "now" is. Two lines, above MEMORY because a recalled event dated
 # "yesterday" is meaningless until the reader knows what today is.
 TIME = "===== CURRENT TIME ====="
@@ -52,6 +54,8 @@ REVISION = "===== REVISION ====="
 # thing entitled to make her say an action succeeded. See
 # brain/tool_calling.py and split_prompt() in brain/providers/base.py.
 TOOLS = "===== TOOLS ====="
+
+CAPABILITIES = "===== LIVE CAPABILITIES ====="
 
 TOOL_RESULTS = "===== TOOL RESULTS ====="
 

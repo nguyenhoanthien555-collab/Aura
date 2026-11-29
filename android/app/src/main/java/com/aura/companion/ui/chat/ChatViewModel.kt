@@ -1,5 +1,6 @@
 package com.aura.companion.ui.chat
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,14 +10,18 @@ import com.aura.companion.data.AuraError
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.AuraResult
 import com.aura.companion.data.chat.Transcript
+import com.aura.companion.data.local.DeviceTelemetryProbe
+import com.aura.companion.data.remote.ChatGPTWebClient
 import com.aura.companion.data.remote.StreamEvent
 import com.aura.companion.data.settings.SettingsProvider
+import com.aura.companion.voice.AuraVoiceManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -39,21 +44,64 @@ import java.util.UUID
  * link with intermittent signal is the difference between an app you trust
  * with a long message and one you don't.
  */
+// Compiled once, not per streamed token (see streamReply's Chunk handler).
+private val REACT_REGEX = "\\[REACT:\\s*([^\\]]+)\\]".toRegex()
+
 class ChatViewModel(
     private val repository: AuraRepository,
     private val settings: SettingsProvider,
     private val transcript: Transcript = Transcript.None,
+    private val isOnline: () -> Boolean = { true },
+    private val context: Context? = null,
+    private val voiceManager: AuraVoiceManager? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
         ChatUiState(
             messages = restored(),
             isConfigured = settings.current.isConfigured,
+            connection = ConnectionState.Unknown,
+            isInitialScanning = settings.current.isConfigured,
+            scanStatusText = if (settings.current.isConfigured) "Aura đang kết nối & nhận diện hệ thống..." else "",
         )
     )
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var probe: Job? = null
+    private var currentSendJob: Job? = null
+    private var errorDismissJob: Job? = null
+
+    private fun scheduleErrorAutoDismiss(delayMs: Long = 8000L) {
+        errorDismissJob?.cancel()
+        errorDismissJob = viewModelScope.launch {
+            delay(delayMs)
+            _state.update { it.copy(error = null) }
+        }
+    }
+
+    fun toggleThinkingMode() {
+        _state.update { it.copy(isThinkingEnabled = !it.isThinkingEnabled) }
+    }
+
+    fun cancelCurrentTurn() {
+        currentSendJob?.cancel()
+        currentSendJob = null
+        AuraAccessibilityService.stopAgentTask()
+        voiceManager?.stopSpeaking()
+        voiceManager?.stopListening()
+        ChatGPTWebClient.cancelCurrentCall()
+        _state.update { current ->
+            current.copy(
+                messages = current.messages.map {
+                    if (it.streaming) it.copy(streaming = false) else it
+                },
+                isSending = false,
+                isAgentRunning = false,
+                isHandsFreeMode = false,
+                agentStatusText = "",
+            )
+        }
+    }
 
     /**
      * What the store already holds, so a launch does not rewrite it.
@@ -73,7 +121,43 @@ class ChatViewModel(
             }
         }
         keep()
+        observeTranscript()
         checkConnection()
+
+        if (voiceManager != null) {
+            voiceManager.onSpeechDoneListener = {
+                if (_state.value.isHandsFreeMode && !_state.value.isSending && !_state.value.isSpeaking) {
+                    startHandsFreeListening()
+                }
+            }
+            viewModelScope.launch {
+                voiceManager.isSpeaking.collect { speaking ->
+                    _state.update { it.copy(isSpeaking = speaking) }
+                }
+            }
+            viewModelScope.launch {
+                voiceManager.isListening.collect { listening ->
+                    _state.update { it.copy(isListening = listening) }
+                }
+            }
+            viewModelScope.launch {
+                voiceManager.rmsDb
+                    .map { ((it * 2f).toInt()) / 2f }
+                    .distinctUntilChanged()
+                    .collect { rms ->
+                        _state.update { it.copy(speechRmsDb = rms) }
+                    }
+            }
+        }
+
+        viewModelScope.launch {
+            while (isActive) {
+                delay(20_000L)
+                if (settings.current.isConfigured && isOnline() && _state.value.connection is ConnectionState.Connected) {
+                    refreshTelemetry()
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -145,6 +229,50 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * Adopt changes another owner of this transcript made.
+     *
+     * The floating overlay runs its own [ChatViewModel] over the same
+     * [com.aura.companion.data.chat.TranscriptStore] singleton. Each used to
+     * read once at construction and never again, so a message sent in one
+     * surface stayed invisible in the other until the app was relaunched.
+     * Collecting the store's stream keeps them in step live.
+     *
+     * `drop(1)` skips the stream's initial value: it is the conversation this
+     * ViewModel already restored into its first frame, and reacting to it
+     * would either be a no-op or, when the last read failed, wrongly resurrect
+     * a transcript we deliberately treated as empty. Only later emissions are
+     * real external changes.
+     *
+     * Compared and adopted in the *persisted* shape ([stored]) because that is
+     * the only shape both surfaces agree on: reactions and the `streaming`
+     * flag are not stored, so a difference in only those is not an external
+     * change and must not trigger adoption. A reply still arriving here is
+     * kept on top of whatever the store now holds, and this surface's own
+     * reactions are preserved by id. Setting [kept] to the adopted list stops
+     * [keep] from writing it straight back.
+     */
+    private fun observeTranscript() {
+        viewModelScope.launch {
+            transcript.changes.drop(1).collect { stored ->
+
+                val settled = _state.value.messages.filterNot { it.streaming }
+                if (stored.messages == settled.map { it.stored() }) return@collect
+
+                val existingById = _state.value.messages.associateBy { it.id }
+                val adopted = stored.messages.map { sm ->
+                    sm.rendered().copy(
+                        reactions = existingById[sm.id]?.reactions ?: emptyMap()
+                    )
+                }
+                val streaming = _state.value.messages.filter { it.streaming }
+
+                kept = adopted
+                _state.update { it.copy(messages = adopted + streaming) }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // Input
     // ------------------------------------------------------------------
@@ -154,6 +282,7 @@ class ChatViewModel(
     }
 
     fun dismissError() {
+        errorDismissJob?.cancel()
         _state.update { it.copy(error = null) }
     }
 
@@ -202,7 +331,22 @@ class ChatViewModel(
 
         if (!settings.current.isConfigured) {
             _state.update {
-                it.copy(connection = ConnectionState.Unavailable("Not configured"))
+                it.copy(
+                    connection = ConnectionState.Unavailable("Not configured"),
+                    isInitialScanning = false,
+                    scanStatusText = "",
+                )
+            }
+            return
+        }
+
+        if (!isOnline()) {
+            _state.update {
+                it.copy(
+                    connection = ConnectionState.Unavailable("Offline"),
+                    isInitialScanning = false,
+                    scanStatusText = "",
+                )
             }
             return
         }
@@ -211,7 +355,14 @@ class ChatViewModel(
 
         probe = viewModelScope.launch {
 
-            _state.update { it.copy(connection = ConnectionState.Connecting) }
+            val isFirstScan = _state.value.isInitialScanning || _state.value.connection == ConnectionState.Unknown
+            _state.update {
+                it.copy(
+                    connection = ConnectionState.Connecting,
+                    isInitialScanning = isFirstScan,
+                    scanStatusText = if (isFirstScan) "Aura đang kết nối & nhận diện hệ thống..." else it.scanStatusText,
+                )
+            }
 
             val slowNotice = launch {
                 delay(WAKE_NOTICE_MS)
@@ -220,42 +371,94 @@ class ChatViewModel(
                 }
             }
 
-            when (val result = repository.health()) {
-
+            val start = System.currentTimeMillis()
+            when (val telemResult = repository.telemetry()) {
                 is AuraResult.Ok -> {
                     slowNotice.cancel()
+                    val ping = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                    val phone = context?.let { DeviceTelemetryProbe.sample(it, ping) }
+                    val auraDto = telemResult.value.aura
+                    val hostDto = telemResult.value.host
+                    val providerName = auraDto.llmProvider.ifBlank { "aura" }
                     _state.update {
                         it.copy(
-                            connection = ConnectionState.Connected(
-                                result.value.runtime["llm_provider"] ?: "aura"
-                            ),
-                            error = null,
+                            connection = ConnectionState.Connected(providerName),
+                            hostTelemetry = hostDto,
+                            phoneTelemetry = phone,
+                            pingMs = ping,
+                            isInitialScanning = false,
+                            scanStatusText = "",
+                            error = if (it.messages.any { message -> message.failed }) it.error else null,
                         )
                     }
                 }
-
                 is AuraResult.Failed -> {
-                    slowNotice.cancel()
+                    when (val result = repository.health()) {
+                        is AuraResult.Ok -> {
+                            slowNotice.cancel()
+                            val ping = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                            val phone = context?.let { DeviceTelemetryProbe.sample(it, ping) }
+                            _state.update {
+                                it.copy(
+                                    connection = ConnectionState.Connected(
+                                        result.value.runtime["llm_provider"] ?: "aura"
+                                    ),
+                                    phoneTelemetry = phone,
+                                    pingMs = ping,
+                                    isInitialScanning = false,
+                                    scanStatusText = "",
+                                    error = if (it.messages.any { message -> message.failed }) it.error else null,
+                                )
+                            }
+                        }
+                        is AuraResult.Failed -> {
+                            slowNotice.cancel()
+                            _state.update {
+                                it.copy(
+                                    connection = ConnectionState.Unavailable(
+                                        result.error.userMessage
+                                    ),
+                                    isInitialScanning = false,
+                                    scanStatusText = "",
+                                    error = if (
+                                        result.error is AuraError.Unauthorized ||
+                                        result.error is AuraError.Forbidden
+                                    ) {
+                                        result.error
+                                    } else {
+                                        it.error
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Poll telemetry in real-time to update Host PC and Phone hardware metrics.
+     */
+    fun refreshTelemetry() {
+        viewModelScope.launch {
+            val start = System.currentTimeMillis()
+            when (val telem = repository.telemetry()) {
+                is AuraResult.Ok -> {
+                    val ping = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                    val phone = context?.let { DeviceTelemetryProbe.sample(it, ping) }
                     _state.update {
                         it.copy(
-                            connection = ConnectionState.Unavailable(
-                                result.error.userMessage
-                            ),
-                            // A failing probe is not worth an error banner on
-                            // its own; the connection line already says it.
-                            // Only an auth failure gets promoted, because it
-                            // needs the user to go and fix something - and a
-                            // 403 needs that as much as a 401 does, even
-                            // though what needs fixing is not the same.
-                            error = if (
-                                result.error is AuraError.Unauthorized ||
-                                result.error is AuraError.Forbidden
-                            ) {
-                                result.error
-                            } else {
-                                it.error
-                            },
+                            hostTelemetry = telem.value.host,
+                            phoneTelemetry = phone,
+                            pingMs = ping,
                         )
+                    }
+                }
+                is AuraResult.Failed -> {
+                    context?.let { ctx ->
+                        val phone = DeviceTelemetryProbe.sample(ctx, _state.value.pingMs)
+                        _state.update { it.copy(phoneTelemetry = phone) }
                     }
                 }
             }
@@ -266,40 +469,96 @@ class ChatViewModel(
     // Sending
     // ------------------------------------------------------------------
 
+    fun react(messageId: String, emoji: String) {
+        // Optimistically update the UI
+        _state.update { current ->
+            val updatedMessages = current.messages.map { msg ->
+                if (msg.id == messageId) {
+                    val newReactions = msg.reactions.toMutableMap()
+                    newReactions["user"] = emoji // For now, simple user reaction override
+                    msg.copy(reactions = newReactions)
+                } else {
+                    msg
+                }
+            }
+            current.copy(messages = updatedMessages)
+        }
+        
+        // TODO: Call backend to persist reaction
+    }
+
+    fun attachImage(bitmap: androidx.compose.ui.graphics.ImageBitmap, base64: String) {
+        _state.update {
+            it.copy(
+                attachedImageBitmap = bitmap,
+                attachedImageBase64 = base64,
+            )
+        }
+    }
+
+    fun clearAttachment() {
+        _state.update {
+            it.copy(
+                attachedImageBitmap = null,
+                attachedImageBase64 = null,
+            )
+        }
+    }
+
     fun send() {
 
         val text = _state.value.draft.trim()
+        val attachedImageB64 = _state.value.attachedImageBase64
+        val attachedImageBmp = _state.value.attachedImageBitmap
 
-        if (text.isEmpty() || _state.value.isSending) return
+        if ((text.isEmpty() && attachedImageB64 == null) || _state.value.isSending) return
 
         if (!settings.current.isConfigured) {
             _state.update { it.copy(error = AuraError.NotConfigured) }
             return
         }
 
+        if (!isOnline()) {
+            _state.update {
+                it.copy(
+                    error = AuraError.Offline,
+                    connection = ConnectionState.Unavailable("Offline"),
+                )
+            }
+            return
+        }
+
+        val messageText = if (text.isNotBlank()) text else "Phân tích và cho tôi biết về hình ảnh này."
+
         val outgoing = ChatMessage(
             id = UUID.randomUUID().toString(),
-            text = text,
+            text = messageText,
             author = ChatMessage.Author.USER,
+            imageBitmap = attachedImageBmp,
         )
 
         _state.update {
             it.copy(
                 messages = it.messages + outgoing,
                 draft = "",
+                attachedImageBase64 = null,
+                attachedImageBitmap = null,
                 isSending = true,
                 error = null,
             )
         }
 
-        viewModelScope.launch {
+        currentSendJob?.cancel()
+        currentSendJob = viewModelScope.launch {
 
             // Only a message that actually asks for something to happen
             // on the phone goes into the agent loop. Deciding this needs
             // a server round-trip, so it happens here rather than in
             // `send` itself, which is not suspending.
-            if (wantsDeviceAction(text) && startAgentTask(text)) {
-                return@launch
+            if (attachedImageB64 == null) {
+                val deviceAction = wantsDeviceAction(messageText, outgoing.id)
+                    ?: return@launch
+                if (deviceAction && startAgentTask(messageText)) return@launch
             }
 
             val slowNotice = launch {
@@ -312,9 +571,9 @@ class ChatViewModel(
             // The phone knows which app is in front of the owner; the
             // server does not unless this message says so. Built once per
             // turn and used by whichever transport answers.
-            val context = conversationContext()
+            val context = conversationContext(attachedImageB64)
 
-            val streamed = streamReply(text, slowNotice, context)
+            val streamed = streamReply(messageText, slowNotice, outgoing.id, context)
 
             // Falling back rather than reporting a failure: a proxy that
             // will not carry a WebSocket is a deployment property, not
@@ -323,7 +582,7 @@ class ChatViewModel(
             // continues and the only visible difference is that the reply
             // arrives whole instead of growing.
             if (!streamed) {
-                sendOverRest(outgoing.id, text, slowNotice, context)
+                sendOverRest(outgoing.id, messageText, slowNotice, context)
             }
         }
     }
@@ -349,13 +608,13 @@ class ChatViewModel(
      * Empty when the accessibility service is not connected, so an older
      * or un-permissioned install sends exactly what it always sent.
      */
-    private fun conversationContext(): JsonObject {
+    private fun conversationContext(attachedImageB64: String? = null): JsonObject {
+
+        val entries = mutableMapOf<String, JsonElement>()
 
         val app = AuraAccessibilityService.currentForegroundApp()
-            ?: return JsonObject(emptyMap())
-
-        val entries = mutableMapOf<String, JsonElement>(
-            "app" to JsonObject(
+        if (app != null) {
+            entries["app"] = JsonObject(
                 buildMap {
                     put("package", JsonPrimitive(app.packageName))
                     if (app.label.isNotBlank()) put("label", JsonPrimitive(app.label))
@@ -364,9 +623,16 @@ class ChatViewModel(
                     }
                 }
             )
-        )
+        }
 
         screenNote()?.let { entries["screen_note"] = JsonPrimitive(it) }
+
+        if (attachedImageB64 != null) {
+            entries["image"] = JsonPrimitive(attachedImageB64)
+            entries["image_mime"] = JsonPrimitive("image/jpeg")
+        }
+
+        entries["is_thinking_enabled"] = JsonPrimitive(_state.value.isThinkingEnabled)
 
         return JsonObject(entries)
     }
@@ -398,13 +664,31 @@ class ChatViewModel(
      * server the loop is about to need would fail later and less
      * clearly.
      */
-    private suspend fun wantsDeviceAction(text: String): Boolean {
+    private suspend fun wantsDeviceAction(text: String, outgoingId: String): Boolean? {
 
         if (!AuraAccessibilityService.isEnabled()) return false
 
+        // When using ChatGPT Web Phone Egress Tunnel, tool actions are executed inline during conversation streaming
+        if (settings.current.chatgptSessionToken.isNotBlank()) return false
+
         return when (val result = repository.send(text, IntentRouter.PROBE_CONTEXT)) {
             is AuraResult.Ok -> IntentRouter.isAction(result.value.reply)
-            is AuraResult.Failed -> false
+            is AuraResult.Failed -> {
+                if (result.error is AuraError.RateLimited || result.error is AuraError.Unauthorized) {
+                    _state.update { current ->
+                        current.copy(
+                            messages = current.messages.map {
+                                if (it.id == outgoingId) it.copy(failed = true) else it
+                            },
+                            isSending = false,
+                            error = result.error,
+                        )
+                    }
+                    null
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -443,13 +727,13 @@ class ChatViewModel(
     private suspend fun streamReply(
         message: String,
         slowNotice: Job,
+        outgoingId: String,
         context: JsonObject = JsonObject(emptyMap()),
     ): Boolean {
 
         val messageId = UUID.randomUUID().toString()
-
         var reply = ""
-
+        var reacted = false
         var failure: AuraError? = null
 
         repository.stream(message, context).collect { event ->
@@ -460,41 +744,108 @@ class ChatViewModel(
                     slowNotice.cancel()
                 }
 
+                is StreamEvent.Reaction -> {
+                    _state.update { current ->
+                        current.copy(
+                            messages = current.messages.map {
+                                if (it.id == outgoingId) {
+                                    val newReactions = it.reactions.toMutableMap()
+                                    newReactions["aura"] = event.emoji
+                                    it.copy(reactions = newReactions)
+                                } else it
+                            }
+                        )
+                    }
+                }
+
                 is StreamEvent.Chunk -> {
 
                     val first = reply.isEmpty()
 
                     reply += event.text
 
-                    _state.update { current ->
-                        current.copy(
-                            messages = if (first) {
-                                current.messages + ChatMessage(
-                                    id = messageId,
-                                    text = reply,
-                                    author = ChatMessage.Author.AURA,
-                                    streaming = true,
-                                )
-                            } else {
-                                current.messages.map {
-                                    if (it.id == messageId) it.copy(text = reply) else it
+                    // Parse fallback REACT tag for models that don't tool-call well.
+                    // Cheap substring guard first so we don't run the (hoisted) regex
+                    // over the whole accumulated reply on every single streamed token.
+                    val match = if (!reacted && reply.contains("[REACT")) REACT_REGEX.find(reply) else null
+                    if (match != null) {
+                        val emoji = match.groupValues[1].trim()
+                        reply = reply.replace(match.value, "").trim()
+                        reacted = true
+                        
+                        _state.update { current ->
+                            current.copy(
+                                messages = current.messages.map {
+                                    if (it.id == outgoingId) {
+                                        val newReactions = it.reactions.toMutableMap()
+                                        newReactions["aura"] = emoji
+                                        it.copy(reactions = newReactions)
+                                    } else it
                                 }
-                            },
-                            connection = ConnectionState.Connected(
-                                (current.connection as? ConnectionState.Connected)
-                                    ?.provider ?: "aura"
-                            ),
-                        )
+                            )
+                        }
+                    }
+
+                    if (reply.isNotEmpty()) {
+                        _state.update { current ->
+                            current.copy(
+                                messages = if (first && !current.messages.any { it.id == messageId }) {
+                                    current.messages + ChatMessage(
+                                        id = messageId,
+                                        author = ChatMessage.Author.AURA,
+                                        text = reply,
+                                        streaming = true,
+                                    )
+                                } else {
+                                    current.messages.map {
+                                        if (it.id == messageId) it.copy(text = reply) else it
+                                    }
+                                },
+                                connection = ConnectionState.Connected(
+                                    (current.connection as? ConnectionState.Connected)?.provider ?: "aura"
+                                )
+                            )
+                        }
+                    } else if (reacted) {
+                        // If all we got was a reaction, clear out the empty bubble if it was created
+                        _state.update { current ->
+                            current.copy(messages = current.messages.filter { it.id != messageId })
+                        }
                     }
                 }
 
+                is StreamEvent.ToolConsentRequest -> {
+                    startToolConsentCountdown(event.requestId, event.toolName, event.toolDescription, event.requiresExplicitConfirmation)
+                }
+
                 is StreamEvent.Complete -> {
+                    val isVerified = event.verifier?.let { v ->
+                        val dec = (v["decision"] as? JsonPrimitive)?.content
+                        dec == "pass" || dec == "repair"
+                    } ?: false
+
+                    val finalText = event.text?.takeIf { t -> t.isNotBlank() } ?: reply
+                    if (_state.value.isTtsEnabled && finalText.isNotBlank()) {
+                        voiceManager?.speak(finalText)
+                    }
+
+                    val reportedProvider = event.provider?.takeIf { it.isNotBlank() }
                     _state.update { current ->
                         current.copy(
                             messages = current.messages.map {
-                                if (it.id == messageId) it.copy(streaming = false) else it
+                                if (it.id == messageId) {
+                                    it.copy(
+                                        text = finalText,
+                                        streaming = false,
+                                        verified = if (isVerified) true else null,
+                                    )
+                                } else it
                             },
+                            connection = if (reportedProvider != null) {
+                                ConnectionState.Connected(reportedProvider)
+                            } else current.connection,
                             isSending = false,
+                            pendingToolConsent = null,
                         )
                     }
                 }
@@ -507,8 +858,23 @@ class ChatViewModel(
 
         slowNotice.cancel()
 
-        // Nothing arrived: let the caller try the REST path.
-        if (reply.isEmpty()) return false
+        // Nothing arrived and no reaction was processed: let the caller try the REST path only if not rate limited.
+        if (reply.isEmpty() && !reacted) {
+            if (failure is AuraError.RateLimited) {
+                _state.update { current ->
+                    current.copy(
+                        messages = current.messages.map {
+                            if (it.id == outgoingId) it.copy(failed = true) else it
+                        },
+                        isSending = false,
+                        error = failure,
+                    )
+                }
+                scheduleErrorAutoDismiss()
+                return true
+            }
+            return false
+        }
 
         // Text arrived, so this turn is streaming's to finish. Settle the
         // bubble here rather than only in the Complete branch: a socket can
@@ -545,6 +911,9 @@ class ChatViewModel(
 
             is AuraResult.Ok -> {
                 slowNotice.cancel()
+                if (_state.value.isTtsEnabled && result.value.reply.isNotBlank()) {
+                    voiceManager?.speak(result.value.reply)
+                }
                 _state.update { current ->
                     current.copy(
                         messages = current.messages + ChatMessage(
@@ -578,6 +947,9 @@ class ChatViewModel(
                             result.error.userMessage
                         ),
                     )
+                }
+                if (result.error is AuraError.RateLimited) {
+                    scheduleErrorAutoDismiss()
                 }
             }
         }
@@ -631,6 +1003,151 @@ class ChatViewModel(
         }
     }
 
+    fun interruptAgent() {
+        cancelCurrentTurn()
+    }
+
+    // ------------------------------------------------------------------
+    // Voice Engine Controls (TTS & STT & Hands-Free Loop)
+    // ------------------------------------------------------------------
+
+    fun toggleTts() {
+        val next = !_state.value.isTtsEnabled
+        _state.update { it.copy(isTtsEnabled = next) }
+        if (!next && voiceManager?.isSpeaking?.value == true) {
+            voiceManager.stopSpeaking()
+        }
+    }
+
+    fun toggleHandsFreeMode() {
+        val next = !_state.value.isHandsFreeMode
+        _state.update {
+            it.copy(
+                isHandsFreeMode = next,
+                isTtsEnabled = if (next) true else it.isTtsEnabled,
+            )
+        }
+        if (next) {
+            startHandsFreeListening()
+        } else {
+            voiceManager?.stopListening()
+            voiceManager?.stopSpeaking()
+        }
+    }
+
+    fun startHandsFreeListening() {
+        if (!_state.value.isHandsFreeMode) return
+        voiceManager?.startListening(
+            onResult = { recognized ->
+                if (!_state.value.isHandsFreeMode) return@startListening
+                if (AuraVoiceManager.isExitPhrase(recognized)) {
+                    _state.update { it.copy(isHandsFreeMode = false) }
+                    speak("Tạm biệt cậu! Khi nào cần tớ cứ gọi nhé.")
+                } else {
+                    _state.update { it.copy(draft = recognized) }
+                    send()
+                }
+            },
+            onError = { _ -> },
+            onSilenceTimeout = {
+                // Resume the hands-free loop after a genuine silence callback.
+                if (_state.value.isHandsFreeMode && !_state.value.isSpeaking && !_state.value.isSending) {
+                    viewModelScope.launch {
+                        delay(600L)
+                        if (_state.value.isHandsFreeMode && !_state.value.isSpeaking && !_state.value.isSending) {
+                            startHandsFreeListening()
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    fun speak(text: String) {
+        voiceManager?.speak(text)
+    }
+
+    fun stopSpeaking() {
+        voiceManager?.stopSpeaking()
+    }
+
+    fun startVoiceInput() {
+        voiceManager?.startListening(
+            onResult = { recognized ->
+                _state.update { current ->
+                    val combined = if (current.draft.isBlank()) recognized else "${current.draft} $recognized"
+                    current.copy(draft = combined)
+                }
+            },
+            onError = { errorMsg ->
+                _state.update { it.copy(error = AuraError.Unavailable(errorMsg)) }
+            }
+        )
+    }
+
+    fun stopVoiceInput() {
+        voiceManager?.stopListening()
+    }
+
+    fun cancelVoiceInput() {
+        voiceManager?.cancelListening()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceManager?.onSpeechDoneListener = null
+        voiceManager?.stopSpeaking()
+        voiceManager?.stopListening()
+    }
+
+
+    private var consentCountdownJob: Job? = null
+
+    private fun startToolConsentCountdown(requestId: String, toolName: String, toolDescription: String, requiresExplicitConfirmation: Boolean) {
+        consentCountdownJob?.cancel()
+        _state.update {
+            it.copy(
+                pendingToolConsent = ToolConsentState(
+                    requestId = requestId,
+                    toolName = toolName,
+                    toolDescription = toolDescription,
+                    secondsRemaining = 30,
+                    requiresExplicitConfirmation = requiresExplicitConfirmation,
+                )
+            )
+        }
+        consentCountdownJob = viewModelScope.launch {
+            for (sec in 29 downTo 1) {
+                delay(1000L)
+                _state.update {
+                    if (it.pendingToolConsent?.requestId == requestId) {
+                        it.copy(pendingToolConsent = it.pendingToolConsent.copy(secondsRemaining = sec))
+                    } else it
+                }
+            }
+            delay(1000L)
+            if (_state.value.pendingToolConsent?.requestId == requestId) {
+                denyToolConsent(requestId)
+            }
+        }
+    }
+
+    fun approveToolConsent(requestId: String) {
+        consentCountdownJob?.cancel()
+        _state.update { if (it.pendingToolConsent?.requestId == requestId) it.copy(pendingToolConsent = null) else it }
+        viewModelScope.launch {
+            repository.sendToolConsentResponse(requestId, approved = true)
+        }
+    }
+
+    fun denyToolConsent(requestId: String) {
+        consentCountdownJob?.cancel()
+        _state.update { if (it.pendingToolConsent?.requestId == requestId) it.copy(pendingToolConsent = null) else it }
+        viewModelScope.launch {
+            repository.sendToolConsentResponse(requestId, approved = false)
+        }
+    }
+
     companion object {
 
         /** How long a request may take before we explain the wait. */
@@ -640,11 +1157,14 @@ class ChatViewModel(
             repository: AuraRepository,
             settings: SettingsProvider,
             transcript: Transcript = Transcript.None,
+            isOnline: () -> Boolean = { true },
+            context: Context? = null,
+            voiceManager: AuraVoiceManager? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
 
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                ChatViewModel(repository, settings, transcript) as T
+                ChatViewModel(repository, settings, transcript, isOnline, context, voiceManager) as T
         }
     }
 }

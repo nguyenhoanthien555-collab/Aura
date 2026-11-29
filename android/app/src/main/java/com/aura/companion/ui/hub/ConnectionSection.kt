@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Lock
+import com.aura.companion.ui.theme.AuraIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +37,7 @@ import com.aura.companion.ui.components.SettingsSection
 import com.aura.companion.ui.components.StatusRow
 import com.aura.companion.ui.components.StatusTone
 import com.aura.companion.ui.settings.SettingsViewModel
+import com.aura.companion.ui.settings.LanDiscoveryPicker
 import com.aura.companion.ui.settings.TestResult
 
 /**
@@ -97,7 +96,7 @@ fun ConnectionSection(
                         hub.settingsAccess.headline
                     else -> state.serverUrl.ifBlank { "No server address yet" }
                 },
-                icon = Icons.Filled.Dns,
+                icon = AuraIcons.Server,
                 tone = when {
                     hub.connected && hub.server.settingsError != null ->
                         hub.settingsAccess.tone
@@ -117,7 +116,7 @@ fun ConnectionSection(
                 } else {
                     "Not encrypted - fine on your own network"
                 },
-                icon = Icons.Filled.Lock,
+                icon = AuraIcons.Lock,
                 tone = when {
                     state.serverUrl.isBlank() -> StatusTone.Neutral
                     state.serverUrl.startsWith("https://") -> StatusTone.Good
@@ -130,6 +129,10 @@ fun ConnectionSection(
             title = "Server",
             subtitle = "Saved encrypted on this phone",
         )
+
+        LanDiscoveryPicker(viewModel::onDiscoveredUrlSelected)
+        com.aura.companion.sync.SyncConnectionCard()
+        com.aura.companion.sync.TrustedFallbackCard()
 
         SettingsCard {
 
@@ -150,6 +153,21 @@ fun ConnectionSection(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    TextButton(
+                        onClick = { viewModel.onUrlChanged("http://127.0.0.1:8000/") },
+                    ) {
+                        Text("Local (127.0.0.1)", style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(
+                        onClick = { viewModel.onUrlChanged("https://aura-xwm4.onrender.com/") },
+                    ) {
+                        Text("Render Cloud", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
 
                 Spacer(Modifier.height(12.dp))
 

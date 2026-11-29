@@ -50,6 +50,7 @@ from brain.ports import (
     VisionContextLike,
     VisionProvider,
 )
+from brain.compaction import ConversationCompactor
 from brain.consistency import IdentityAnchor, anchor_of
 from brain.persona import PersonaState, persona_of, render_of
 from brain.persona_validator import validate
@@ -106,10 +107,13 @@ class _Turn:
     user_msg: Message
     contexts: list[str] = field(default_factory=list)
     context: dict | None = None
+    session_id: str = "default"
     history: list[Message] = field(default_factory=list)
+    history_count_before_compaction: int | None = None
     vision: VisionContextLike | None = None
     knowledge: list[str] = field(default_factory=list)
     temporal: list[str] = field(default_factory=list)
+    host_environment: list[str] = field(default_factory=list)
     task: TaskClass = TaskClass.CHAT
 
     # The register this turn is in, resolved once.
@@ -121,6 +125,44 @@ class _Turn:
     # turn needs no exemption flag: a machine turn builds no `_Turn` at
     # all, so its persona is None and `validate` returns its JSON verbatim.
     persona: PersonaState | None = None
+
+    # Phase 4: the request-scoped evidence ledger. Built when a verifier
+    # is wired up, holds every tool outcome and recalled memory line this
+    # turn actually gathered, and travels with the turn so the final text
+    # can be checked against exactly what happened.
+    ledger: "object | None" = None
+
+
+def _prior_user_context(turn: _Turn | None, current_request: str) -> tuple[str, ...]:
+    if turn is None:
+        return ()
+    history = getattr(turn, "history", ()) or ()
+    prior = []
+    for message in history:
+        role = getattr(message, "role", "")
+        role = getattr(role, "value", role)
+        content = getattr(message, "content", "")
+        if role == "user" and isinstance(content, str) and content.strip():
+            if content.strip() != current_request.strip():
+                prior.append(content.strip())
+    return tuple(prior[-4:])
+
+
+def _is_tool_request_prefix(text: str) -> tuple[bool, bool]:
+    """
+    Speculative detection of a tool request at stream start.
+    Returns (is_tool_call, is_decided).
+    """
+    s = text.lstrip()
+    if not s:
+        return False, False
+    if not s.startswith("{") and not s.startswith("`"):
+        return False, True
+    if '"tool"' in s or "'tool'" in s:
+        return True, True
+    if len(s) < 40:
+        return False, False
+    return False, True
 
 
 class ConversationManager:
@@ -141,6 +183,8 @@ class ConversationManager:
         clock=None,
         pipeline=None,
         cognitive=None,
+        verifier=None,
+        invocation_ledger=None,
     ):
 
         self.memory = memory
@@ -154,6 +198,20 @@ class ConversationManager:
         self.identity = identity
         self.persona = persona
         self.tools = tools
+        self.invocation_ledger = invocation_ledger
+
+        # The shared typed decision boundary is created from the already
+        # injected executor/registry. It owns no execution or lifecycle
+        # state; a model's free-form tool name/arguments are only a request
+        # to interpret the original user turn.
+        self.action_decision = None
+        if tools is not None and getattr(tools, "registry", None) is not None:
+            from core.action_pipeline import ActionDecisionPipeline
+            self.action_decision = ActionDecisionPipeline(
+                registry=tools.registry,
+                executor=tools,
+                availability=lambda name: name in tools.available(),
+            )
 
         # Both optional, both defaulting to None so that every existing
         # caller builds the prompt it built before Phase 8.
@@ -167,6 +225,11 @@ class ConversationManager:
         self.clock = clock
         self.pipeline = pipeline
 
+        # Phase 4: a ResponseVerifier, or None for a caller that does not
+        # want the response-grounded layer. Defaults None so every
+        # existing caller builds the pipeline it built before Phase 4.
+        self.verifier = verifier
+
         # A core.cognitive.CognitiveStore, or None for a caller that has
         # no use for one. Deliberately a store keyed by session rather
         # than a field holding one state: see the comment above `_Turn`
@@ -175,6 +238,7 @@ class ConversationManager:
         # same idea, and it is what lets an agent tick ask what the last
         # tick already accomplished.
         self.cognitive = cognitive
+        self.compactor = ConversationCompactor(llm=llm)
 
 
     def chat(
@@ -200,23 +264,65 @@ class ConversationManager:
         those three would be a bug.
         """
 
+        if (user_message or "").strip().lower() == "/compact":
+            history = self.history(session_id=session_id)
+            compacted, changed = self.compactor.compact(history, force=True)
+            if changed:
+                if hasattr(self.memory, "clear") and hasattr(self.memory, "save"):
+                    try:
+                        self.memory.clear(session_id=session_id)
+                    except TypeError:
+                        self.memory.clear()
+                    for msg in compacted:
+                        try:
+                            self.memory.save(msg.role, msg.content, session_id=session_id)
+                        except TypeError:
+                            self.memory.save(msg.role, msg.content)
+                reply = "✓ Đã hoàn tất nén ngữ cảnh (Context Compaction)! Aura đã đúc kết các lượt trò chuyện trước đó thành bản tóm lược súc tích và giải phóng token cho các lượt trò chuyện tiếp theo."
+            else:
+                reply = "Ngữ cảnh hội thoại hiện tại còn rất ngắn (chưa vượt quá ngưỡng nén), Aura đang lưu giữ trọn vẹn từng câu nói của anh."
+            self._emit(ResponseEvent(text=reply))
+            return Response(text=reply)
+
         machine = is_machine_turn(context)
 
         user_msg, prompt, turn, task = self._prepare(
-            user_message, contexts, source, context, machine=machine, session_id=session_id
+            user_message, contexts, source, context, machine=machine,
+            offer_tools=self.action_decision is None,
+            session_id=session_id,
         )
 
         if not machine:
             self._emit(ThinkingEvent())
 
-        text = self._generate(prompt, task)
+        if not machine and self.action_decision is not None:
+            action_prompt = self._prompt_with_typed_action_result(
+                user_message, turn
+            )
+            if action_prompt is not None:
+                prompt = action_prompt
+
+        text = self._generate(prompt, task, context=context)
 
         if machine:
             return Response(text=text)
 
         text = self._resolve_tools(text, turn)
 
-        response = Response(text=self._voiced(self._styled(text), turn))
+        # Phase 4 runs last, after style and persona, for the reason
+        # `_voiced` gives for running after `_styled`: validating last is
+        # what makes the thing the user reads the thing that was checked.
+        # A verifier that ran before the style filter would be grounding a
+        # draft, and the subtractive style pass could delete the very
+        # clause that carried a hedge.
+        text, verifier_summary = self._verify_final(
+            self._voiced(self._styled(text), turn), turn
+        )
+
+        response = Response(
+            text=text,
+            verifier=verifier_summary,
+        )
 
         self._remember(user_msg, response.text, session_id=session_id)
 
@@ -233,6 +339,7 @@ class ConversationManager:
         source: str = "text",
         context: dict | None = None,
         session_id: str = "default",
+        offer_tools: bool | None = None,
     ):
         """
         The same turn, delivered as it is written.
@@ -268,19 +375,45 @@ class ConversationManager:
         does, and the partial reply is not saved. A half turn in history
         would be indistinguishable from a real one on the next prompt.
 
-        Streaming offers no tools, deliberately, even when a runner is
-        wired up. A tool request is a JSON object, and a streamed one is
-        already on the user's screen a token at a time before there is
-        enough of it to recognise as a request - the reply would have to
-        be retracted after being read. A caller that wants Aura to be able
-        to do something uses `chat`; this path answers, it does not act.
+        Streaming never gives the model direct tools. For ordinary turns,
+        the typed decision pipeline resolves and, if permitted, executes an
+        action through normal preflight and ToolExecutor before narration.
+        The provider stream only narrates that result; raw tool-shaped output
+        is withheld and refused because streamed content cannot be retracted.
+        Without the typed boundary, this path does not act.
 
         A machine turn still yields its fragments, because the caller
         asked for them, but publishes nothing and saves nothing - see
         `chat`.
         """
 
+        if (user_message or "").strip().lower() == "/compact":
+            history = self.history(session_id=session_id)
+            compacted, changed = self.compactor.compact(history, force=True)
+            if changed:
+                if hasattr(self.memory, "clear") and hasattr(self.memory, "save"):
+                    try:
+                        self.memory.clear(session_id=session_id)
+                    except TypeError:
+                        self.memory.clear()
+                    for msg in compacted:
+                        try:
+                            self.memory.save(msg.role, msg.content, session_id=session_id)
+                        except TypeError:
+                            self.memory.save(msg.role, msg.content)
+                reply = "✓ Đã hoàn tất nén ngữ cảnh (Context Compaction)! Aura đã đúc kết các lượt trò chuyện trước đó thành bản tóm lược súc tích và giải phóng token cho các lượt trò chuyện tiếp theo."
+            else:
+                reply = "Ngữ cảnh hội thoại hiện tại còn rất ngắn (chưa vượt quá ngưỡng nén), Aura đang lưu giữ trọn vẹn từng câu nói của cậu nè."
+            self._emit(StreamStartedEvent())
+            self._emit(StreamChunkEvent(text=reply))
+            self._emit(StreamFinishedEvent(text=reply))
+            self._emit(ResponseEvent(text=reply, streamed=True))
+            yield reply
+            return
+
         machine = is_machine_turn(context)
+        if offer_tools is None:
+            offer_tools = bool((context or {}).get("offer_tools", False))
 
         user_msg, prompt, turn, _task = self._prepare(
             user_message, contexts, source, context,
@@ -292,20 +425,68 @@ class ConversationManager:
             self._emit(ThinkingEvent())
             self._emit(StreamStartedEvent())
 
+        if not machine and self.action_decision is not None:
+            action_prompt = self._prompt_with_typed_action_result(
+                user_message, turn
+            )
+            if action_prompt is not None:
+                prompt = action_prompt
+
         pieces: list[str] = []
 
         try:
-            for index, fragment in enumerate(stream_of(self.llm, prompt)):
+            stream_gen = stream_of(self.llm, prompt, context=context)
 
+            buffer: list[str] = []
+            decided = False
+            rejected_tool_request = False
+
+            for fragment in stream_gen:
                 if not fragment:
                     continue
 
-                pieces.append(fragment)
+                if not decided:
+                    buffer.append(fragment)
+                    is_tool_call, is_decided = _is_tool_request_prefix("".join(buffer))
+                    if not is_decided:
+                        continue
+                    decided = True
+                    if is_tool_call:
+                        rejected_tool_request = True
+                        buffer.clear()
+                        continue
+                    for chunk in buffer:
+                        pieces.append(chunk)
+                        if not machine:
+                            self._emit(StreamChunkEvent(text=chunk, index=len(pieces) - 1))
+                        yield chunk
+                    buffer.clear()
+                    continue
 
+                if not rejected_tool_request:
+                    pieces.append(fragment)
+                    if not machine:
+                        self._emit(StreamChunkEvent(text=fragment, index=len(pieces) - 1))
+                    yield fragment
+
+            if not decided and buffer:
+                if read_tool_call("".join(buffer)) is not None:
+                    rejected_tool_request = True
+                else:
+                    for chunk in buffer:
+                        pieces.append(chunk)
+                        if not machine:
+                            self._emit(StreamChunkEvent(text=chunk, index=len(pieces) - 1))
+                        yield chunk
+
+            if rejected_tool_request:
+                refusal = (
+                    "No action ran. Tool requests must use Aura's typed capability resolver."
+                )
+                pieces = [refusal]
                 if not machine:
-                    self._emit(StreamChunkEvent(text=fragment, index=index))
-
-                yield fragment
+                    self._emit(StreamChunkEvent(text=refusal, index=0))
+                yield refusal
 
         except Exception as error:
             self._emit(ErrorEvent(message=str(error), source="llm"))
@@ -321,13 +502,26 @@ class ConversationManager:
 
         text = self._voiced(self._styled("".join(pieces)), turn)
 
-        self._remember(user_msg, text, session_id=session_id)
+        # Phase 4: verify at stream completion. Fragments already went
+        # out raw - that is the honest shape of this architecture, and it
+        # is documented as such - so the authoritative final text is the
+        # repaired one, delivered in the finished event a UI replaces its
+        # buffer with.
+        verified, verifier_summary = self._verify_final(text, turn)
+
+        self._remember(user_msg, verified, session_id=session_id)
 
         self._emit(
-            StreamFinishedEvent(text=text, ok=True, chunks=len(pieces))
+            StreamFinishedEvent(
+                text=verified,
+                ok=True,
+                chunks=len(pieces),
+                verifier=verifier_summary,
+                session_id=session_id,
+            )
         )
 
-        self._emit(ResponseEvent(text=text, streamed=True))
+        self._emit(ResponseEvent(text=verified, streamed=True))
 
 
     def sentences(
@@ -421,21 +615,73 @@ class ConversationManager:
 
         history = self.history(session_id=session_id)
 
+        # Apply conversational context compaction if history exceeds threshold
+        history_count_before_compaction = len(history)
+        if self.compactor.should_compact(history):
+            history, _ = self.compactor.compact(history)
+
+        # Phase 4: the request-scoped ledger. Built once per turn, when a
+        # verifier is wired up, so the final reply is checked against the
+        # evidence this exact turn gathered - never a previous turn's.
+        ledger = self._new_ledger(session_id)
+
         turn = _Turn(
             user_msg=user_msg,
             contexts=list(contexts or []),
             context=context,
+            session_id=session_id,
             history=history,
+            history_count_before_compaction=history_count_before_compaction,
             persona=persona_of(self.persona, history, user_msg),
-            vision=self._vision_context(),
+            vision=self._vision_context(context),
             knowledge=self._knowledge_for(user_msg.content),
             temporal=self._temporal_lines(),
+            host_environment=self._host_environment_lines(),
             task=classify_task(
                 user_message,
                 context,
                 [message.content for message in history],
             ),
+            ledger=ledger,
         )
+
+        # Recalled lines become memory evidence in the ledger. The
+        # knowledge port returns rendered lines, not rows, so no
+        # provenance metadata survives - which means the honest
+        # confidence and recency are the *unknown* values, not guesses.
+        # A line the pipeline did not describe is treated as old and
+        # uncertain, never as recent and verified.
+        if ledger is not None:
+            for line in turn.knowledge:
+                try:
+                    ledger.add_memory(
+                        line=line,
+                        source="recalled",
+                    )
+                except Exception as error:  # noqa: BLE001
+                    logger.debug("Memory evidence skipped: %s", error)
+
+            if turn.vision is not None and getattr(turn.vision, "description", None):
+                try:
+                    ledger.add_vision(
+                        source=getattr(turn.vision, "source", "screen"),
+                        description=str(getattr(turn.vision, "description", "")),
+                    )
+                except Exception as error:  # noqa: BLE001
+                    logger.debug("Vision evidence skipped: %s", error)
+
+            app_ctx = (context or {}).get("app")
+            if app_ctx and isinstance(app_ctx, dict):
+                lbl = app_ctx.get("label") or app_ctx.get("package") or "Android App"
+                pkg = app_ctx.get("package") or ""
+                act = app_ctx.get("activity") or ""
+                try:
+                    ledger.add_vision(
+                        source="phone",
+                        description=f"User is using {lbl} on Android phone (package: {pkg})" + (f", activity: {act}" if act else ""),
+                    )
+                except Exception as error:  # noqa: BLE001
+                    logger.debug("App vision evidence skipped: %s", error)
 
         return (
             user_msg,
@@ -464,19 +710,23 @@ class ConversationManager:
             history=turn.history,
             user_message=turn.user_msg,
             contexts=turn.contexts,
+            host_environment=turn.host_environment,
             vision=turn.vision,
             knowledge=turn.knowledge,
-            identity=anchor_of(self.identity, len(turn.history)),
+            identity=anchor_of(self.identity, turn.history_count_before_compaction if turn.history_count_before_compaction is not None else len(turn.history)),
             persona=render_of(self.persona, turn.persona),
             style=hint_of(self.style),
             context=turn.context,
             tools=self._catalogue() if offer_tools else None,
             tool_results=tool_results,
             temporal=turn.temporal,
+            capabilities=(
+                self._render_capabilities() if offer_tools else None
+            ),
         )
 
 
-    def _generate(self, prompt: str, task: TaskClass | None = None) -> str:
+    def _generate(self, prompt: str, task: TaskClass | None = None, context: dict | None = None) -> str:
         """
         Ask the provider, announcing a failure before re-raising it.
 
@@ -492,7 +742,7 @@ class ConversationManager:
         """
 
         try:
-            return generate_for(self.llm, prompt, task)
+            return generate_for(self.llm, prompt, task, context=context)
 
         except Exception as error:
             self._emit(
@@ -505,7 +755,7 @@ class ConversationManager:
     # Tools
     # ------------------------------------------------------------------
 
-    def _resolve_tools(self, text: str, turn: _Turn | None) -> str:
+    def _resolve_tools(self, text: str, turn: _Turn | None, generate_override=None) -> str:
         """
         Turn a request to run something into a reply about what happened.
 
@@ -532,6 +782,18 @@ class ConversationManager:
         every permission gate, risk check and timeout lives behind its
         `execute`, and a denial comes back as an ordinary failed result.
         """
+
+        if self.action_decision is not None:
+            # Typed requests are resolved before narration. A model that
+            # nevertheless emits an executable-looking payload receives a
+            # truthful refusal; it can never reach ToolExecutor here.
+            proposed = read_tool_call(text)
+            if proposed is not None:
+                return (
+                    "No action ran. Tool names and arguments must come from "
+                    "Aura's typed capability resolver, not model output."
+                )
+            return text
 
         if turn is None or not self._catalogue():
             return text
@@ -566,48 +828,463 @@ class ConversationManager:
 
             else:
                 seen.add(call_key(request))
-                results.append(self._run_tool(request))
+                results.append(self._run_tool(request, turn))
 
             offer = not settled and calls < TOOL_CALL_LIMIT
 
-            text = self._generate(
-                self._compose(turn, tool_results=results, offer_tools=offer),
-                TaskClass.TOOL_PLANNING if offer else turn.task,
-            )
+            prompt = self._compose(turn, tool_results=results, offer_tools=offer)
+            task = TaskClass.TOOL_PLANNING if offer else turn.task
+            if generate_override is None:
+                text = self._generate(prompt, task, context=turn.context)
+            else:
+                text = generate_override(prompt, task, context=turn.context)
 
             if not offer:
                 return text
 
         return text
 
+    def _prompt_with_typed_action_result(
+        self, request_text: str, turn: _Turn | None
+    ) -> str | None:
+        result = self._typed_action_result(request_text, turn)
+        if result is None:
+            return None
+        return self._compose(turn, tool_results=[result], offer_tools=False)
 
-    def _run_tool(self, call: ToolCall) -> str:
+    def _typed_action_result(self, request_text: str, turn: _Turn | None) -> str | None:
+        """Interpret and execute only a resolver-created typed plan."""
+
+        try:
+            intent, constraints, resolution = self.action_decision.prepare(
+                request_text, self.llm,
+                context=_prior_user_context(turn, request_text),
+            )
+        except Exception as error:
+            logger.warning(
+                "Typed action interpretation failed closed: %s",
+                type(error).__name__,
+            )
+            return (
+                "No action ran. Aura could not safely interpret the request "
+                "as a typed capability request."
+            )
+
+        status = getattr(resolution.status, "value", str(resolution.status))
+        if status == "ready" and resolution.plan is not None:
+            preflight = self.action_decision.check_plan(
+                resolution.plan, intent, constraints
+            )
+            if preflight.decision.value not in {"allow", "require_confirmation"}:
+                return f"No action ran. {preflight.message or preflight.code}"
+
+            typed = resolution.plan.typed_action
+            if typed is None:
+                return "No action ran. Aura did not produce a typed capability plan."
+
+            from brain.tool_calling import ToolCall
+
+            call = ToolCall(
+                name=typed.capability_id,
+                arguments=dict(typed.arguments),
+            )
+            return self._run_tool(
+                call,
+                turn,
+                typed_resolution=(resolution.plan, intent, constraints),
+            )
+
+        if status == "clarify":
+            requirement = getattr(resolution, "clarification_requirement", None)
+            question = (
+                getattr(requirement, "question", "")
+                or resolution.clarification or resolution.message
+            )
+            return (
+                f"No action ran. Clarification is required: {question}"
+                if question else "No action ran. Clarification is required."
+            )
+
+        if (
+            intent.domain.value != "unknown"
+            and intent.operation.value not in {"unknown", "explain"}
+        ):
+            detail = resolution.message or resolution.code or "no compatible capability"
+            return f"No action ran. {detail}"
+
+        return None
+
+
+    def _run_tool(
+        self,
+        call: ToolCall,
+        turn=None,
+        *,
+        typed_resolution: tuple[object, object, object] | None = None,
+    ) -> str:
         """
         Hand one request to the runner and describe what came back.
 
-        Never raises and never reports a success it was not given. The
-        executor is documented as not raising, but this is the boundary to
-        an injected object: an unexpected exception is a failed call, not
-        a successful one and not a broken turn.
+        Never raises and never reports a success it was not given.
+        Enforces durable InvocationLedger parity:
+        - Replay detection prevents unsafe duplicate execution.
+        - Pre-records RECEIVED and EXECUTING before side effects.
+        - Detects AMBIGUOUS_CRASH_RECOVERY if a restart interrupted execution.
+        - Records COMPLETED or FAILED after side effect.
+        - Records evidence into turn.ledger for ResponseVerifier.
         """
+        require_confirmation = False
+        if typed_resolution is not None and self.action_decision is None:
+            return "No action ran. The typed action boundary is unavailable."
+        if typed_resolution is not None:
+            plan, intent, constraints = typed_resolution
+            preflight = self.action_decision.check_plan(
+                plan, intent, constraints
+            )
+            if preflight.decision.value in {"block", "clarify"}:
+                return f"No action ran. {preflight.message or preflight.code}"
+            require_confirmation = preflight.decision.value == "require_confirmation"
+            typed = plan.typed_action
+            if typed is None:
+                return "No action ran. Aura did not produce a capability-bound plan."
 
+            # Re-resolve from the original registered capability plan. The
+            # model's proposed name and argument object never reach the
+            # executor.
+            call = ToolCall(name=typed.capability_id, arguments=dict(typed.arguments))
+
+        ledger = getattr(self, "invocation_ledger", None)
+        if ledger is None:
+            try:
+                from core.sync.invocation_ledger import DurableInvocationLedger
+                self.invocation_ledger = DurableInvocationLedger()
+                ledger = self.invocation_ledger
+            except Exception:
+                ledger = None
+
+        session_id = getattr(turn, "session_id", "") or "default"
+        tool_arguments = dict(call.arguments or {})
+        if call.name == "aura_jev_task" and self.action_decision is not None:
+            return "No action ran. AgentJev is not an execution authority in the normal request path."
+
+        msg_id = ""
+        if turn and getattr(turn, "context", None) and isinstance(turn.context, dict):
+            msg_id = str(turn.context.get("message_id", "") or "")
+            if not session_id and "session_id" in turn.context:
+                session_id = str(turn.context.get("session_id", "") or "")
+        if not msg_id:
+            msg_id = getattr(getattr(turn, "user_msg", None), "id", "")
+        if not msg_id:
+            import uuid
+            msg_id = uuid.uuid4().hex[:12]
+
+        call_id = getattr(call, "call_id", None) or f"call_chat_{msg_id}_{call.name}"
+        inv_id = f"invo_chat_{msg_id}_{call.name}"
+
+        # 1. Replay check
+        if ledger is not None and call_id:
+            cached = ledger.check_replay(call_id)
+            if cached is not None:
+                logger.info("ConversationManager: replay detected for %s; returning cached or recovery", call_id)
+                if cached.get("status") == "AMBIGUOUS_CRASH_RECOVERY":
+                    from tools.base import ToolResult
+                    result = ToolResult(
+                        ok=False,
+                        error=(
+                            f"Invocation {call_id} was in EXECUTING state after process restart. "
+                            f"Side effect status is ambiguous; re-execution refused to prevent duplicate side effects."
+                        ),
+                        error_code="AMBIGUOUS_CRASH_RECOVERY",
+                        data=cached,
+                    )
+                    self._record_tool_evidence(call, result, turn)
+                    return (
+                        f"{call.name} RECOVERY: Process restarted while tool was executing. "
+                        "Side effect status is ambiguous; re-execution was prevented to avoid duplicate side effects."
+                    )
+                elif cached.get("ok"):
+                    from tools.base import ToolResult
+                    result = ToolResult(
+                        ok=True,
+                        output=str(cached.get("output", "") or cached.get("result", "")),
+                        data=cached,
+                    )
+                    self._record_tool_evidence(call, result, turn)
+                    return self._render_result(call.name, result)
+                else:
+                    from tools.base import ToolResult
+                    result = ToolResult(
+                        ok=False,
+                        error=str(cached.get("error", {}).get("message", "Cached failure")),
+                        error_code=str(cached.get("error", {}).get("code", "CACHED_FAILURE")),
+                        data=cached,
+                    )
+                    self._record_tool_evidence(call, result, turn)
+                    return self._render_result(call.name, result)
+
+        # 2. Pre-record invocation BEFORE side effect
+        if ledger is not None and call_id:
+            try:
+                ledger.record_received(
+                    invocation_id=inv_id,
+                    tool=call.name,
+                    arguments=tool_arguments,
+                    run_id=session_id,
+                    tool_call_id=call_id,
+                )
+                acquired = ledger.record_executing(call_id)
+                if acquired is False:
+                    # Another concurrent request or process already claimed execution!
+                    cached = ledger.check_replay(call_id)
+                    if cached is not None:
+                        logger.info("ConversationManager: concurrent race/recovery detected for %s; refusing duplicate execution", call_id)
+                        if cached.get("status") == "AMBIGUOUS_CRASH_RECOVERY":
+                            from tools.base import ToolResult
+                            result = ToolResult(
+                                ok=False,
+                                error=(
+                                    f"Invocation {call_id} is already executing or was interrupted. "
+                                    f"Concurrent execution refused to prevent duplicate side effects."
+                                ),
+                                error_code="AMBIGUOUS_CRASH_RECOVERY",
+                                data=cached,
+                            )
+                            self._record_tool_evidence(call, result, turn)
+                            return (
+                                f"{call.name} RECOVERY: Tool is already executing or in recovery. "
+                                "Re-execution was prevented to avoid duplicate side effects."
+                            )
+                        elif cached.get("ok"):
+                            from tools.base import ToolResult
+                            result = ToolResult(
+                                ok=True,
+                                output=str(cached.get("output", "") or cached.get("result", "")),
+                                data=cached,
+                            )
+                            self._record_tool_evidence(call, result, turn)
+                            return self._render_result(call.name, result)
+                        else:
+                            from tools.base import ToolResult
+                            result = ToolResult(
+                                ok=False,
+                                error=str(cached.get("error", {}).get("message", "Cached failure")),
+                                error_code=str(cached.get("error", {}).get("code", "CACHED_FAILURE")),
+                                data=cached,
+                            )
+                            self._record_tool_evidence(call, result, turn)
+                            return self._render_result(call.name, result)
+            except Exception as e:
+                logger.warning("ConversationManager failed to pre-record executing for %s: %s", call_id, e)
+
+        # 3. Execute tool
         try:
-            result = self.tools.execute(call.name, dict(call.arguments))
+            if require_confirmation:
+                result = self.tools.execute(
+                    call.name, tool_arguments, require_confirmation=True
+                )
+            else:
+                result = self.tools.execute(call.name, tool_arguments)
 
         except Exception as error:
             logger.debug("Tool runner raised for %s: %s", call.name, error)
+            if ledger is not None and call_id:
+                try:
+                    ledger.record_failed(
+                        call_id,
+                        {"code": type(error).__name__, "message": str(error)},
+                    )
+                except Exception:
+                    pass
             return (
                 f"{call.name} FAILED: {type(error).__name__}: {error}\n"
                 "Nothing happened. Tell the user it did not work."
             )
 
+        # 4. Post-record completion / failure in durable ledger
+        if ledger is not None and call_id:
+            try:
+                report = dict(getattr(result, "data", {}) or {})
+                report.setdefault("ok", bool(result.ok))
+                report.setdefault("tool", call.name)
+                report.setdefault("output", str(getattr(result, "output", "")))
+                report.setdefault(
+                    "status",
+                    getattr(result, "status", "") or ("SUCCESS" if result.ok else "FAILED"),
+                )
+                if not result.ok:
+                    report.setdefault(
+                        "error",
+                        {
+                            "code": getattr(result, "error_code", "") or "TOOL_ERROR",
+                            "message": str(getattr(result, "error", "")),
+                        },
+                    )
+                if result.ok:
+                    ledger.record_completed(call_id, report)
+                else:
+                    ledger.record_failed(call_id, report)
+            except Exception as e:
+                logger.warning("ConversationManager failed to record completed/failed for %s: %s", call_id, e)
+
+        # 5. Capture outcome into turn's evidence ledger for ResponseVerifier
+        self._record_tool_evidence(call, result, turn)
+
         return self._render_result(call.name, result)
+
+    def _record_tool_evidence(self, call, result, turn) -> None:
+        """
+        Phase 4: capture the outcome into the turn's evidence ledger.
+
+        Only real `tools.base.ToolResult` objects carry Phases 3's
+        status/evidence triplet; anything duck-typed records the bare
+        ok/FAILED fact. The ledger is the verifier's only source of
+        truth about what actually ran - never the rendered prose.
+        """
+
+        ledger = None
+
+        if turn is not None:
+            ledger = getattr(turn, "ledger", None)
+
+        if ledger is None:
+            return
+
+        try:
+            from tools.base import ToolResult
+
+            if isinstance(result, ToolResult):
+                ev = list(result.evidence or ())
+                if isinstance(getattr(result, "data", None), dict):
+                    postcondition = result.data.get("postcondition")
+                    if isinstance(postcondition, dict) and isinstance(postcondition.get("verified"), bool):
+                        has_post = any(
+                            getattr(e, "kind", None) == "postcondition"
+                            or str(getattr(e, "kind", "")) == "EvidenceKind.POSTCONDITION"
+                            or getattr(getattr(e, "kind", None), "value", None) == "postcondition"
+                            for e in ev
+                        )
+                        if not has_post:
+                            from tools.outcome import Evidence, EvidenceKind
+                            ev.append(Evidence(
+                                kind=EvidenceKind.POSTCONDITION,
+                                source="postcondition",
+                                verified=postcondition.get("verified"),
+                                reference=call.name,
+                                detail=str(postcondition.get("action", "postcondition")),
+                            ))
+                ledger.add_tool(
+                    tool=call.name,
+                    status=str(
+                        getattr(
+                            getattr(result, "status", ""),
+                            "value",
+                            getattr(result, "status", ""),
+                        )
+                        or ("SUCCESS" if result.ok else "FAILED")
+                    ),
+                    evidence=tuple(ev),
+                    outcome=(getattr(result, "output", "") or "")[:240],
+                    capability=getattr(result, "capability", "") or "",
+                    side_effect=getattr(result, "side_effect", "") or "",
+                )
+            else:
+                duck_data = getattr(result, "data", None)
+                duck_ev = ()
+                if isinstance(duck_data, dict):
+                    postcondition = duck_data.get("postcondition")
+                    if isinstance(postcondition, dict) and isinstance(postcondition.get("verified"), bool):
+                        from tools.outcome import Evidence, EvidenceKind
+                        duck_ev = (Evidence(
+                            kind=EvidenceKind.POSTCONDITION,
+                            source="postcondition",
+                            verified=postcondition.get("verified"),
+                            reference=call.name,
+                            detail=str(postcondition.get("action", "postcondition")),
+                        ),)
+                ledger.add_tool(
+                    tool=call.name,
+                    status="SUCCESS" if getattr(result, "ok", False)
+                    else "FAILED",
+                    evidence=duck_ev,
+                    outcome=str(getattr(result, "output", "") or "")[:240],
+                )
+        except Exception as error:
+            logger.debug("Tool evidence not recorded: %s", error)
+
+    def _new_ledger(self, request_id: str = "") -> object | None:
+        """
+        One request-scoped evidence ledger, or None without a verifier.
+
+        Built lazily so `brain/` never hard-imports `tools/` unless the
+        verifier is actually wired up - the same seam Phase 3's lazy
+        `tools.base` import uses.
+        """
+
+        if self.verifier is None:
+            return None
+
+        try:
+            from brain.verify import EvidenceLedger
+
+            return EvidenceLedger(request_id=request_id or "conversation")
+
+        except Exception as error:
+            logger.debug("Evidence ledger unavailable: %s", error)
+            return None
+
+    def _verify_final(
+        self, text: str, turn,
+    ) -> tuple[str, dict | None]:
+        """
+        Phase 4: the deterministic response-grounding boundary.
+
+        Verification never raises and never blocks: an internal problem
+        passes the text through untouched, because truthfulness must
+        never cost a conversation. Returns (text, summary) where the
+        summary is counts + decision for events, or None when no
+        verifier is wired up.
+        """
+
+        ledger = None
+
+        if turn is not None:
+            ledger = getattr(turn, "ledger", None)
+
+        if self.verifier is None or ledger is None:
+            return text, None
+
+        try:
+            result = self.verifier.verify(text, ledger)
+
+            summary = {
+                "decision": result.decision.value,
+                "claims": int(result.counts.get("claims", 0)),
+                "contradicted": int(result.counts.get("contradicted", 0)),
+                "unsupported": int(result.counts.get("unsupported", 0)),
+                "repairs": len(result.repairs),
+            }
+
+            if result.changed:
+                return result.repaired_text, summary
+
+            return text, summary
+
+        except Exception as error:
+            logger.debug("Verifier bypassed for turn: %s", error)
+            return text, None
 
 
     @staticmethod
     def _render_result(name: str, result: ToolResultLike | None) -> str:
         """
         One outcome, written for the model rather than for a log.
+
+        Phase 3: the rendering is now the deterministic serializer from
+        tools/base.py - fixed STATUS/TOOL/EVIDENCE/RETRY lines, then the
+        outcome sentence the model is already calibrated to. A structured
+        ToolResult gets the full contract; a duck-typed result from an
+        injected runner still gets the legacy prose, because the adapter
+        must not assume fields a foreign object never promised.
 
         Success and failure are worded so they cannot be mistaken for each
         other, and the failure line says outright what Aura must do about
@@ -621,6 +1298,11 @@ class ConversationManager:
                 "Nothing happened. Tell the user it did not work."
             )
 
+        from tools.base import ToolResult, serialize_for_model
+
+        if isinstance(result, ToolResult):
+            return serialize_for_model(result)
+
         if not getattr(result, "ok", False):
 
             reason = str(getattr(result, "error", "") or "").strip()
@@ -633,6 +1315,18 @@ class ConversationManager:
         output = str(getattr(result, "output", "") or "").strip()
 
         return f"{name} ran successfully. It returned: {output or '(nothing)'}"
+
+
+    def _render_capabilities(self) -> str:
+        """
+        The live, authoritative capability inventory rendered for the prompt.
+        """
+        try:
+            from core.capabilities.introspection import get_introspection_service
+            return get_introspection_service().render_summary()
+        except Exception as error:
+            logger.debug("Could not render live capabilities for prompt: %s", error)
+            return ""
 
 
     def _catalogue(self) -> str:
@@ -941,15 +1635,51 @@ class ConversationManager:
             # The step it gave up on is the useful half.
             self._emit(TaskStuckEvent(goal=plan.goal, step=was))
 
-    def _vision_context(self):
-        if self.vision is None:
-            return None
+    def _vision_context(self, context: dict | None = None):
+        # 0. User attached image (Multimodal Camera/Gallery)
+        if (context or {}).get("image"):
+            from vision.context import VisionContext
+            return VisionContext(
+                source="user_attachment",
+                description="User attached a camera photo or image with this message for visual analysis.",
+            )
 
-        try:
-            return self.vision.get_context()
-        except Exception as error:
-            logger.debug("Vision context unavailable: %s", error)
-            return None
+        # 1. Direct mobile / Android context
+        app = (context or {}).get("app")
+        if app and isinstance(app, dict):
+            pkg = str(app.get("package") or "").strip()
+            lbl = str(app.get("label") or pkg).strip()
+            act = str(app.get("activity") or "").strip()
+            screen_txt = str((context or {}).get("screen_text") or "").strip()
+            desc = f"User is using {lbl} on Android phone"
+            if pkg and pkg != lbl:
+                desc += f" (package: {pkg})"
+            if act:
+                desc += f" (activity: {act})"
+            if screen_txt:
+                desc += f". On screen: {screen_txt}"
+            from vision.context import VisionContext
+            return VisionContext(source="phone", description=desc)
+
+        # 2. Managed vision (either remote pushed or local desktop).
+        #
+        # This is the ONLY path that reads the desktop, and it exists only
+        # when `self.vision` was constructed - i.e. when the owner turned
+        # vision on. There is deliberately no fallback that inspects the
+        # live foreground window when vision is off, absent, or has just
+        # thrown: "vision off means no vision section" is a contract, and a
+        # tool that reads the screen anyway because the managed reader was
+        # unavailable is exactly the unprompted screen read that contract
+        # forbids. Vision off means off.
+        if self.vision is not None:
+            try:
+                ctx = self.vision.get_context()
+                if ctx is not None and not ctx.is_empty():
+                    return ctx
+            except Exception as error:
+                logger.debug("Vision context unavailable: %s", error)
+
+        return None
 
     def _knowledge_for(self, query: str) -> list[str]:
         """
@@ -994,6 +1724,29 @@ class ConversationManager:
             return self.clock.context().render()
         except Exception as error:
             logger.debug("Temporal context unavailable: %s", error)
+            return []
+
+    def _host_environment_lines(self) -> list[str]:
+        """
+        The HOST ENVIRONMENT section, read from ProfileStore system facts.
+        """
+        profile = getattr(self.knowledge, "profile", None)
+        if profile is None and hasattr(self.knowledge, "durable"):
+            profile = getattr(self.knowledge.durable, "profile", None)
+
+        if profile is None:
+            return []
+
+        try:
+            facts = profile.by_category("system")
+            if not facts:
+                return []
+            return [
+                f"- {fact.key.replace('system_', '').replace('_', ' ').title()}: {fact.value}"
+                for fact in facts
+            ]
+        except Exception as error:  # noqa: BLE001
+            logger.debug("Host environment facts unreadable: %s", error)
             return []
 
     def _voiced(self, text: str, turn: "_Turn | None") -> str:

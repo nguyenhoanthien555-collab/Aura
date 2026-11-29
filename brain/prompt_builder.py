@@ -26,6 +26,7 @@ from brain.prompt_sections import (
     PERSONALITY,
     PERSONA,
     CONTEXT,
+    HOST_ENVIRONMENT,
     TIME,
     MEMORY,
     VISION,
@@ -34,6 +35,7 @@ from brain.prompt_sections import (
     IDENTITY,
     STYLE,
     TOOLS,
+    CAPABILITIES,
     TOOL_RESULTS,
 )
 
@@ -115,6 +117,25 @@ class PromptBuilder:
         section = [CONTEXT]
 
         section.extend(loaded)
+
+        return section
+
+
+    def _build_host_environment(self, host_environment=None):
+        """
+        Physical machine environment facts.
+        """
+        if not host_environment:
+            return []
+
+        section = [HOST_ENVIRONMENT]
+        for line in host_environment:
+            text = str(line).strip()
+            if text:
+                section.append(text)
+
+        if len(section) == 1:
+            return []
 
         return section
 
@@ -358,8 +379,32 @@ class PromptBuilder:
             "been shown the result of doing it. If a tool fails, say so "
             "plainly - do not describe the outcome you intended.\n"
             "\n"
+            "TOOL AWARENESS & CAPABILITIES:\n"
+            "- Calculations & Logic Verification: When asked to calculate, execute code, verify algorithms, evaluate math, or parse structured data, actively call `python_sandbox` with the Python code rather than computing mentally or guessing.\n"
+            "- Creating New Tools: When asked to build, synthesize, teach, or create a new tool or capability, actively call `create_custom_tool` with tool_name, description, and source_code. Once tested and promoted, the new tool becomes dynamically authorized for immediate use.\n"
+            "- System Hardware: When asked about host hardware specs, use `system_information` or `rescan_system_hardware`.\n"
+            "\n"
             "Most messages need no tool at all. Reply normally when none "
             "is needed.",
+        ]
+
+
+    def _build_capabilities(self, capabilities: str | None = None):
+        """
+        Authoritative runtime capability inventory.
+
+        Provides the model with the live status of all system, desktop, vision,
+        filesystem, and Android capabilities, their availability, permissions,
+        and health states.
+        """
+        text = (capabilities or "").strip()
+
+        if not text:
+            return []
+
+        return [
+            CAPABILITIES,
+            text,
         ]
 
 
@@ -605,12 +650,14 @@ class PromptBuilder:
         temporal: list[str] | None = None,
         persona: str | None = None,
         plan: list[str] | None = None,
+        capabilities: str | None = None,
+        host_environment: list[str] | None = None,
     ):
         """
         Render the full prompt.
 
         Section order is fixed:
-            SYSTEM, PERSONALITY, PERSONA, TOOLS, CONTEXT, TIME, MEMORY,
+            SYSTEM, PERSONALITY, PERSONA, TOOLS, CONTEXT, HOST_ENVIRONMENT, TIME, MEMORY,
             VISION, HISTORY, TOOL RESULTS, IDENTITY, STYLE, USER
 
         IDENTITY and STYLE sit between the history and the user's message
@@ -680,7 +727,17 @@ class PromptBuilder:
 
 
         prompt.extend(
+            self._build_capabilities(capabilities)
+        )
+
+
+        prompt.extend(
             self._build_contexts(contexts)
+        )
+
+
+        prompt.extend(
+            self._build_host_environment(host_environment)
         )
 
 

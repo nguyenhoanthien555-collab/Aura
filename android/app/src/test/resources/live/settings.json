@@ -1,17 +1,22 @@
 {
   "configurable": [
     "llm.anthropic_model",
+    "llm.antigravity_effort",
+    "llm.antigravity_model",
+    "llm.antigravity_path",
     "llm.cerebras_model",
+    "llm.chatgpt_model",
+    "llm.chatgpt_web_base_url",
+    "llm.chatgpt_web_model",
     "llm.custom_base_url",
     "llm.custom_model",
     "llm.deepseek_model",
     "llm.fallback_model",
     "llm.fallback_providers",
+    "llm.gemini_model",
     "llm.groq_model",
     "llm.max_output_tokens",
     "llm.mistral_model",
-    "llm.model",
-    "llm.ollama_model",
     "llm.openai_model",
     "llm.provider",
     "llm.qwen_model",
@@ -20,6 +25,7 @@
     "llm.task_models.long_context",
     "llm.task_models.reasoning",
     "llm.task_models.tool_planning",
+    "llm.task_models.vision",
     "llm.temperature",
     "llm.timeout",
     "llm.xai_model",
@@ -28,6 +34,7 @@
     "memory.profile",
     "memory.recall",
     "memory.retrieval_scope",
+    "memory.semantic.enabled",
     "proactive.cooldown_seconds",
     "proactive.duplicate_window_seconds",
     "proactive.enabled",
@@ -51,7 +58,6 @@
     "vision.cloud_model",
     "vision.enabled",
     "vision.min_interval",
-    "vision.ollama_model",
     "vision.send_screen_to_cloud",
     "voice.stt.enabled",
     "voice.tts.enabled",
@@ -61,6 +67,14 @@
     "voice.tts.volume"
   ],
   "effective": {
+    "agentjev": {
+      "confidence_threshold": 0.6,
+      "enabled": false,
+      "endpoint": "http://127.0.0.1:8149",
+      "margin_threshold": 0.1,
+      "mcp_only": false,
+      "timeout": 5.0
+    },
     "app": {
       "name": "Aura",
       "version": "0.2.0"
@@ -75,7 +89,14 @@
     },
     "llm": {
       "anthropic_model": "claude-sonnet-5",
+      "antigravity_effort": "low",
+      "antigravity_model": "gemini-3.8-flash-low",
+      "antigravity_path": "",
       "cerebras_model": "llama-3.3-70b",
+      "chatgpt_model": "gpt-4o",
+      "chatgpt_web_base_url": "",
+      "chatgpt_web_model": "auto",
+      "cloud_model": "gemini-flash-latest",
       "custom_base_url": "",
       "custom_model": "",
       "deepseek_model": "deepseek-chat",
@@ -86,13 +107,12 @@
         "mistral",
         "openrouter"
       ],
+      "gemini_model": "gemini-flash-latest",
       "groq_model": "llama-3.3-70b-versatile",
-      "max_output_tokens": 768,
+      "max_output_tokens": 2048,
       "mistral_model": "mistral-small-latest",
-      "model": "gemini-3.6-flash",
-      "ollama_model": "qwen3:8b",
       "openai_model": "gpt-5.1",
-      "provider": "gemini",
+      "provider": "antigravity",
       "qwen_model": "qwen-plus",
       "task_models": {
         "coding": "",
@@ -101,7 +121,7 @@
         "reasoning": "",
         "tool_planning": ""
       },
-      "temperature": 0.7,
+      "temperature": 0.2,
       "thinking_level": "low",
       "timeout": 120,
       "xai_model": "grok-4"
@@ -118,9 +138,22 @@
       "max_recalled": 2,
       "pipeline": true,
       "profile": true,
-      "recall": false,
+      "recall": true,
       "retrieval_scope": 500,
-      "seed_profile": true
+      "seed_profile": true,
+      "semantic": {
+        "allow_remote": false,
+        "api_key_env": "",
+        "base_url": "",
+        "batch_size": 32,
+        "enabled": true,
+        "min_similarity": null,
+        "model": "",
+        "provider": "hashing",
+        "timeout": 5.0,
+        "top_k": 6,
+        "weight": 0.5
+      }
     },
     "personality": {
       "consistency": {
@@ -154,7 +187,7 @@
       },
       "cooldown_seconds": 7200,
       "duplicate_window_seconds": 21600,
-      "enabled": false,
+      "enabled": true,
       "max_per_day": 4,
       "quiet_hours": [
         [
@@ -163,6 +196,12 @@
         ]
       ],
       "similarity_threshold": 0.6
+    },
+    "response": {
+      "verify": {
+        "enabled": true,
+        "repair": true
+      }
     },
     "server": {
       "companion": {
@@ -173,6 +212,10 @@
         "quiet_hours": [],
         "relevance_threshold": 0.7,
         "suppress_after_chat_seconds": 120
+      },
+      "daemon": {
+        "enabled": true,
+        "poll_interval": 2.0
       },
       "screen": {
         "enabled": true,
@@ -186,7 +229,9 @@
     },
     "tools": {
       "allowed": [
-        "current_time"
+        "current_time",
+        "remember",
+        "react_to_message"
       ],
       "allowed_paths": [],
       "applications": {},
@@ -200,7 +245,7 @@
     },
     "vision": {
       "capture_screen": false,
-      "cloud_model": "gemini-3.6-flash",
+      "cloud_model": "gemini-flash-latest",
       "debug_frame": "",
       "enabled": true,
       "fallback_model": "openrouter/free",
@@ -209,7 +254,6 @@
       "max_pixels": 1500000,
       "min_interval": 2.0,
       "monitor": 1,
-      "ollama_model": "qwen2.5vl:7b",
       "send_screen_to_cloud": false,
       "timeout": 120.0
     },
@@ -245,9 +289,11 @@
     "available": {
       "anthropic": "",
       "cerebras": "",
+      "chatgpt": "",
+      "chatgpt_web": "••••••••y0dQ",
       "custom": "",
       "deepseek": "",
-      "gemini": "",
+      "gemini": "••••••••yiaw",
       "groq": "",
       "mistral": "",
       "openai": "",

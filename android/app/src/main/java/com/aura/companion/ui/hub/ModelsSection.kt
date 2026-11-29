@@ -6,12 +6,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Tune
+import com.aura.companion.ui.theme.AuraIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -106,15 +101,66 @@ fun ModelsSection(
         }
 
         // ------------------------------------------------------------------
+        // On-Device Intelligence (Standalone Local Brain)
+        // ------------------------------------------------------------------
+        val isOnDevice = state.device.isOnDevice
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val extModelsDir = context.getExternalFilesDir("models")
+        val candidates = listOf(
+            java.io.File("/sdcard/Download/Aura-VL-2B/Aura-VL-2B-Q8_0.gguf"),
+            java.io.File("/storage/emulated/0/Download/Aura-VL-2B/Aura-VL-2B-Q8_0.gguf"),
+            extModelsDir?.resolve("Aura-VL-2B-Q8_0.gguf"),
+            java.io.File(context.filesDir, "models/Aura-VL-2B-Q8_0.gguf"),
+        )
+        val resolvedModel = candidates.filterNotNull().firstOrNull { it.exists() && it.length() > 0 }
+        val modelExists = resolvedModel != null
+        val modelSizeMb = if (resolvedModel != null) resolvedModel.length() / (1024 * 1024) else 0L
+
+        SettingsSection(title = "On-Device Brain (Local AI)") {
+
+            SelectRow(
+                title = "Chế độ AI",
+                value = if (isOnDevice) "⚡ On-Device" else "☁️ Cloud",
+                subtitle = if (isOnDevice) "Tự host độc lập với Aura-VL-2B (Liquid AI LFM3)" else "Kết nối tới server ngoài",
+                icon = AuraIcons.Bolt,
+                onClick = {
+                    viewModel.setIntelligenceMode(if (isOnDevice) "cloud" else "on_device")
+                },
+            )
+
+            RowDivider()
+
+            ToggleRow(
+                title = "Cho phép Cloud Fallback",
+                subtitle = "Dự phòng cloud model khi cần xử lý tác vụ phức tạp",
+                checked = state.device.allowCloudFallback,
+                onCheckedChange = { viewModel.setAllowCloudFallback(it) },
+                icon = AuraIcons.Cloud,
+            )
+
+            RowDivider()
+
+            SelectRow(
+                title = "Mô hình On-Device",
+                value = if (modelExists) "Aura-VL-2B" else "Chưa có",
+                subtitle = if (modelExists) "${resolvedModel?.name} ($modelSizeMb MB) · LFM3 GGUF" else "Chưa tìm thấy Aura-VL-2B-Q8_0.gguf",
+                icon = AuraIcons.Tune,
+                onClick = {},
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // ------------------------------------------------------------------
         // Active configuration
         // ------------------------------------------------------------------
 
-        SettingsSection(title = "Active") {
+        SettingsSection(title = "Cloud Configuration") {
 
             SelectRow(
                 title = "Provider",
                 value = primary?.label ?: llm.provider.ifBlank { "—" },
-                icon = Icons.Filled.Bolt,
+                icon = AuraIcons.Bolt,
                 lockedReason = state.lockedReason("llm.provider"),
                 onClick = { picking = Picker.Provider },
             )
@@ -123,9 +169,9 @@ fun ModelsSection(
 
             SelectRow(
                 title = "Model",
-                value = state.activeModel.ifBlank { "Provider default" },
-                subtitle = primary?.let { "for ${it.label}" },
-                icon = Icons.Filled.Cloud,
+                value = if (llm.provider == "chatgpt_web") "GPT-5.6 Luna 🌙" else state.activeModel.ifBlank { "Provider default" },
+                subtitle = if (llm.provider == "chatgpt_web") "Mô hình thiên thể OpenAI siêu tốc & lanh lẹ" else primary?.let { "for ${it.label}" },
+                icon = AuraIcons.Cloud,
                 lockedReason = state.lockedReason(modelSetting),
                 onClick = { picking = Picker.Model },
             )
@@ -139,7 +185,7 @@ fun ModelsSection(
                     ?.joinToString(" → ")
                     ?: "None",
                 subtitle = "Tried in order when the primary fails",
-                icon = Icons.Filled.Tune,
+                icon = AuraIcons.Tune,
                 lockedReason = state.lockedReason("llm.fallback_providers"),
                 onClick = { picking = Picker.Fallback },
             )
@@ -216,7 +262,7 @@ fun ModelsSection(
                         "Same as primary"
                     },
                     subtitle = lane.subtitle,
-                    icon = Icons.Filled.Tune,
+                    icon = AuraIcons.Tune,
                     lockedReason = state.lockedReason(lane.path),
                     onClick = { editingLane = lane },
                 )
@@ -234,7 +280,7 @@ fun ModelsSection(
                 title = "Endpoint URL",
                 value = llm.customBaseUrl.ifBlank { "Not set" },
                 subtitle = "Must be a complete http(s) address. Needs a restart.",
-                icon = Icons.Filled.Link,
+                icon = AuraIcons.Link,
                 lockedReason = state.lockedReason("llm.custom_base_url"),
                 onClick = { editingCustomEndpoint = true },
             )
@@ -245,7 +291,7 @@ fun ModelsSection(
                 title = "Model",
                 value = llm.customModel.ifBlank { "Not set" },
                 subtitle = "The model name your gateway expects. Needs a restart.",
-                icon = Icons.Filled.Cloud,
+                icon = AuraIcons.Cloud,
                 lockedReason = state.lockedReason("llm.custom_model"),
                 onClick = { editingCustomModel = true },
             )
@@ -549,18 +595,25 @@ private fun ApiKeyDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                Icons.Filled.Key,
+                AuraIcons.Key,
                 contentDescription = null,
             )
         },
-        title = { Text("API key") },
+        title = {
+            Text(if (provider?.name == "chatgpt_web") "ChatGPT Web Session Token" else "API key")
+        },
         text = {
             Column {
 
                 Text(
-                    text = "Sent once, over the same encrypted connection as " +
-                        "everything else, and stored encrypted on the Aura " +
-                        "server. It is never sent back to this app.",
+                    text = if (provider?.name == "chatgpt_web") {
+                        "Dán cookie __Secure-next-auth.session-token từ tài khoản clone ChatGPT Web của bạn. " +
+                            "Token được mã hóa an toàn trong Android Keystore và dùng để kết nối trực tiếp qua mạng 4G/Wi-Fi của điện thoại mà không bị Cloudflare chặn."
+                    } else {
+                        "Sent once, over the same encrypted connection as " +
+                            "everything else, and stored encrypted on the Aura " +
+                            "server. It is never sent back to this app."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

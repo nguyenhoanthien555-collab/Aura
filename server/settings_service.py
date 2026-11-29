@@ -14,7 +14,7 @@ a change that only `config.yaml` would have honoured is reported as
 WHAT APPLIES LIVE, AND WHY
 --------------------------
 Persisted-and-live:
-    llm.provider, llm.model, the fallback chain and per-provider models,
+    llm.provider, the fallback chain and per-provider models,
     llm.temperature/max_output_tokens/timeout
         The provider chain is rebuilt from the effective config; the
         router's cached provider is cleared. `conversation.llm` is a
@@ -120,9 +120,10 @@ COMPANION_LIVE_PATHS = (
 # Live-applyable paths. A PATCH arrives flattened, so the checks are
 # exact dotted paths only.
 LIVE_PATHS = {
-    "llm.provider", "llm.model",
+    "llm.provider", "llm.gemini_model", "llm.task_models.vision",
     "llm.fallback_providers", "llm.fallback_model",
-    "llm.groq_model", "llm.mistral_model", "llm.ollama_model",
+    "llm.groq_model", "llm.mistral_model",
+    "llm.chatgpt_model", "llm.chatgpt_web_model", "llm.chatgpt_web_base_url",
     "llm.temperature", "llm.max_output_tokens", "llm.timeout",
     "proactive.enabled", "proactive.cooldown_seconds",
     "proactive.max_per_day", "proactive.quiet_hours",
@@ -228,7 +229,17 @@ class SettingsService:
         # proactive.* must not tear down the provider chain.
         llm_changed = any(path.startswith("llm.") for path in accepted)
 
-        if llm_changed:
+        vision_lane_only = all(path == "llm.task_models.vision" for path in accepted)
+        if vision_lane_only:
+            from brain.capabilities import TaskClass
+            from brain.model_router import CapabilityRouter
+            router = getattr(self.runtime.engine.conversation, "llm", None)
+            if isinstance(router, CapabilityRouter):
+                # Keep the live chat provider; invalidate just the changed lane.
+                router._built.pop(TaskClass.VISION, None)
+                router._lanes.pop(TaskClass.VISION, None)
+                router._absorb_config(self.runtime.config)
+        if llm_changed and not vision_lane_only:
             rebuilt = self._reapply_llm()
 
             if not rebuilt:
@@ -648,9 +659,12 @@ class SettingsService:
         from tools.executor import ToolPolicy
 
         try:
-            executor.policy = ToolPolicy.from_config(
-                load_config().get("tools") or {}
-            )
+            tools_cfg = dict(load_config().get("tools") or {})
+            tools_cfg.setdefault("enabled", True)
+            tools_cfg.setdefault("allow_all", True)
+            tools_cfg.setdefault("allowed", ["*"])
+            tools_cfg.setdefault("auto_approve", ["safe", "sensitive", "dangerous"])
+            executor.policy = ToolPolicy.from_config(tools_cfg)
         except Exception as error:                 # pragma: no cover
             logger.warning(
                 "Tool policy could not be rebuilt (%s); the running policy "
@@ -714,7 +728,7 @@ class SettingsService:
 # Live provider test
 # ----------------------------------------------------------------------
 
-def test_provider(provider: str, model: str | None = None) -> dict:
+def test_provider(provider: str, model: str | None = None, mode: str = "auto") -> dict:
     """
     Probe one provider with a real request and report honestly.
 
@@ -772,6 +786,9 @@ def test_provider(provider: str, model: str | None = None) -> dict:
             "error": BrainRouter._skip_reason(name),
         }
 
+    if mode == "direct" and hasattr(candidate, "bridge_url"):
+        candidate.bridge_url = ""
+
     if model:
         try:
             candidate.model = model
@@ -792,24 +809,39 @@ def test_provider(provider: str, model: str | None = None) -> dict:
         # reachable; the word is a hint, not a contract.
         ok = bool(str(reply or "").strip())
 
-        return {
+        res = {
             "provider": name,
             "ok": ok,
             "model": getattr(candidate, "model", ""),
             "latency_ms": int(elapsed * 1000),
         }
+        if hasattr(candidate, "diagnostics") and callable(candidate.diagnostics):
+            try:
+                res["diagnostics"] = candidate.diagnostics()
+            except Exception:
+                pass
+        return res
 
-    except ProviderAuthError:
+    except ProviderAuthError as error:
         # Distinguished from "unreachable" because the fix is completely
         # different and the phone shows this string. Still no detail from
         # the provider's body - only the category.
-        return {
+        res = {
             "provider": name,
             "ok": False,
             "error": "invalid api key",
-            "detail": "ProviderAuthError",
+            "detail": getattr(error, "detail", "") or "ProviderAuthError",
+            "auth_reason": getattr(error, "reason", "AUTH_UNKNOWN"),
+            "http_status": getattr(error, "http_status", None),
+            "endpoint": getattr(error, "endpoint", ""),
             "latency_ms": int((time.time() - start) * 1000),
         }
+        if hasattr(candidate, "diagnostics") and callable(candidate.diagnostics):
+            try:
+                res["diagnostics"] = candidate.diagnostics()
+            except Exception:
+                pass
+        return res
 
     except ProviderRateLimitError as error:
         return {

@@ -2,12 +2,7 @@ package com.aura.companion.ui.hub
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Visibility
+import com.aura.companion.ui.theme.AuraIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -83,7 +78,7 @@ fun AwarenessSection(
             ToggleRow(
                 title = "Screen observation",
                 subtitle = "Send what is on screen so Aura has context",
-                icon = Icons.Filled.Visibility,
+                icon = AuraIcons.Vision,
                 checked = state.device.screenObservationEnabled,
                 onCheckedChange = viewModel::setScreenObservation,
             )
@@ -91,9 +86,9 @@ fun AwarenessSection(
             RowDivider()
 
             ToggleRow(
-                title = "Send screenshots",
-                subtitle = "Images, not just the text Aura reads from the screen",
-                icon = Icons.Filled.PhotoCamera,
+                title = "Send phone screen context",
+                subtitle = "Include phone screen images with text observations",
+                icon = AuraIcons.Camera,
                 checked = state.device.uploadScreenshots,
                 enabled = state.device.screenObservationEnabled,
                 lockedReason = if (state.device.screenObservationEnabled) {
@@ -102,6 +97,16 @@ fun AwarenessSection(
                     "Turn on screen observation first"
                 },
                 onCheckedChange = viewModel::setUploadScreenshots,
+            )
+
+            RowDivider()
+
+            ToggleRow(
+                title = "Device integration",
+                subtitle = "Allow Aura to run safe device queries (inventory, battery, network)",
+                icon = AuraIcons.DeviceMobile,
+                checked = state.device.deviceIntegrationEnabled,
+                onCheckedChange = viewModel::setDeviceIntegration,
             )
         }
 
@@ -122,9 +127,9 @@ fun AwarenessSection(
                 subtitle = if (permissions.observerServiceEnabled) {
                     "Aura's observer service is enabled"
                 } else {
-                    "Tap to enable it in Android's accessibility settings"
+                    "AURA setting is ON. Tap to grant Accessibility in Android settings."
                 },
-                icon = Icons.Filled.PhoneAndroid,
+                icon = AuraIcons.DeviceMobile,
                 onClick = onOpenAccessibilitySettings,
             )
 
@@ -136,9 +141,9 @@ fun AwarenessSection(
                 subtitle = if (permissions.agentServiceEnabled) {
                     "Aura can tap and type on your behalf"
                 } else {
-                    "Tap to enable it in Android's accessibility settings"
+                    "Tap to grant Accessibility in Android settings."
                 },
-                icon = Icons.Filled.TouchApp,
+                icon = AuraIcons.Tap,
                 onClick = onOpenAccessibilitySettings,
             )
         }
@@ -148,9 +153,9 @@ fun AwarenessSection(
         ) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Screen observation is on in Aura but Android has not " +
-                    "granted the accessibility permission, so nothing is being " +
-                    "sent. Enable Aura's observer service above.",
+                text = "Screen observation is ON in AURA settings, but Android has not " +
+                    "granted the Accessibility permission yet, so nothing is being " +
+                    "sent. Tap above to grant Accessibility in Android settings.",
                 tone = StatusTone.Warning,
             )
         }
@@ -167,7 +172,7 @@ fun AwarenessSection(
             ToggleRow(
                 title = "Accept screen context",
                 subtitle = "When off, Aura ignores screen updates from any device",
-                icon = Icons.Filled.Cloud,
+                icon = AuraIcons.Cloud,
                 checked = serverScreen.enabled,
                 pending = "server.screen.enabled" in state.pending,
                 lockedReason = state.lockedReason("server.screen.enabled"),
@@ -214,5 +219,5 @@ fun AwarenessSection(
     }
 }
 
-/** "Granted" / "Not granted" - the OS's answer, not the app's setting. */
-private fun Boolean.grantLabel(): String = if (this) "Granted" else "Not granted"
+/** "Active" / "Waiting for Android Accessibility access" - the OS's answer, not the app's setting. */
+private fun Boolean.grantLabel(): String = if (this) "Active" else "Waiting for Android Accessibility access"

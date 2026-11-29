@@ -80,6 +80,11 @@ class SettingsViewModel(
         _state.update { it.copy(serverUrl = value, testResult = null) }
     }
 
+    fun onDiscoveredUrlSelected(value: String) {
+        // DNS-SD is unauthenticated. Never carry a saved bearer token to a beacon.
+        _state.update { it.copy(serverUrl = value, authToken = "", testResult = null) }
+    }
+
     fun onTokenChanged(value: String) {
         _state.update { it.copy(authToken = value, testResult = null) }
     }

@@ -16,6 +16,7 @@ sqlalchemy>=2.0.51
 google-genai
 pillow
 pytest
+psutil>=5.9.0
 
 # ----------------------------------------------------------------------
 # Server mode (launcher.py --server, Docker, the Android companion)
@@ -71,3 +72,5 @@ websockets>=12.0
 # The avatar needs tkinter, which ships with the official Python
 # installer. Without a display it degrades to a null renderer.
 # ----------------------------------------------------------------------
+edge-tts>=6.1.0
+

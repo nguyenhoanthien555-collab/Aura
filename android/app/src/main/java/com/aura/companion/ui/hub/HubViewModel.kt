@@ -1,17 +1,26 @@
 package com.aura.companion.ui.hub
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.aura.companion.data.AuraError
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.AuraResult
+import com.aura.companion.data.local.DeviceTelemetryProbe
+import com.aura.companion.data.local.PhoneTelemetry
 import com.aura.companion.data.remote.EffectiveConfigDto
+import com.aura.companion.data.remote.HostTelemetryDto
 import com.aura.companion.data.remote.ProviderDto
 import com.aura.companion.data.remote.ProviderHealthDto
 import com.aura.companion.data.settings.AuraSettings
 import com.aura.companion.data.settings.DeviceSettings
 import com.aura.companion.data.settings.ThemeMode
+import com.aura.companion.sync.CursorStore
+import com.aura.companion.sync.EventInbox
+import com.aura.companion.sync.EventOutbox
+import com.aura.companion.sync.SyncClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,6 +109,9 @@ data class HubUiState(
     /** The last thing that happened, for a notice at the top of a section. */
     val notice: Notice? = null,
     val providerAction: ProviderAction = ProviderAction(),
+    val hostTelemetry: HostTelemetryDto? = null,
+    val phoneTelemetry: PhoneTelemetry? = null,
+    val pingMs: Long = 0L,
 ) {
     /**
      * Whether Aura answered this app.
@@ -148,7 +160,13 @@ data class HubUiState(
         // failure it was comes from [settingsAccess], not from this `when`:
         // exactly one of its members claims the feature is absent.
         !server.loaded -> settingsAccess.reason.ifBlank { null }
-        !supports(path) -> "This Aura server does not support this setting"
+        !supports(path) -> {
+            if (path == "memory.semantic.enabled" && server.config.memory.semantic.enabled) {
+                "Active on server (configuration locked on this server build)"
+            } else {
+                "This Aura server does not support this setting"
+            }
+        }
         else -> null
     }
 
@@ -171,9 +189,9 @@ data class HubUiState(
     /**
      * The settings path that holds the primary provider's model.
      *
-     * WHY THIS IS NOT ALWAYS `llm.model`
+     * WHY THIS IS NOT ALWAYS `llm.gemini_model`
      * ----------------------------------
-     * It was, and that was a bug: the model picker wrote `llm.model` for
+     * It was, and that was a bug: the model picker wrote `llm.gemini_model` for
      * every provider, but `brain/router.py` reads `llm.anthropic_model` for
      * Anthropic, `llm.qwen_model` for Qwen, `llm.fallback_model` for
      * OpenRouter, and so on. Choosing a Claude model while Claude was
@@ -181,21 +199,26 @@ data class HubUiState(
      * appeared to work and could not. The server reports the mapping per
      * provider ([ProviderDto.modelSetting]) so this stays in one place.
      *
-     * `llm.model` remains the fallback: an older server sends no
+     * `llm.gemini_model` remains the fallback: an older server sends no
      * `model_setting`, and on those the old behaviour is the correct one.
      */
     val modelSetting: String
-        get() = primaryProvider?.modelSettingOr() ?: "llm.model"
+        get() = primaryProvider?.modelSettingOr() ?: "llm.gemini_model"
 
     /**
      * The model the primary provider would actually be built with.
      *
      * Read from the providers document, which resolved it through the same
-     * setting the router reads. Falls back to `llm.model` for a server that
+     * setting the router reads. Falls back to `llm.gemini_model` for a server that
      * does not report it.
      */
     val activeModel: String
-        get() = primaryProvider?.model?.ifBlank { null } ?: server.config.llm.model
+        get() = primaryProvider?.model?.ifBlank { null }
+            ?: when (server.config.llm.provider) {
+                "antigravity" -> server.config.llm.antigravityModel.ifBlank { null }
+                else -> null
+            }
+            ?: server.config.llm.geminiModel
 
     /** Model names this build knows for the primary provider; may be empty. */
     val modelChoices: List<String>
@@ -261,13 +284,84 @@ data class Notice(val text: String, val kind: Kind) {
     enum class Kind { Info, Warning, Error }
 }
 
+data class SyncUiState(
+    val peerNodeId: String = "RENDER",
+    val localCursor: Long = 0,
+    val pendingOutboxCount: Int = 0,
+    val inboxEventCount: Int = 0,
+    val isSyncing: Boolean = false,
+    val lastSyncTime: Long = 0,
+    val lastSyncResult: String? = null,
+    val lastSyncError: String? = null,
+)
+
 class HubViewModel(
     private val settings: DeviceSettings,
     private val repository: AuraRepository,
+    private val syncClient: SyncClient? = null,
+    private val syncOutbox: EventOutbox? = null,
+    private val syncInbox: EventInbox? = null,
+    private val cursorStore: CursorStore? = null,
+    private val context: Context? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HubUiState(device = settings.current))
     val state: StateFlow<HubUiState> = _state.asStateFlow()
+
+    private val _syncState = MutableStateFlow(
+        SyncUiState(
+            localCursor = cursorStore?.getCursor("RENDER") ?: 0L,
+            pendingOutboxCount = syncOutbox?.pendingCount() ?: 0,
+            inboxEventCount = syncInbox?.processedCount() ?: 0,
+        )
+    )
+    val syncState: StateFlow<SyncUiState> = _syncState.asStateFlow()
+
+    fun refreshSyncState() {
+        val cursor = cursorStore?.getCursor("RENDER") ?: 0L
+        val pending = syncOutbox?.pendingCount() ?: 0
+        val inbox = syncInbox?.processedCount() ?: 0
+        _syncState.update {
+            it.copy(
+                localCursor = cursor,
+                pendingOutboxCount = pending,
+                inboxEventCount = inbox,
+            )
+        }
+    }
+
+    fun triggerSyncNow() {
+        val client = syncClient ?: return
+        if (_syncState.value.isSyncing) return
+        _syncState.update { it.copy(isSyncing = true, lastSyncError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val (pushed, pulled) = client.syncCycle()
+                val cursor = cursorStore?.getCursor("RENDER") ?: 0L
+                val pending = syncOutbox?.pendingCount() ?: 0
+                val inbox = syncInbox?.processedCount() ?: 0
+                _syncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        localCursor = cursor,
+                        pendingOutboxCount = pending,
+                        inboxEventCount = inbox,
+                        lastSyncTime = System.currentTimeMillis(),
+                        lastSyncResult = "Pushed $pushed, Pulled $pulled",
+                        lastSyncError = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _syncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        lastSyncTime = System.currentTimeMillis(),
+                        lastSyncError = e.message ?: "Sync failed",
+                    )
+                }
+            }
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -313,7 +407,12 @@ class HubViewModel(
 
             // 1. Reachability and authentication, from the one route that
             //    every Aura build has ever had.
-            val reachable = when (val health = repository.health()) {
+            val startPing = System.currentTimeMillis()
+            val health = repository.health()
+            val ping = (System.currentTimeMillis() - startPing).coerceAtLeast(1L)
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, ping) }
+
+            val reachable = when (health) {
 
                 is AuraResult.Ok -> {
                     _state.update {
@@ -325,6 +424,8 @@ class HubViewModel(
                                 uptimeSeconds = health.value.uptimeSeconds,
                                 runtime = health.value.runtime,
                             ),
+                            phoneTelemetry = phone,
+                            pingMs = ping,
                         )
                     }
                     true
@@ -350,6 +451,8 @@ class HubViewModel(
                                 },
                                 settingsError = null,
                             ),
+                            phoneTelemetry = phone,
+                            pingMs = ping,
                         )
                     }
                     false
@@ -357,6 +460,15 @@ class HubViewModel(
             }
 
             if (!reachable) return@launch
+
+            launch {
+                when (val telem = repository.telemetry()) {
+                    is AuraResult.Ok -> {
+                        _state.update { it.copy(hostTelemetry = telem.value.host) }
+                    }
+                    else -> Unit
+                }
+            }
 
             // 2. The settings document. Its absence is a missing feature,
             //    not a missing server - and *which* absence it is has to
@@ -612,7 +724,7 @@ class HubViewModel(
      * Set the primary provider's model.
      *
      * Writes whichever `llm.*_model` setting that provider reads, per
-     * [HubUiState.modelSetting] - not a hardcoded `llm.model`, which only
+     * [HubUiState.modelSetting] - not a hardcoded `llm.gemini_model`, which only
      * Gemini reads. `setting` is a parameter so a caller with a specific
      * provider in hand (the fallback editor) can name its path directly.
      */
@@ -644,29 +756,52 @@ class HubViewModel(
 
         viewModelScope.launch {
 
-            val outcome = when (val result = repository.testProvider(name)) {
-
-                is AuraResult.Ok -> {
-
-                    val body = result.value
-
-                    if (body.ok) {
+            val outcome = if (name == "chatgpt_web") {
+                val token = settings.current.chatgptSessionToken
+                if (token.isBlank()) {
+                    TestOutcome(
+                        ok = false,
+                        message = "Chưa lưu Session Token. Hãy bấm 'Đổi key' để nhập cookie token.",
+                    )
+                } else {
+                    val res = com.aura.companion.data.remote.ChatGPTWebClient.verifySession(token)
+                    if (res.ok) {
                         TestOutcome(
                             ok = true,
-                            message = "Answered in ${body.latencyMs} ms" +
-                                if (body.model.isNotBlank()) " (${body.model})" else "",
+                            message = "200 OK · Session hoạt động tốt trên 4G/Wi-Fi (${res.email})",
                         )
                     } else {
-                        // `error` is a category and `detail` an exception
-                        // class name at most - see the route's docstring.
                         TestOutcome(
                             ok = false,
-                            message = body.error.ifBlank { "Did not respond" },
+                            message = res.error ?: "Lỗi xác thực",
                         )
                     }
                 }
+            } else {
+                when (val result = repository.testProvider(name)) {
 
-                is AuraResult.Failed -> TestOutcome(false, result.error.userMessage)
+                    is AuraResult.Ok -> {
+
+                        val body = result.value
+
+                        if (body.ok) {
+                            TestOutcome(
+                                ok = true,
+                                message = "Answered in ${body.latencyMs} ms" +
+                                    if (body.model.isNotBlank()) " (${body.model})" else "",
+                            )
+                        } else {
+                            // `error` is a category and `detail` an exception
+                            // class name at most - see the route's docstring.
+                            TestOutcome(
+                                ok = false,
+                                message = body.error.ifBlank { "Did not respond" },
+                            )
+                        }
+                    }
+
+                    is AuraResult.Failed -> TestOutcome(false, result.error.userMessage)
+                }
             }
 
             _state.update {
@@ -695,6 +830,10 @@ class HubViewModel(
 
         if (key.isBlank()) return
 
+        if (provider == "chatgpt_web") {
+            settings.setChatgptSessionToken(key)
+        }
+
         _state.update {
             it.copy(
                 providerAction = it.providerAction.copy(
@@ -705,6 +844,10 @@ class HubViewModel(
         }
 
         viewModelScope.launch {
+
+            if (provider == "chatgpt_web") {
+                settings.setChatgptSessionToken(key)
+            }
 
             when (val result = repository.setProviderKey(provider, key)) {
 
@@ -749,6 +892,10 @@ class HubViewModel(
 
     fun deleteProviderKey(provider: String) {
 
+        if (provider == "chatgpt_web") {
+            settings.setChatgptSessionToken("")
+        }
+
         _state.update {
             it.copy(providerAction = it.providerAction.copy(savingKey = provider))
         }
@@ -785,9 +932,17 @@ class HubViewModel(
 
     fun setUploadScreenshots(enabled: Boolean) = settings.setUploadScreenshots(enabled)
 
+    fun setSyncEnabled(enabled: Boolean) = settings.setSyncEnabled(enabled)
+
+    fun setDeviceIntegration(enabled: Boolean) = settings.setDeviceIntegration(enabled)
+
     fun setThemeMode(mode: ThemeMode) = settings.setThemeMode(mode)
 
     fun setDynamicColour(enabled: Boolean) = settings.setDynamicColour(enabled)
+
+    fun setIntelligenceMode(mode: String) = settings.setIntelligenceMode(mode)
+
+    fun setAllowCloudFallback(enabled: Boolean) = settings.setAllowCloudFallback(enabled)
 
     fun dismissNotice() = _state.update { it.copy(notice = null) }
 
@@ -795,11 +950,24 @@ class HubViewModel(
         fun factory(
             settings: DeviceSettings,
             repository: AuraRepository,
+            syncClient: SyncClient? = null,
+            syncOutbox: EventOutbox? = null,
+            syncInbox: EventInbox? = null,
+            cursorStore: CursorStore? = null,
+            context: Context? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
 
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                HubViewModel(settings, repository) as T
+                HubViewModel(
+                    settings = settings,
+                    repository = repository,
+                    syncClient = syncClient,
+                    syncOutbox = syncOutbox,
+                    syncInbox = syncInbox,
+                    cursorStore = cursorStore,
+                    context = context,
+                ) as T
         }
     }
 }

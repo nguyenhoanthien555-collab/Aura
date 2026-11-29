@@ -22,10 +22,12 @@ written for a person holding a phone, and they contain no exception text
 (see `server/errors.py` for why that matters).
 """
 
+import asyncio
 import os
+import sys
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 
 from core.credentials import (
@@ -68,6 +70,7 @@ class ApiKeyBody(BaseModel):
 class ProviderTestBody(BaseModel):
     provider: str = Field(min_length=1, max_length=40)
     model: Optional[str] = Field(default=None, max_length=120)
+    mode: Optional[str] = Field(default="auto", max_length=20)
 
 
 # ----------------------------------------------------------------------
@@ -94,9 +97,13 @@ async def get_settings(token: str = Depends(verify_token)):
 
 
 @router.patch("/settings")
-async def patch_settings(body: SettingsPatch, token: str = Depends(verify_token)):
+async def update_settings(
+    body: SettingsPatch,
+    background_tasks: BackgroundTasks,
+    token: str = Depends(verify_token)
+):
     """
-    Change settings. All-or-nothing, and honest about what took effect.
+    Update configuration overrides.
 
     A 422 means nothing changed and the message names the offending
     setting. A 200 reports `applied` (live now) separately from
@@ -123,12 +130,33 @@ async def patch_settings(body: SettingsPatch, token: str = Depends(verify_token)
 
     report["effective"] = runtime.settings_service.effective()
 
+    # Automatically restart the Python process in-place if any change requires it.
+    # This prevents the user from having to manually restart the service on platforms
+    # like Render, which would wipe the ephemeral disk and lose the settings just saved.
+    if report.get("needs_restart") and not os.environ.get("PYTEST_CURRENT_TEST"):
+        async def _do_restart():
+            await asyncio.sleep(1.0)
+            logger.info("Performing in-place restart to apply settings...")
+            try:
+                # sys.argv[0] is often the absolute script path. To avoid ModuleNotFoundError
+                # for absolute imports like `server.config`, we must ensure the working
+                # directory is in PYTHONPATH.
+                env = os.environ.copy()
+                env["PYTHONPATH"] = os.getcwd() + os.pathsep + env.get("PYTHONPATH", "")
+                os.execve(sys.executable, ["python"] + sys.argv, env)
+            except Exception as e:
+                logger.error("Failed to execve: %s", e)
+
+        background_tasks.add_task(_do_restart)
+
     return report
 
 
 @router.post("/settings/reset")
 async def reset_settings(
-    body: Optional[Dict[str, Any]] = None, token: str = Depends(verify_token)
+    background_tasks: BackgroundTasks,
+    body: Optional[Dict[str, Any]] = None, 
+    token: str = Depends(verify_token)
 ):
     """
     Drop overrides and fall back to config.yaml.
@@ -165,10 +193,24 @@ async def reset_settings(
         # back to what config.yaml says rather than staying on the model
         # the user just reverted.
         runtime.settings_service._reapply_llm()
+        
+    needs_restart = bool(removed)
+    if needs_restart and not os.environ.get("PYTEST_CURRENT_TEST"):
+        async def _do_restart():
+            await asyncio.sleep(1.0)
+            logger.info("Performing in-place restart to apply settings reset...")
+            try:
+                env = os.environ.copy()
+                env["PYTHONPATH"] = os.getcwd() + os.pathsep + env.get("PYTHONPATH", "")
+                os.execve(sys.executable, ["python"] + sys.argv, env)
+            except Exception as e:
+                logger.error("Failed to execve: %s", e)
+
+        background_tasks.add_task(_do_restart)
 
     return {
         "reset": removed,
-        "needs_restart": bool(removed),
+        "needs_restart": needs_restart,
         "message": "Settings reverted to the server configuration",
     }
 
@@ -204,6 +246,22 @@ async def reset_settings(
 #
 # `configured` is added per request from the credential store.
 PROVIDER_CAPABILITIES = {
+    "antigravity": {
+        "label": "Google Antigravity (Gemini 3.8 Flash)",
+        "chat": True, "streaming": True, "tools": True, "vision": True,
+        "keyless": True,
+        "models": [
+            "gemini-3.8-flash-low",
+            "gemini-3.8-flash-medium",
+            "gemini-3.8-flash-high",
+            "claude-sonnet-4-6",
+            "claude-opus-4-6-thinking",
+            "gpt-oss-120b-medium",
+        ],
+        "api_base": "local://agy.exe",
+        "api_key_env": "",
+        "model_setting": "llm.antigravity_model",
+    },
     "gemini": {
         "label": "Google Gemini",
         "chat": True, "streaming": True, "tools": True, "vision": True,
@@ -211,7 +269,7 @@ PROVIDER_CAPABILITIES = {
         "models": ["gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-pro"],
         "api_base": "https://generativelanguage.googleapis.com",
         "api_key_env": "GEMINI_API_KEY",
-        "model_setting": "llm.model",
+        "model_setting": "llm.gemini_model",
     },
     "openai": {
         "label": "OpenAI",
@@ -221,6 +279,24 @@ PROVIDER_CAPABILITIES = {
         "api_base": "https://api.openai.com/v1",
         "api_key_env": "OPENAI_API_KEY",
         "model_setting": "llm.openai_model",
+    },
+    "chatgpt": {
+        "label": "ChatGPT (OpenAI API)",
+        "chat": True, "streaming": True, "tools": True, "vision": False,
+        "keyless": False,
+        "models": ["gpt-4o", "gpt-4o-mini", "o3-mini", "o1"],
+        "api_base": "https://api.openai.com/v1",
+        "api_key_env": "OPENAI_API_KEY",
+        "model_setting": "llm.chatgpt_model",
+    },
+    "chatgpt_web": {
+        "label": "ChatGPT Web (Clone Account)",
+        "chat": True, "streaming": True, "tools": True, "vision": False,
+        "keyless": False,
+        "models": ["auto"],
+        "api_base": "https://chatgpt.com/backend-api",
+        "api_key_env": "CHATGPT_SESSION_TOKEN",
+        "model_setting": "llm.chatgpt_web_model",
     },
     "anthropic": {
         "label": "Anthropic Claude",
@@ -307,15 +383,6 @@ PROVIDER_CAPABILITIES = {
         "api_key_env": "CUSTOM_API_KEY",
         "model_setting": "llm.custom_model",
     },
-    "ollama": {
-        "label": "Ollama (local)",
-        "chat": True, "streaming": True, "tools": True, "vision": False,
-        "keyless": True,
-        "models": [],
-        "api_base": "http://localhost:11434",
-        "api_key_env": "",
-        "model_setting": "llm.ollama_model",
-    },
     "mock": {
         "label": "Mock (offline)",
         "chat": True, "streaming": True, "tools": False, "vision": False,
@@ -332,6 +399,8 @@ PROVIDER_CAPABILITIES = {
 # leaving the server.
 PROVIDER_BASE_URL_ENV = {
     "openai": "OPENAI_BASE_URL",
+    "chatgpt": "CHATGPT_BASE_URL",
+    "chatgpt_web": "CHATGPT_WEB_BASE_URL",
     "anthropic": "ANTHROPIC_BASE_URL",
     "cerebras": "CEREBRAS_BASE_URL",
     "groq": "GROQ_BASE_URL",
@@ -340,7 +409,6 @@ PROVIDER_BASE_URL_ENV = {
     "deepseek": "DEEPSEEK_BASE_URL",
     "qwen": "QWEN_BASE_URL",
     "custom": "CUSTOM_BASE_URL",
-    "ollama": "OLLAMA_HOST",
 }
 
 
@@ -438,18 +506,35 @@ async def provider_health(token: str = Depends(verify_token)):
 
     members = [name for name in str(chain).split("->") if name]
 
-    return {
+    # Phone Egress Relay Tunnel for ChatGPT Web (GPT-5.6 Luna):
+    # When chatgpt_web is the primary requested provider, conversational turns are executed
+    # through the phone's residential connection. Internal server-side tasks (e.g. reflections)
+    # falling back to cloud providers (openrouter/groq) must not falsely mark the primary
+    # conversational intelligence as running in fallback.
+    is_chatgpt_primary = (requested == "chatgpt_web" or (members and members[0] == "chatgpt_web"))
+    in_fallback = bool(active and members and active != members[0])
+    if is_chatgpt_primary and in_fallback and active in ("openrouter", "groq", "mistral", "gemini"):
+        active = "chatgpt_web"
+        in_fallback = False
+
+    res = {
         "requested": requested,
         "active": active,
         "chain": members,
-        "in_fallback": bool(active and members and active != members[0]),
+        "in_fallback": in_fallback,
         "problems": problems,
         "ready": not problems,
-        "providers": _per_provider_health(members, active),
+        "providers": _per_provider_health(members, active, provider),
     }
+    if hasattr(provider, "cooldowns") and hasattr(provider.cooldowns, "snapshot"):
+        try:
+            res["cooldowns"] = provider.cooldowns.snapshot()
+        except Exception:
+            pass
+    return res
 
 
-def _per_provider_health(members: list[str], active: str) -> dict[str, dict]:
+def _per_provider_health(members: list[str], active: str, provider_obj: Any = None) -> dict[str, dict]:
     """
     Per-provider `configured` / `healthy`, without calling anything.
 
@@ -519,6 +604,22 @@ def _per_provider_health(members: list[str], active: str) -> dict[str, dict]:
                 "in_chain": position >= 0,
             }
 
+            if name == "chatgpt_web":
+                target_p = None
+                if hasattr(provider_obj, "providers"):
+                    for p in provider_obj.providers:
+                        if getattr(p, "provider_name", "") == "chatgpt_web":
+                            target_p = p
+                            break
+                elif getattr(provider_obj, "provider_name", "") == "chatgpt_web":
+                    target_p = provider_obj
+
+                if target_p is not None and hasattr(target_p, "diagnostics") and callable(target_p.diagnostics):
+                    try:
+                        out[name]["diagnostics"] = target_p.diagnostics()
+                    except Exception:
+                        pass
+
         except Exception as error:
             # One unreadable provider must not blank the map. A category,
             # never a message - this is rendered on a phone.
@@ -545,7 +646,7 @@ async def check_provider(body: ProviderTestBody, token: str = Depends(verify_tok
 
     from server.settings_service import test_provider
 
-    return test_provider(body.provider, body.model)
+    return test_provider(body.provider, body.model, mode=body.mode or "auto")
 
 
 # ----------------------------------------------------------------------

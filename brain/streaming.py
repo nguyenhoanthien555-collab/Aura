@@ -29,6 +29,13 @@ stream, so every consumer downstream has exactly one code path.
 import re
 from typing import Iterable, Iterator, Protocol, runtime_checkable
 
+try:
+    import streaming_rs as _rust_streaming
+    _NativeSentenceAggregator = _rust_streaming.SentenceAggregator
+except ImportError:
+    _rust_streaming = None
+    _NativeSentenceAggregator = None
+
 
 @runtime_checkable
 class StreamingLLM(Protocol):
@@ -51,7 +58,7 @@ def can_stream(llm) -> bool:
     return callable(getattr(llm, "stream", None))
 
 
-def stream_of(llm, prompt: str) -> Iterator[str]:
+def stream_of(llm, prompt: str, context: dict | None = None) -> Iterator[str]:
     """
     Any provider as a stream of fragments.
 
@@ -63,10 +70,22 @@ def stream_of(llm, prompt: str) -> Iterator[str]:
     """
 
     if can_stream(llm):
+        if context is not None:
+            try:
+                yield from llm.stream(prompt, context=context)
+                return
+            except TypeError:
+                pass
         yield from llm.stream(prompt)
         return
 
-    text = llm.generate(prompt)
+    if context is not None:
+        try:
+            text = llm.generate(prompt, context=context)
+        except TypeError:
+            text = llm.generate(prompt)
+    else:
+        text = llm.generate(prompt)
 
     if text:
         yield text
@@ -101,7 +120,7 @@ ABBREVIATIONS = frozenset(
 FENCE = "```"
 
 
-class SentenceAggregator:
+class PurePythonSentenceAggregator:
     """
     Turns a fragment stream into a sentence stream.
 
@@ -241,6 +260,12 @@ class SentenceAggregator:
         )
 
 
+if _NativeSentenceAggregator is not None:
+    SentenceAggregator = _NativeSentenceAggregator
+else:
+    SentenceAggregator = PurePythonSentenceAggregator
+
+
 def _is_abbreviation(text: str, end: int) -> bool:
     """True when the punctuation at `end` closes a known abbreviation."""
 
@@ -276,5 +301,6 @@ __all__ = [
     "can_stream",
     "stream_of",
     "SentenceAggregator",
+    "PurePythonSentenceAggregator",
     "sentences_of",
 ]

@@ -60,10 +60,9 @@ class DeviceInvocationPoller(
 
         while (true) {
 
-            if (!settings.current.isConfigured) {
-                // No server, nothing to poll. Checked every cycle rather
-                // than once, because a user can configure Aura long after
-                // the service connected.
+            if (!settings.current.isConfigured || !settings.current.deviceIntegrationEnabled) {
+                // No server or device integration disabled, nothing to poll. Checked
+                // every cycle rather than once, because a user can toggle settings.
                 delay(UNCONFIGURED_DELAY_MS)
                 continue
             }
@@ -71,7 +70,12 @@ class DeviceInvocationPoller(
             val timeoutS = if (idlePolls >= IDLE_THRESHOLD) IDLE_POLL_TIMEOUT_S else ACTIVE_POLL_TIMEOUT_S
 
             val invocations = when (
-                val result = repository.pollDeviceInvocations(deviceId(), timeoutS = timeoutS)
+                val result = repository.pollDeviceInvocations(
+                    deviceId(),
+                    timeoutS = timeoutS,
+                    capabilities = (dispatcher as? DeviceCapabilityReporter)?.capabilityStatus() ?: emptyMap(),
+                    deviceContext = (dispatcher as? DeviceCapabilityReporter)?.deviceContext(),
+                )
             ) {
                 is AuraResult.Ok -> result.value.invocations
                 is AuraResult.Failed -> {
@@ -114,6 +118,8 @@ class DeviceInvocationPoller(
                         toolCallId = invocation.toolCallId,
                         tool = invocation.tool,
                         arguments = invocation.arguments,
+                        actionContext = invocation.actionContext,
+                        invocationId = invocation.invocationId,
                     )
                 )
             } catch (cancelled: CancellationException) {
@@ -147,6 +153,7 @@ class DeviceInvocationPoller(
                 observation = report.observation?.let {
                     PROTOCOL_JSON.encodeToJsonElement(it).jsonObject
                 },
+                actionLifecycle = report.actionLifecycle,
             ).also { completedReports[invocation.invocationId] = it }
         }
 

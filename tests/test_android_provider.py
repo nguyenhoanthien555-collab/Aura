@@ -31,6 +31,15 @@ EXPECTED_TOOLS = {
     "android.launch_app",
     "android.wait_for",
     "android.verify",
+    "android.list_apps",
+    "android.app_resolve",
+    "android.app_info",
+    "android.wifi.request_enable",
+    "android.bluetooth.request_enable",
+    "android.notification.post",
+    "android.notification.observe",
+    "android.resource.select",
+    "android.resource.get_selected",
 }
 
 
@@ -109,7 +118,7 @@ def test_tap_advertises_both_targeting_modes_but_requires_neither():
     tap = openai_function_schema(registry.get("android.tap"))["function"]
     parameters = tap["parameters"]
 
-    assert set(parameters["properties"]) == {"node_id", "text"}
+    assert set(parameters["properties"]) == {"node_id", "text", "x", "y"}
     assert "required" not in parameters
 
 

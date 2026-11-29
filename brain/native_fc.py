@@ -35,6 +35,25 @@ class ToolCallRequest:
     raw: dict = field(default_factory=dict)
 
 
+def tool_call_message(call: ToolCallRequest, *, call_id: str | None = None) -> dict:
+    """Echo the model's call, including signed metadata, before adapting OS arguments."""
+    payload = {"id": call_id or call.call_id, "type": "function", "function": {
+        "name": call.name, "arguments": json.dumps(call.arguments, ensure_ascii=False)}}
+    raw = getattr(call, 'raw', None)
+    raw = raw if isinstance(raw, dict) else {}
+    function = raw.get("function")
+    if isinstance(function, dict) and function.get("name") == call.name and raw.get("id", "") == call.call_id:
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            payload["function"]["arguments"] = arguments
+        extra = raw.get("extra_content")
+        google = extra.get("google") if isinstance(extra, dict) else None
+        signature = google.get("thought_signature") if isinstance(google, dict) else None
+        if isinstance(signature, str) and signature:
+            payload["extra_content"] = {"google": {"thought_signature": signature}}
+    return payload
+
+
 @dataclass(frozen=True)
 class ModelTurn:
     """

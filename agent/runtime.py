@@ -33,6 +33,7 @@ task debugged over the CLI replays byte-for-byte against the live path.
 """
 
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -42,6 +43,10 @@ from brain.native_fc import ModelTurn, ToolCallRequest
 from core.ids import new_run_id, new_task_id, new_tool_call_id
 from core.logger import logger
 from core.observations import ObservationKind, ObservationStore
+from core.capabilities import resolve_capability
+from core.capabilities.discovery import SkillDiscovery
+from core.capabilities.models import CapabilityState
+from core.trace import emit_trace, provider_label
 from tools.schema import openai_tools_payload
 
 
@@ -51,6 +56,7 @@ class RunStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
 
 
 class StopReason(str, Enum):
@@ -93,6 +99,11 @@ KEEP_VERBATIM_ROUNDS = 6
 # frame reference block), and payloads are what compaction exists for.
 COMPACTION_MIN_LENGTH = 600
 
+# Corrective nudges allowed before an unobserved answer is filed
+# as completed-unverified: nudging must be able to lose
+# gracefully rather than trap a run forever.
+MAX_UNOBSERVED_ANSWERS = 2
+
 
 @dataclass
 class AgentRun:
@@ -126,6 +137,12 @@ class AgentRun:
     unverified: list[tuple] = field(default_factory=list)
 
     created_at: float = field(default_factory=time.time)
+
+    # Question-shaped goals ("what app is open?") must be answered from a
+    # successful observation; these track whether one actually happened.
+    requires_observation: bool = False
+    observed_ok: int = 0
+    unobserved_rounds: int = 0
 
     def snapshot(self) -> dict:
         """Status for APIs and logs, without the transcript bulk."""
@@ -234,6 +251,9 @@ class AgentRuntime:
         max_steps: int = 25,
         deferred: bool = False,
         clock=time.time,
+        synthesis_engine=None,
+        synthesis_policy=None,
+        action_decision=None,
     ):
         """
         `llm` is anything with generate_with_tools(system, messages,
@@ -253,19 +273,28 @@ class AgentRuntime:
         self.max_steps = max_steps
         self.deferred = deferred
         self._clock = clock
+        self.synthesis_engine = synthesis_engine
+        self.synthesis_policy = synthesis_policy
+        self.action_decision = action_decision
 
         self._runs: dict[str, AgentRun] = {}
         self._lock = threading.Lock()
+        self.discovery = SkillDiscovery()
+        from core.capabilities.gap import CapabilityGapEngine
+        self.gap_engine = CapabilityGapEngine(discovery=self.discovery, registry=self.registry)
 
         if not deferred and executor is None:
             raise ValueError(
                 "AgentRuntime needs an executor for inline mode, or "
                 "deferred=True for device-driven execution"
             )
+        if action_decision is not None and deferred:
+            raise ValueError(
+                "typed action decisions require inline ToolExecutor execution; "
+                "deferred tool directives are not an execution authority"
+            )
 
-        self._tools_payload = (
-            openai_tools_payload(registry.all()) if registry is not None else []
-        )
+        self._tools_payload = []
 
     # ------------------------------------------------------------------
     # Run lifecycle
@@ -293,16 +322,300 @@ class AgentRuntime:
         )
 
         run.messages.append({"role": "user", "content": f"Goal: {goal}"})
+        run.requires_observation = self._requires_observation_goal(goal)
 
         with self._lock:
             self._runs[run.run_id] = run
 
+        self._persist_run(run)
         return run
 
     def get_run(self, run_id: str) -> AgentRun | None:
-
         with self._lock:
-            return self._runs.get(run_id)
+            run = self._runs.get(run_id)
+            if run is not None:
+                return run
+
+        loaded = self._load_run(run_id)
+        if loaded is not None:
+            with self._lock:
+                self._runs[run_id] = loaded
+            return loaded
+        return None
+
+    def _persist_run(self, run: AgentRun) -> None:
+        """Durable persistence for AgentRun to survive server restarts."""
+        try:
+            from memory.sqlite import SessionLocal, init_agent_run_tables, db_lock
+            from memory.models import AgentRunRecord, timestamp_now
+            init_agent_run_tables()
+            with db_lock:
+                with SessionLocal() as session:
+                    rec = session.get(AgentRunRecord, run.run_id)
+                    if rec is None:
+                        rec = AgentRunRecord(
+                            run_id=run.run_id,
+                            task_id=run.task_id,
+                            session_id=run.session_id,
+                            goal=run.goal,
+                            status=run.status.value,
+                            stop_reason=run.stop_reason.value if run.stop_reason else "",
+                            stop_detail=run.stop_detail,
+                            rounds=run.rounds,
+                            tool_call_count=run.tool_call_count,
+                            consecutive_failures=run.consecutive_failures,
+                            verify_rounds=run.verify_rounds,
+                            requires_observation=run.requires_observation,
+                            observed_ok=run.observed_ok,
+                            unobserved_rounds=run.unobserved_rounds,
+                            messages_json=json.dumps(run.messages),
+                            unverified_json=json.dumps(run.unverified),
+                            created_at=run.created_at,
+                            updated_at=timestamp_now(),
+                        )
+                        session.add(rec)
+                    else:
+                        rec.status = run.status.value
+                        rec.stop_reason = run.stop_reason.value if run.stop_reason else ""
+                        rec.stop_detail = run.stop_detail
+                        rec.rounds = run.rounds
+                        rec.tool_call_count = run.tool_call_count
+                        rec.consecutive_failures = run.consecutive_failures
+                        rec.verify_rounds = run.verify_rounds
+                        rec.observed_ok = run.observed_ok
+                        rec.unobserved_rounds = run.unobserved_rounds
+                        rec.messages_json = json.dumps(run.messages)
+                        rec.unverified_json = json.dumps(run.unverified)
+                        rec.updated_at = timestamp_now()
+                    session.commit()
+        except Exception as err:
+            logger.debug("Run %s persistence skipped or failed: %s", run.run_id, err)
+
+    def _load_run(self, run_id: str) -> AgentRun | None:
+        """Restore AgentRun from durable SQLite store if not in memory."""
+        try:
+            from memory.sqlite import SessionLocal, db_lock
+            from memory.models import AgentRunRecord
+            with db_lock:
+                with SessionLocal() as session:
+                    rec = session.get(AgentRunRecord, run_id)
+                    if rec is None:
+                        return None
+
+                    status = RunStatus(rec.status) if rec.status in RunStatus._value2member_map_ else RunStatus.FAILED
+                    stop_reason = StopReason(rec.stop_reason) if rec.stop_reason and rec.stop_reason in StopReason._value2member_map_ else None
+
+                    messages = []
+                    try:
+                        messages = json.loads(rec.messages_json)
+                    except Exception:
+                        pass
+
+                    unverified = []
+                    try:
+                        unverified = [tuple(x) for x in json.loads(rec.unverified_json)]
+                    except Exception:
+                        pass
+
+                    run = AgentRun(
+                        run_id=rec.run_id,
+                        task_id=rec.task_id,
+                        session_id=rec.session_id,
+                        goal=rec.goal,
+                        status=status,
+                        stop_reason=stop_reason,
+                        stop_detail=rec.stop_detail,
+                        messages=messages,
+                        rounds=rec.rounds,
+                        tool_call_count=rec.tool_call_count,
+                        consecutive_failures=rec.consecutive_failures,
+                        verify_rounds=rec.verify_rounds,
+                        unverified=unverified,
+                        created_at=rec.created_at,
+                        requires_observation=rec.requires_observation,
+                        observed_ok=rec.observed_ok,
+                        unobserved_rounds=rec.unobserved_rounds,
+                    )
+                    return run
+        except Exception as err:
+            logger.debug("Run %s restoration failed: %s", run_id, err)
+            return None
+
+    # ------------------------------------------------------------------
+    # Interrupted-run recovery (P4.5.2)
+    # ------------------------------------------------------------------
+
+    def list_interrupted_runs(self, session_factory=None) -> list[str]:
+        """
+        Scan SQLite for runs still marked ``running`` — these are candidates
+        that were interrupted by a crash or process termination.
+        """
+        try:
+            from memory.sqlite import SessionLocal, db_lock
+            from memory.models import AgentRunRecord
+            factory = session_factory or SessionLocal
+            with db_lock:
+                with factory() as session:
+                    recs = (
+                        session.query(AgentRunRecord.run_id)
+                        .filter(AgentRunRecord.status == "running")
+                        .all()
+                    )
+                    return [r.run_id for r in recs]
+        except Exception as err:
+            logger.debug("list_interrupted_runs failed: %s", err)
+            return []
+
+    def recover_interrupted_run(
+        self,
+        run_id: str,
+        session_factory=None,
+    ) -> AgentRun | None:
+        """
+        Load a run from durable storage and reconcile its transcript so
+        that ``advance()`` can safely be called on the **same run ID**.
+
+        If the last assistant message contains ``tool_calls`` without
+        matching ``tool`` response messages, synthesize timeout responses
+        so the transcript is valid for the next LLM call.
+
+        Returns the recovered ``AgentRun`` (status either RUNNING or
+        INTERRUPTED) or ``None`` if the run cannot be found.
+        """
+        with self._lock:
+            if session_factory:
+                # Support isolated DBs in tests
+                run = self._load_run_with_factory(run_id, session_factory)
+            else:
+                run = self._load_run(run_id)
+            if run is None:
+                return None
+
+            # Safe validation for corrupted transcripts
+            if not isinstance(run.messages, list):
+                logger.warning("Run %s has corrupted non-list messages transcript; marking failed", run_id)
+                run.messages = []
+                run.status = RunStatus.FAILED
+                run.stop_reason = StopReason.INTERNAL_ERROR
+                run.stop_detail = "Corrupted message transcript in durable storage"
+                self._persist_run(run)
+                self._runs[run_id] = run
+                return run
+
+            # Reconcile transcript: find pending tool_calls without responses
+            pending_tool_call_ids = self._find_pending_tool_calls(run.messages)
+
+            if pending_tool_call_ids:
+                # Synthesize timeout tool responses for each unresolved call
+                for tc_id, tc_name in pending_tool_call_ids:
+                    run.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "content": json.dumps({
+                            "ok": False,
+                            "status": "TIMEOUT_RECOVERY",
+                            "tool": tc_name,
+                            "error": {
+                                "code": "PROCESS_CRASH_RECOVERY",
+                                "message": (
+                                    f"Tool call {tc_id} ({tc_name}) was interrupted "
+                                    f"by process crash. Result unknown. The system "
+                                    f"has recovered this run for safe continuation."
+                                ),
+                            },
+                        }),
+                    })
+                run.status = RunStatus.INTERRUPTED
+                logger.info(
+                    "Run %s recovered with %d synthesized timeout responses",
+                    run_id,
+                    len(pending_tool_call_ids),
+                )
+            else:
+                # Transcript is clean; run can continue directly
+                if run.status == RunStatus.RUNNING:
+                    logger.info("Run %s recovered cleanly — no pending tool calls", run_id)
+
+            # Re-persist the reconciled state
+            self._persist_run(run)
+
+            self._runs[run_id] = run
+            return run
+
+    def _load_run_with_factory(self, run_id: str, session_factory) -> AgentRun | None:
+        """Load a run using an explicit session factory (for test isolation)."""
+        try:
+            from memory.models import AgentRunRecord
+            with session_factory() as session:
+                rec = session.get(AgentRunRecord, run_id)
+                if rec is None:
+                    return None
+
+                status = RunStatus(rec.status) if rec.status in RunStatus._value2member_map_ else RunStatus.FAILED
+                stop_reason = StopReason(rec.stop_reason) if rec.stop_reason and rec.stop_reason in StopReason._value2member_map_ else None
+
+                messages = []
+                try:
+                    messages = json.loads(rec.messages_json)
+                except Exception:
+                    pass
+
+                unverified = []
+                try:
+                    unverified = [tuple(x) for x in json.loads(rec.unverified_json)]
+                except Exception:
+                    pass
+
+                return AgentRun(
+                    run_id=rec.run_id,
+                    task_id=rec.task_id,
+                    session_id=rec.session_id,
+                    goal=rec.goal,
+                    status=status,
+                    stop_reason=stop_reason,
+                    stop_detail=rec.stop_detail,
+                    messages=messages,
+                    rounds=rec.rounds,
+                    tool_call_count=rec.tool_call_count,
+                    consecutive_failures=rec.consecutive_failures,
+                    verify_rounds=rec.verify_rounds,
+                    unverified=unverified,
+                    created_at=rec.created_at,
+                    requires_observation=rec.requires_observation,
+                    observed_ok=rec.observed_ok,
+                    unobserved_rounds=rec.unobserved_rounds,
+                )
+        except Exception as err:
+            logger.debug("Run %s restoration (factory) failed: %s", run_id, err)
+            return None
+
+    @staticmethod
+    def _find_pending_tool_calls(messages: list[dict]) -> list[tuple[str, str]]:
+        """
+        Walk the message transcript and find assistant tool_calls whose
+        corresponding tool responses have not yet arrived.
+
+        Returns list of ``(tool_call_id, function_name)`` tuples.
+        """
+        # Collect all tool_call_ids that have responses
+        responded_ids: set[str] = set()
+        for msg in messages:
+            if msg.get("role") == "tool" and msg.get("tool_call_id"):
+                responded_ids.add(msg["tool_call_id"])
+
+        # Walk backwards to find the last assistant message with tool_calls
+        pending: list[tuple[str, str]] = []
+        for msg in reversed(messages):
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                for tc in msg["tool_calls"]:
+                    tc_id = tc.get("id", "")
+                    tc_name = tc.get("function", {}).get("name", "unknown")
+                    if tc_id and tc_id not in responded_ids:
+                        pending.append((tc_id, tc_name))
+                break  # Only check the last assistant turn with tool_calls
+
+        return pending
+
 
     def cancel(self, run_id: str) -> bool:
         """User-initiated stop. Takes effect at the next round boundary."""
@@ -314,6 +627,101 @@ class AgentRuntime:
 
         self._stop(run, StopReason.CANCELLED, "cancelled by owner")
         return True
+
+    def cancel_all_active_runs(self) -> list[str]:
+        """Cancels all currently running agent runs."""
+        cancelled = []
+        for run_id, run in list(self._runs.items()):
+            if getattr(run, "status", None) is RunStatus.RUNNING:
+                if self.cancel(run_id):
+                    cancelled.append(run_id)
+        return cancelled
+
+    def _maybe_synthesize_gap(self, run: AgentRun) -> None:
+        """
+        Phase 5B.3: Autonomous Capability Gap -> Tool Synthesis and Promotion.
+
+        If a request cannot be fulfilled by registered capabilities, is eligible
+        under AutonomousSynthesisPolicy, and inline execution with a synthesis engine
+        is enabled, autonomously synthesize, validate, test, and promote the required
+        tool into self.registry BEFORE model turn round 0.
+        """
+        if self.deferred or self.synthesis_engine is None:
+            return
+
+        try:
+            match_state, gap = self.gap_engine.evaluate_capability(run.goal)
+            if gap is None:
+                return
+
+            if self.synthesis_policy is not None:
+                eligible, reason = self.synthesis_policy.is_eligible(
+                    gap, depth=0, registry=self.registry
+                )
+                if not eligible:
+                    logger.info(
+                        "Run %s autonomous synthesis not eligible for gap %s: %s",
+                        run.run_id,
+                        gap.gap_id,
+                        reason,
+                    )
+                    return
+
+            cap_name = gap.requested_capability
+            lock_acquired = True
+            wait_event = None
+            if self.synthesis_policy is not None and hasattr(self.synthesis_policy, "acquire_synthesis_lock"):
+                lock_acquired, wait_event = self.synthesis_policy.acquire_synthesis_lock(cap_name)
+
+            if not lock_acquired and wait_event is not None:
+                logger.info("Run %s waiting for concurrent synthesis of %s...", run.run_id, cap_name)
+                wait_event.wait(timeout=45.0)
+                return
+
+            try:
+                target_tool_name = cap_name.replace(".", "_").replace("-", "_").lower()
+                if self.registry and self.registry.has(target_tool_name):
+                    logger.info("Tool '%s' already registered in registry; skipping synthesis", target_tool_name)
+                    return
+
+                logger.info(
+                    "Run %s initiating autonomous synthesis for gap %s: capability='%s', intent='%s'",
+                    run.run_id,
+                    gap.gap_id,
+                    cap_name,
+                    run.goal,
+                )
+                tool, report, synth_res = self.synthesis_engine.synthesize_and_promote(
+                    gap, approver="autonomous_policy"
+                )
+                if tool is not None:
+                    logger.info(
+                        "Run %s autonomous synthesis succeeded: promoted tool '%s' (v%s)",
+                        run.run_id,
+                        tool.name,
+                        getattr(tool, "version", 1),
+                    )
+                    self.discovery = SkillDiscovery()
+                    from core.capabilities.gap import CapabilityGapEngine
+                    self.gap_engine = CapabilityGapEngine(discovery=self.discovery, registry=self.registry)
+                else:
+                    failure_detail = (
+                        synth_res.failure_reason
+                        if synth_res
+                        else (report.errors if report else "unknown")
+                    )
+                    logger.warning(
+                        "Run %s autonomous synthesis failed for '%s': %s",
+                        run.run_id,
+                        cap_name,
+                        failure_detail,
+                    )
+            finally:
+                if lock_acquired and self.synthesis_policy is not None and hasattr(self.synthesis_policy, "release_synthesis_lock"):
+                    self.synthesis_policy.release_synthesis_lock(cap_name)
+
+        except Exception as synth_err:
+            logger.error("Run %s unexpected error in _maybe_synthesize_gap: %s", run.run_id, synth_err)
 
     # ------------------------------------------------------------------
     # The loop
@@ -327,6 +735,15 @@ class AgentRuntime:
 
         if run.status is not RunStatus.RUNNING:
             raise RuntimeError(f"run {run.run_id} is {run.status.value}")
+
+        if run.rounds == 0 and self.action_decision is None:
+            self._maybe_synthesize_gap(run)
+
+        if self.action_decision is not None and run.tool_call_count == 0:
+            refusal = self._execute_typed_request(run)
+            if refusal is not None:
+                self._persist_run(run)
+                return refusal
 
         try:
             turn = self._model_round(run)
@@ -351,10 +768,26 @@ class AgentRuntime:
 
             return self.advance(run)
 
-        if turn.wants_tools:
-            return self._take_tool_calls(run, turn)
+        if turn.wants_tools and self.action_decision is not None:
+            self._stop(
+                run,
+                StopReason.FAILED,
+                "MODEL_PROPOSED_UNTYPED_ACTION",
+            )
+            directive = Directive(
+                kind="final",
+                text=(
+                    "No additional action ran. The request must be resolved "
+                    "through the typed intent and capability boundary."
+                ),
+            )
+        elif turn.wants_tools:
+            directive = self._take_tool_calls(run, turn)
+        else:
+            directive = self._consider_completion(run, turn)
 
-        return self._consider_completion(run, turn)
+        self._persist_run(run)
+        return directive
 
     def run_to_completion(self, run: AgentRun) -> AgentRun:
         """
@@ -392,16 +825,77 @@ class AgentRuntime:
         only - verification verdicts are read here just as they are from
         an inline run.
         """
-        call_id = envelopes[0].get("tool_call_id", "") if envelopes else "call_0"
-        raw_id = envelopes[0].get("call_id", "") if envelopes else ""
-        match_id = f"{call_id}|{raw_id}" if raw_id else call_id
-        run.messages.append({
-            "role": "tool",
-            "tool_call_id": match_id,
-            "content": json.dumps(envelopes, ensure_ascii=False, default=str),
-        })
+        last_msg = run.messages[-1] if run.messages else {}
+        expected_calls = last_msg.get("tool_calls", []) if isinstance(last_msg, dict) else []
+        expected_ids = [c.get("id", "") for c in expected_calls if isinstance(c, dict)]
+
+        if len(envelopes) <= 1:
+            call_id = envelopes[0].get("tool_call_id", "") if envelopes else "call_0"
+            raw_id = envelopes[0].get("call_id", "") if envelopes else ""
+            match_id = ""
+            if f"{call_id}|{raw_id}" in expected_ids:
+                match_id = f"{call_id}|{raw_id}"
+            elif call_id in expected_ids:
+                match_id = call_id
+            elif expected_ids:
+                match_id = expected_ids[0]
+            else:
+                match_id = f"{call_id}|{raw_id}" if raw_id else call_id
+
+            run.messages.append({
+                "role": "tool",
+                "tool_call_id": match_id,
+                "content": json.dumps(envelopes, ensure_ascii=False, default=str),
+            })
+        else:
+            for i, env in enumerate(envelopes):
+                call_id = env.get("tool_call_id", "") or "call_0"
+                raw_id = env.get("call_id", "")
+                match_id = ""
+                if f"{call_id}|{raw_id}" in expected_ids:
+                    match_id = f"{call_id}|{raw_id}"
+                elif call_id in expected_ids:
+                    match_id = call_id
+                elif i < len(expected_ids):
+                    match_id = expected_ids[i]
+                else:
+                    match_id = f"{call_id}|{raw_id}" if raw_id else call_id
+
+                run.messages.append({
+                    "role": "tool",
+                    "tool_call_id": match_id,
+                    "content": json.dumps([env], ensure_ascii=False, default=str),
+                })
+
+        # Synthesize fallback response for any pending tool calls that weren't reported
+        if expected_ids:
+            answered_ids = {m.get("tool_call_id") for m in run.messages if isinstance(m, dict) and m.get("role") == "tool"}
+            for exp_id in expected_ids:
+                if exp_id not in answered_ids:
+                    run.messages.append({
+                        "role": "tool",
+                        "tool_call_id": exp_id,
+                        "content": json.dumps([{"ok": False, "error": {"code": "OMITTED", "message": "No report returned for this call"}}]),
+                    })
 
         self._absorb_envelopes(run, envelopes)
+        ledger = getattr(self, "invocation_ledger", None)
+        if ledger is None:
+            try:
+                from core.sync.invocation_ledger import DurableInvocationLedger
+                self.invocation_ledger = DurableInvocationLedger()
+                ledger = self.invocation_ledger
+            except Exception:
+                ledger = None
+        if ledger is not None:
+            for env in envelopes:
+                cid = env.get("tool_call_id") or env.get("call_id")
+                if cid:
+                    try:
+                        ledger.record_completed(cid, env)
+                    except Exception:
+                        pass
+        self._persist_run(run)
 
     # ------------------------------------------------------------------
     # Rounds
@@ -411,8 +905,23 @@ class AgentRuntime:
 
         self._compact(run)
 
+        # Capability state can change while a deferred run is alive (for
+        # example, the phone reconnects or screen capture is switched on),
+        # so schemas are filtered at every round rather than frozen at boot.
+        executable = []
+        if self.registry is not None and self.action_decision is None:
+            for tool in self.registry.all():
+                capability_id = getattr(tool, "capability", None)
+                if not capability_id:
+                    continue
+                if resolve_capability(capability_id) == CapabilityState.AVAILABLE:
+                    executable.append(tool)
+        self._tools_payload = openai_tools_payload(executable)
+
+        live_context = self._live_capability_context(run.goal)
+
         turn = self.llm.generate_with_tools(
-            self.system_prompt,
+            self.system_prompt + live_context,
             list(run.messages),
             self._tools_payload,
         )
@@ -424,21 +933,300 @@ class AgentRuntime:
 
         return turn
 
+    def _execute_typed_request(self, run: AgentRun) -> Directive | None:
+        """Resolve one user request to a typed plan before ToolExecutor.
+
+        The model's semantic output is never an executable call. Only a
+        registry-bound plan produced by ActionDecisionPipeline may enter
+        the existing inline invocation ledger and ToolExecutor path.
+        """
+        prior_user_messages = []
+        for item in run.messages:
+            if not isinstance(item, dict) or item.get("role") != "user":
+                continue
+            content = item.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            content = content.strip()
+            if content.removeprefix("Goal:").strip() != run.goal.strip():
+                prior_user_messages.append(content)
+        prior_user_context = tuple(prior_user_messages[-4:])
+        try:
+            intent, constraints, resolution = self.action_decision.prepare(
+                run.goal, self.llm, context=prior_user_context
+            )
+        except Exception as error:
+            self._stop(run, StopReason.MODEL_ERROR, type(error).__name__)
+            return Directive(
+                kind="final",
+                text="No action ran. Aura could not safely interpret the request.",
+            )
+
+        if resolution.status.value != "ready" or resolution.plan is None:
+            code = resolution.code or resolution.status.value.upper()
+            requirement = getattr(resolution, "clarification_requirement", None)
+            detail = (
+                getattr(requirement, "question", "")
+                or resolution.clarification or resolution.message or code
+            )
+            self._stop(run, StopReason.FAILED, code)
+            return Directive(kind="final", text=f"No action ran. {detail}")
+
+        preflight = self.action_decision.check_plan(
+            resolution.plan, intent, constraints
+        )
+        if preflight.decision.value not in {"allow", "require_confirmation"}:
+            self._stop(run, StopReason.FAILED, preflight.code or "POLICY_BLOCKED")
+            return Directive(
+                kind="final",
+                text=f"No action ran. {preflight.message or preflight.code}",
+            )
+
+        typed = resolution.plan.typed_action
+        if typed is None:
+            self._stop(run, StopReason.FAILED, "INVALID_TYPED_PLAN")
+            return Directive(
+                kind="final", text="No action ran. A typed capability plan is required."
+            )
+
+        call_id = new_tool_call_id()
+        request = ToolCallRequest(
+            call_id=call_id,
+            name=typed.capability_id,
+            arguments=dict(typed.arguments),
+            raw={},
+        )
+        run.tool_call_count += 1
+        run.messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": typed.capability_id,
+                    "arguments": json.dumps(typed.arguments, ensure_ascii=False),
+                },
+            }],
+        })
+
+        # Persist the non-replayable decision boundary before the invocation
+        # ledger marks execution. A restarted run cannot reinterpret itself
+        # as a fresh request after an action may have started.
+        self._persist_run(run)
+        envelope = self._execute_inline(
+            call_id,
+            request,
+            run,
+            typed_plan=resolution.plan,
+            action_intent=intent,
+            action_constraints=constraints,
+        )
+        run.messages.append({
+            "role": "tool",
+            "tool_call_id": call_id,
+            "content": json.dumps([envelope], ensure_ascii=False, default=str),
+        })
+        self._absorb_envelopes(run, [envelope])
+
+        if not envelope.get("ok"):
+            detail = str(
+                envelope.get("error")
+                or envelope.get("output")
+                or envelope.get("status")
+                or "ToolExecutor reported that the action failed."
+            )
+            self._stop(run, StopReason.FAILED, detail)
+            return Directive(
+                kind="final",
+                text=f"The requested action did not complete. {detail}",
+            )
+
+        return None
+
+    def _live_capability_context(self, intent: str) -> str:
+        """Provide the model runtime evidence without exposing blocked schemas."""
+        if self.registry is None:
+            return ""
+
+        explained = self.discovery.explain(intent)
+        ranked = explained.get("ranked", [])
+        diagnosis = explained.get("diagnosis", {})
+
+        lines = [
+            "\nLIVE CAPABILITY EVIDENCE (authoritative for this turn):",
+            "Only capabilities in AVAILABLE state may be called.",
+        ]
+        for item in ranked[:8]:
+            reason = f"; {item['reason']}" if item.get("reason") else ""
+            lines.append(
+                f"- {item['capability_id']}: {item['state']}{reason}"
+            )
+
+        if diagnosis.get("no_capability_matched"):
+            lines.append("\nCAPABILITY GAP: No registered capability matches this intent.")
+        elif diagnosis.get("all_candidates_blocked"):
+            top = diagnosis.get("top_candidate", {})
+            lines.append(f"\nCAPABILITY GAP: Matched candidate {top.get('capability_id')} is currently blocked/unhealthy.")
+
+        try:
+            match_state, gap = self.gap_engine.evaluate_capability(intent)
+            if gap is not None:
+                state_str = match_state.value if hasattr(match_state, "value") else str(match_state)
+                lines.append(f"\nCAPABILITY DIAGNOSIS [{state_str}]: {gap.reason}")
+                if gap.candidate_solution:
+                    lines.append(f"Candidate Resolution: {gap.candidate_solution}")
+        except Exception as gap_err:
+            logger.debug("Gap engine evaluation skipped in context: %s", gap_err)
+
+        evidence = "\n" + "\n".join(lines)
+
+        if re.search(r"what can you|abilities|capabilit", intent.lower()):
+            try:
+                from core.capabilities.introspection import \
+                    get_introspection_service
+
+                inventory = get_introspection_service().render_summary()
+            except Exception as error:
+                logger.debug(
+                    "Capability inventory unavailable for context: %s", error
+                )
+                inventory = ""
+
+            if inventory:
+                evidence += (
+                    "\n\nFULL LIVE CAPABILITY INVENTORY (authoritative, "
+                    "changes with real device state):\n" + inventory
+                )
+
+        return evidence
+
+    # ------------------------------------------------------------------
+    # Grounding question intents in observations
+    # ------------------------------------------------------------------
+
+    def _is_observation_tool(self, tool_name: str) -> bool:
+        """Does this registered tool report current device state?"""
+
+        if self.registry is None:
+            return False
+
+        tool = self.registry.get(tool_name)
+        capability_id = getattr(tool, "capability", "") if tool else ""
+
+        return capability_id in SkillDiscovery.OBSERVATION_CAPABILITIES
+
+    def _hallucinated_call_report(
+        self, request: ToolCallRequest,
+    ) -> dict | None:
+        """
+        The deferred-mode pre-handout guard. None when the named tool is
+        declared by this registry; otherwise the structured refusal that
+        stands in for it locally, so invented tools stop at the runtime.
+        Health/permission truth is re-checked on the device by its own
+        just-in-time gate rather than from stale server state here.
+        """
+
+        if self.registry is not None \
+                and self.registry.get(request.name) is not None:
+            return None
+
+        report = {
+            "ok": False,
+            "tool": request.name,
+            "error": {
+                "code": "UNKNOWN_TOOL",
+                "message": (
+                    f"requested tool {request.name} is not declared by "
+                    "this registry; refusing before any directive is "
+                    "handed out"
+                ),
+            },
+            "execution": "not_attempted",
+        }
+        try:
+            match_state, gap = self.gap_engine.evaluate_capability(request.name)
+            if gap is not None:
+                report["gap"] = gap.to_dict()
+                report["gap_state"] = match_state.value if hasattr(match_state, "value") else str(match_state)
+        except Exception:
+            pass
+
+        return report
+
+    @staticmethod
+    def _requires_observation_goal(goal: str) -> bool:
+        """
+        Questions about live device state need observations. Questions
+        about Aura itself are answered from the capability inventory,
+        and commands simply do what they say.
+        """
+
+        lowered = goal.lower()
+
+        if re.search(r"what can you|what do you|your capabilit|abilities", lowered):
+            return False
+
+        asked = SkillDiscovery.QUESTION_PATTERN.search(goal) is not None
+        tokens = set(lowered.replace("?", "").replace(".", "").split())
+        device_words = {
+            "phone", "android", "screen", "app", "apps", "button",
+            "message", "notification", "battery", "launcher", "field",
+        }
+
+        return asked and bool(device_words & tokens)
+
+    def _observation_gap_correction(self, run: AgentRun) -> str | None:
+        """
+        What to tell a run about to answer a device-state question with
+        no successful observation behind it - or None once some
+        observation really did land this run.
+        """
+
+        if not run.requires_observation or run.observed_ok > 0:
+            return None
+
+        available = [
+            item["capability_id"]
+            for item in self.discovery.discover(run.goal)
+            if item["state"] == CapabilityState.AVAILABLE.value
+        ]
+        hint = ", ".join(available[:4]) or             "no matching capability is AVAILABLE right now"
+
+        return (
+            "You are about to answer a question about live device "
+            "state, but this run has no successful observation yet. "
+            f"Call an available observation capability first ({hint}), "
+            "then answer strictly from its result. If none is "
+            "executable, say exactly what blocked you instead of "
+            "describing the device from memory."
+        )
+
     def _take_tool_calls(self, run: AgentRun, turn) -> Directive:
+        """
+        Assign ids, refuse what may not leave the runtime, then execute
+        or hand out the rest.
+
+        Deferred mode validates the model's selection before hand-out: a
+        call naming a tool this registry does not declare folds straight
+        back as UNKNOWN_TOOL with execution=not_attempted, so a
+        hallucinated name can never become a device directive. Inline
+        mode defers entirely to ToolExecutor, which stays the single
+        gate for anything that runs.
+        """
 
         assigned = []
-        raw_calls = []
+        raw_calls_by_id = {}
 
         for request in turn.tool_calls:
             call_id = new_tool_call_id()
             assigned.append((call_id, request))
-            
+
             if request.raw:
                 call_obj = request.raw.copy()
                 call_obj["id"] = f"{call_id}|{request.call_id}"
-                raw_calls.append(call_obj)
             else:
-                raw_calls.append({
+                call_obj = {
                     "id": f"{call_id}|{request.call_id}",
                     "type": "function",
                     "function": {
@@ -447,7 +1235,8 @@ class AgentRuntime:
                             request.arguments, ensure_ascii=False
                         ),
                     },
-                })
+                }
+            raw_calls_by_id[call_id] = call_obj
 
         run.tool_call_count += len(assigned)
         # Deliberately NO reset of consecutive_failures here: it is what
@@ -455,34 +1244,67 @@ class AgentRuntime:
         # envelope (see _absorb_envelopes) proves progress worth
         # resetting on.
 
-        if self.deferred:
-            run.messages.append({
-                "role": "assistant",
-                "content": turn.text or "",
-                "tool_calls": raw_calls,
-            })
-            return Directive(kind="tool_calls", tool_calls=tuple(assigned))
+        envelopes: list[dict] = []
+        executed = []
 
-        envelopes = [
-            self._execute_inline(call_id, request, run)
-            for call_id, request in assigned
-        ]
+        for call_id, request in assigned:
+            problem = (
+                self._hallucinated_call_report(request)
+                if self.deferred
+                else None
+            )
+
+            if problem is None:
+                executed.append((call_id, request))
+                continue
+
+            report = {**problem, "result": {}}
+            envelopes.append(
+                self._build_envelope(call_id, request, report, run=run)
+            )
+
+        wire_calls = [raw_calls_by_id[call_id] for call_id, _ in executed]
 
         run.messages.append({
             "role": "assistant",
             "content": turn.text or "",
-            "tool_calls": raw_calls,
+            "tool_calls": wire_calls,
         })
-        tool_call_id = raw_calls[0]["id"] if raw_calls else "call_0"
-        run.messages.append({
-            "role": "tool",
-            "tool_call_id": tool_call_id,
-            "content": json.dumps(envelopes, ensure_ascii=False, default=str),
-        })
+
+        if self.deferred:
+            # Immediate refusals fold exactly like device reports so a
+            # deferred transcript mirrors an inline one call for call.
+            for envelope in envelopes:
+                self.fold_tool_reports(run, [envelope])
+            return Directive(
+                kind="tool_calls",
+                tool_calls=tuple(executed),
+                envelopes=tuple(envelopes),
+            )
+
+        envelopes.extend(
+            self._execute_inline(call_id, request, run)
+            for call_id, request in executed
+        )
+
+        if len(envelopes) <= 1:
+            tool_call_id = wire_calls[0]["id"] if wire_calls else "call_0"
+            run.messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call_id,
+                "content": json.dumps(envelopes, ensure_ascii=False, default=str),
+            })
+        else:
+            for wire_call, env in zip(wire_calls, envelopes):
+                run.messages.append({
+                    "role": "tool",
+                    "tool_call_id": wire_call["id"],
+                    "content": json.dumps([env], ensure_ascii=False, default=str),
+                })
 
         self._absorb_envelopes(run, envelopes)
 
-        return Directive(kind="tool_calls", tool_calls=tuple(assigned),
+        return Directive(kind="tool_calls", tool_calls=tuple(executed),
                          envelopes=tuple(envelopes))
 
     def _execute_inline(
@@ -490,19 +1312,86 @@ class AgentRuntime:
         call_id: str,
         request: ToolCallRequest,
         run: AgentRun | None = None,
+        *,
+        typed_plan=None,
+        action_intent=None,
+        action_constraints=None,
     ) -> dict:
+        ledger = getattr(self, "invocation_ledger", None)
+        if ledger is None:
+            try:
+                from core.sync.invocation_ledger import DurableInvocationLedger
+                self.invocation_ledger = DurableInvocationLedger()
+                ledger = self.invocation_ledger
+            except Exception:
+                ledger = None
 
-        result = self.executor.execute(request.name, request.arguments)
+        if ledger is not None and call_id:
+            cached = ledger.check_replay(call_id)
+            if cached is not None:
+                logger.info("AgentRuntime: replay detected for %s; returning cached report", call_id)
+                return self._build_envelope(call_id, request, cached, run=run)
+
+        # Pre-record the invocation BEFORE executing the side effect.
+        # This ensures a durable EXECUTING record exists in case the process
+        # crashes during executor.execute() — check_replay() will then
+        # return AMBIGUOUS_CRASH_RECOVERY instead of None, preventing
+        # duplicate side effects on restart.
+        if ledger is not None and call_id:
+            try:
+                ledger.record_received(
+                    invocation_id=call_id,
+                    tool=request.name,
+                    arguments=dict(request.arguments or {}),
+                    run_id=run.run_id if run else "",
+                    tool_call_id=call_id,
+                )
+                acquired = ledger.record_executing(call_id)
+                if acquired is False:
+                    cached = ledger.check_replay(call_id)
+                    if cached is not None:
+                        logger.info("AgentRuntime: concurrent race/recovery detected for %s; returning cached report", call_id)
+                        return self._build_envelope(call_id, request, cached, run=run)
+            except Exception:
+                pass
+
+        if typed_plan is not None:
+            if self.action_decision is None or action_intent is None or action_constraints is None:
+                raise RuntimeError("typed execution context is incomplete")
+            result = self.action_decision.execute(
+                typed_plan, action_intent, action_constraints
+            )
+        else:
+            result = self.executor.execute(request.name, request.arguments)
 
         report = dict(getattr(result, "data", {}) or {})
         report.setdefault("ok", bool(result.ok))
         report.setdefault("tool", request.name)
         report.setdefault("result", _result_payload(result))
+        # Phase 3: the canonical status travels with the envelope. The
+        # executor already folds it into `data`; the setdefault covers a
+        # duck-typed result that arrived without it. status is the fact
+        # the model branches on; a plain ok flag cannot say whether an
+        # outcome is merely unverified.
+        report.setdefault(
+            "status",
+            getattr(result, "status", "") or ("SUCCESS" if result.ok else "FAILED"),
+        )
 
         if not result.ok:
             report.setdefault(
-                "error", {"code": "TOOL_ERROR", "message": result.error}
+                "error",
+                {
+                    "code": getattr(result, "error_code", "") or "TOOL_ERROR",
+                    "message": result.error,
+                },
             )
+
+        if ledger is not None and call_id:
+            try:
+                ledger.record_completed(call_id, report)
+            except Exception:
+                pass
 
         return self._build_envelope(call_id, request, report, run=run)
 
@@ -554,15 +1443,10 @@ class AgentRuntime:
                          or ObservationKind.DEVICE_STATE),
                 source=f"tool:{request.name}",
                 data=observation.get("data") or {},
+                task_id=run.task_id if run is not None else "",
+                run_id=run.run_id if run is not None else "",
+                session_id=run.session_id if run is not None else "",
             )
-
-            if run is not None:
-                stored = stored.with_scope(
-                    task_id=run.task_id,
-                    run_id=run.run_id,
-                    session_id=run.session_id,
-                )
-                self.observations.record(stored)
 
             envelope["observation_id"] = stored.observation_id
 
@@ -577,6 +1461,9 @@ class AgentRuntime:
                 continue
 
             run.consecutive_failures = 0
+
+            if self._is_observation_tool(envelope["tool"]):
+                run.observed_ok += 1
 
             risk = self._risk_of(envelope["tool"])
             postcondition = envelope.get("postcondition")
@@ -642,7 +1529,23 @@ class AgentRuntime:
 
         text = turn.text.strip()
 
-        if run.unverified and run.verify_rounds < MAX_VERIFY_ROUNDS:
+        gap = self._observation_gap_correction(run)
+        if gap is not None:
+            remaining = MAX_UNOBSERVED_ANSWERS - run.unobserved_rounds
+            if remaining > 1:
+                run.unobserved_rounds += 1
+                run.messages.append({"role": "assistant", "content": text})
+                run.messages.append({"role": "user", "content": gap})
+                return Directive(kind="final", text="observation required")
+            # Out of corrections: accept the words but file them as
+            # unverified so nothing downstream reads fabrication as fact.
+            run.unverified.append((
+                "observation", "",
+                "question answered without any successful observation",
+                "",
+            ))
+
+        elif run.unverified and run.verify_rounds < MAX_VERIFY_ROUNDS:
             # The model does not get to declare success over an
             # unverified mutation. One bounded corrective round asks for
             # evidence; if it never arrives, completion is accepted but
@@ -698,6 +1601,29 @@ class AgentRuntime:
             reason.value,
             f" ({detail})" if detail else "",
         )
+
+        # The consolidated per-request trace. One JSON line per run,
+        # identifiers and counts only (the goal is truncated; no
+        # transcript content crosses). Emission is swallowed on failure
+        # by emit_trace, so a diagnostics problem can never cost a run.
+        emit_trace(
+            "agent_run",
+            run_id=run.run_id,
+            task_id=run.task_id,
+            session_id=run.session_id,
+            goal=run.goal[:200],
+            status=run.status.value,
+            stop_reason=run.stop_reason.value,
+            stop_detail=detail[:200] or None,
+            rounds=run.rounds,
+            tool_calls=run.tool_call_count,
+            consecutive_failures=run.consecutive_failures,
+            unverified=len(run.unverified),
+            provider=provider_label(self.llm),
+            duration_s=round(time.time() - run.created_at, 3),
+        )
+
+        self._persist_run(run)
 
     # ------------------------------------------------------------------
     # Context compaction

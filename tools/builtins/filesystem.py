@@ -20,7 +20,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from tools.base import Parameter, Tool, ToolRisk, fail, ok
+from tools.base import Parameter, SideEffect, Tool, ToolRisk, fail, ok
 
 
 MAX_BYTES = 100_000
@@ -32,13 +32,16 @@ class ReadFileTool(Tool):
     name = "read_file"
     description = "Read a text file inside an allowed directory"
     risk = ToolRisk.SENSITIVE
+    side_effect = SideEffect.READ_ONLY
+    capability = 'filesystem.read'
 
     parameters = (
         Parameter(name="path", description="File to read"),
     )
 
     def __init__(self, roots: list[str] | None = None):
-
+        if not roots:
+            roots = ["D:/AURA", "data", "."]
         self.roots = _resolve_roots(roots)
 
     def execute(self, path: str) -> str:
@@ -66,6 +69,8 @@ class ListDirectoryTool(Tool):
     name = "list_directory"
     description = "List the contents of an allowed directory"
     risk = ToolRisk.SENSITIVE
+    side_effect = SideEffect.READ_ONLY
+    capability = 'filesystem.read'
 
     parameters = (
         Parameter(name="path", description="Directory to list"),
@@ -144,6 +149,8 @@ class WriteFileTool(Tool):
     name = "write_file"
     description = "Create or replace a text file inside a writable directory"
     risk = ToolRisk.DANGEROUS
+    side_effect = SideEffect.IDEMPOTENT
+    capability = 'filesystem.write'
 
     parameters = (
         Parameter(name="path", description="File to write"),
@@ -255,6 +262,8 @@ class AppendToFileTool(Tool):
     name = "append_to_file"
     description = "Add text to the end of a file inside a writable directory"
     risk = ToolRisk.DANGEROUS
+    side_effect = SideEffect.NON_IDEMPOTENT
+    capability = 'filesystem.write'
 
     parameters = (
         Parameter(name="path", description="File to append to"),
@@ -355,6 +364,8 @@ class CreateDirectoryTool(Tool):
     name = "create_directory"
     description = "Create a directory inside a writable directory"
     risk = ToolRisk.DANGEROUS
+    side_effect = SideEffect.IDEMPOTENT
+    capability = 'filesystem.write'
 
     parameters = (
         Parameter(name="path", description="Directory to create"),
@@ -420,6 +431,8 @@ class DeleteFileTool(Tool):
     name = "delete_file"
     description = "Delete one file inside a writable directory"
     risk = ToolRisk.DANGEROUS
+    side_effect = SideEffect.NON_IDEMPOTENT
+    capability = 'filesystem.write'
 
     parameters = (
         Parameter(name="path", description="File to delete"),

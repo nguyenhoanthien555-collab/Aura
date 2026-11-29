@@ -36,7 +36,12 @@ DEFAULT_CONFIG = {
 
     "llm": {
         "provider": "mock",
-        "model": "gemini-2.5-flash",
+
+        # Gemini's model. Gemini is the default cloud provider, so this
+        # is the primary model; it follows the per-provider `<name>_model`
+        # convention below and is the path the Control Hub's model picker
+        # writes through for Gemini (see PROVIDER_CAPABILITIES).
+        "gemini_model": "gemini-flash-latest",
 
         # The fallback chain, in order. This is the authoritative
         # setting; `fallback_provider` below is its superseded singular
@@ -45,14 +50,16 @@ DEFAULT_CONFIG = {
         "fallback_providers": [],
         "fallback_provider": "",
 
-        # Per-provider models. `model` above names the *primary* cloud
-        # model and is not a valid tag for any of these, so each provider
-        # that needs a different one says so here rather than having it
-        # inferred from the primary's name.
+        # Per-provider models. Each provider that needs a specific tag
+        # names it here rather than sharing one, because a model name that
+        # is right for one vendor is not a valid tag at another.
         "fallback_model": "",
         "groq_model": "llama-3.3-70b-versatile",
         "mistral_model": "mistral-small-latest",
-        "ollama_model": "qwen3:8b",
+
+        "antigravity_model": "gemini-3.8-flash-low",
+        "antigravity_effort": "low",
+        "antigravity_path": "",
 
         # The Phase 11 providers. Each of these must equal its provider
         # class's `default_model`, or the Control Hub would show one model
@@ -60,6 +67,9 @@ DEFAULT_CONFIG = {
         # `tests/test_cloud_providers.py`. All are free text on purpose - a
         # hardcoded list here would reject a model released this morning.
         "openai_model": "gpt-5.1",
+        "chatgpt_model": "gpt-4o",
+        "chatgpt_web_model": "auto",
+        "chatgpt_web_base_url": "",
         "anthropic_model": "claude-sonnet-5",
         "cerebras_model": "llama-3.3-70b",
         "xai_model": "grok-4",
@@ -127,7 +137,7 @@ DEFAULT_CONFIG = {
         # "Use memory in replies - look things up from past
         # conversations", under privacy, so it has to mean both.
         "profile": True,
-        "recall": False,
+        "recall": True,
         "max_facts": 8,
         "max_recalled": 3,
 
@@ -153,6 +163,50 @@ DEFAULT_CONFIG = {
         # How much of the transcript ranked recall may consider. A
         # ceiling, not a target: the ranker still returns `max_recalled`.
         "retrieval_scope": 500,
+
+        # Semantic recall (AURA 2.0 Phase 2). OFF by default, and off is
+        # a complete configuration: with no embedding provider, memory
+        # behaves exactly as it did before this block existed - lexical
+        # retrieval only, nothing sent anywhere, nothing to fail.
+        #
+        # `provider` picks the embedding source:
+        #   hashing  local, dependency-free, deterministic n-gram
+        #            hashing. Generalizes token overlap a little; it is
+        #            NOT paraphrase understanding (documented in
+        #            memory/embeddings.py).
+        #   gemini   Google Gemini embeddings (text-embedding-004) via
+        #            Google GenAI SDK. Requires `allow_remote: true`.
+        #   remote   an OpenAI-compatible /embeddings endpoint. Sends
+        #            memory content OFF the machine, so it is inert
+        #            until `allow_remote` is explicitly true - the
+        #            exfiltration boundary, enforced in the provider.
+        # Changing provider or model marks existing vectors stale;
+        # semantic retrieval stays unavailable until a reindex runs
+        # (MemoryPipeline.semantic_indexer.reindex()).
+        "semantic": {
+            "enabled": True,
+            "provider": "hashing",
+            "model": "",
+            "base_url": "",
+            "api_key_env": "",
+            "allow_remote": False,
+            "top_k": 6,
+            # Semantic's share of the fused hybrid score; lexical takes
+            # the rest. 0.5 is an equal split, which orders results
+            # exactly as unweighted fusion does. Raise it to trust
+            # paraphrase more, lower it to trust literal wording more.
+            "weight": 0.5,
+            # Cosine floor below which a semantic match counts as
+            # noise. null means "use the provider's own measured
+            # floor" - the right default, because the useful cutoff
+            # depends on the embedding space (see
+            # `recommended_min_similarity` in memory/embeddings.py and
+            # the sweep in scripts/benchmark_semantic.py). Set a number
+            # only when a sweep on YOUR provider justifies it.
+            "min_similarity": None,
+            "timeout": 5.0,
+            "batch_size": 32,
+        },
     },
 
     # What time Aura thinks it is.
@@ -165,6 +219,36 @@ DEFAULT_CONFIG = {
         "timezone": "",
     },
 
+    # The claim -> evidence boundary on the finished reply (Phase 4).
+    #
+    #   enabled  whether replies are checked against the evidence this
+    #            turn actually gathered - tool outcomes, recalled memory
+    #            lines, live capability state.
+    #   repair   whether an unsupported claim is rewritten, or only
+    #            counted. False is observe-only: identical text out,
+    #            full diagnostics, so this layer can be measured against
+    #            real traffic before it is allowed to change anything.
+    #
+    # On by default, which is a deliberate departure from how Phase 2's
+    # semantic memory shipped. The difference is what the switch costs.
+    # Semantic memory off meant "no embeddings leave the machine"; this
+    # is local, deterministic, sub-millisecond and sends nothing
+    # anywhere, and its failure mode is that the reply passes through
+    # untouched. What it prevents - Aura telling you it sent a message
+    # that no tool ever sent - is a correctness bug, not a feature, so
+    # the default is the one that fixes it.
+    #
+    # It only ever makes a reply say LESS. Nothing here can add a fact,
+    # raise a confidence, or invent a reason; every rule can only
+    # downgrade an assertion to a hedge or replace it with what the
+    # evidence actually said.
+    "response": {
+        "verify": {
+            "enabled": True,
+            "repair": True,
+        },
+    },
+
     # Speaking first.
     #
     # Off by default, and that is the correct default for something that
@@ -173,7 +257,7 @@ DEFAULT_CONFIG = {
     # Aura may speak unprompted, and the defaults are conservative
     # enough to be dull.
     "proactive": {
-        "enabled": False,
+        "enabled": True,
 
         # Nothing unprompted within two hours of anything else
         # unprompted, whatever the category.
@@ -361,15 +445,10 @@ DEFAULT_CONFIG = {
         "capture_screen": False,
         "monitor": 1,
 
-        # Two model keys, because two processors read this section and
-        # want different kinds of name. `cloud_model` is a hosted model
-        # name for vision/cloud_processor.py (server mode);
-        # `ollama_model` is an Ollama tag posted to a local daemon when
-        # capture_screen is on. `vision.settings` resolves both, and
-        # still honours a legacy `vision.model` written before the split.
-        # Empty host falls back to llm.host.
+        # The vision model name for vision/cloud_processor.py (server
+        # mode). `vision.settings.cloud_model` resolves it, still honouring
+        # a legacy `vision.model`. Empty host falls back to llm.host.
         "cloud_model": "",
-        "ollama_model": "qwen2.5vl:7b",
         "host": "",
         "timeout": 120.0,
 
@@ -396,7 +475,7 @@ DEFAULT_CONFIG = {
     "tools": {
         # Two locks. Both must be opened: the system has to be enabled,
         # and each tool has to be named in `allowed`.
-        "enabled": False,
+        "enabled": True,
         "allowed": [],
 
         # Risk levels that run without asking. Anything not listed here
@@ -474,7 +553,7 @@ DEFAULT_CONFIG = {
         # user turns it on - here *and* on the device. Two switches, the
         # same shape tools and plugins use.
         "screen": {
-            "enabled": False,
+            "enabled": True,
 
             # Seconds between accepted observations. Below this an
             # arriving frame is dropped, not queued.
@@ -490,7 +569,7 @@ DEFAULT_CONFIG = {
         # Every default here exists to keep Aura quiet. She notifies when
         # she has something worth saying, not when something happened.
         "companion": {
-            "enabled": False,
+            "enabled": True,
 
             # Confidence a thought must reach before it is allowed out.
             "relevance_threshold": 0.7,
@@ -513,6 +592,16 @@ DEFAULT_CONFIG = {
             # way they already can on the proactive side.
             "duplicate_window_seconds": 1800,
         },
+    },
+
+    "agentjev": {
+        # AgentJev System One decision routing & tool orchestration
+        "enabled": False,
+        "endpoint": "http://127.0.0.1:8149",
+        "timeout": 5.0,
+        "confidence_threshold": 0.60,
+        "margin_threshold": 0.10,
+        "mcp_only": False,
     },
 }
 

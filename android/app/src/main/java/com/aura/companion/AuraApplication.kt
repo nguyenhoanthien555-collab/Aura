@@ -4,9 +4,20 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.aura.companion.accessibility.DeviceActionLifecycle
+import com.aura.companion.accessibility.DeviceActionLimits
+import com.aura.companion.accessibility.FileDeviceActionStateStore
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.chat.TranscriptStore
 import com.aura.companion.data.settings.SettingsStore
+import com.aura.companion.sync.CursorStore
+import com.aura.companion.sync.EventInbox
+import com.aura.companion.sync.EventOutbox
+import com.aura.companion.sync.FileCursorStore
+import com.aura.companion.sync.FileEventInbox
+import com.aura.companion.sync.FileEventOutbox
+import com.aura.companion.sync.SyncClient
+import java.io.File
 
 /**
  * The object graph.
@@ -24,7 +35,17 @@ class AuraApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Restore interrupted device actions before any accessibility poller
+        // can admit another invocation. Corrupt/missing initialized state is
+        // intentionally fatal here: silently starting empty would reset budgets.
+        container.deviceActionLifecycle.onProcessRestart()
         createNotificationChannel()
+
+        // Prime ChatGPT WebView Bridge in background to solve Turnstile and keep session warm
+        val sessionToken = container.settings.current.chatgptSessionToken
+        if (sessionToken.isNotBlank()) {
+            com.aura.companion.data.remote.ChatGPTWebViewBridge.initialize(this, sessionToken)
+        }
     }
 
     /**
@@ -65,6 +86,14 @@ class AppContainer(application: Application) {
 
     val settings: SettingsStore by lazy { SettingsStore(application) }
 
+    val deviceActionLifecycle: DeviceActionLifecycle by lazy {
+        DeviceActionLifecycle(
+            store = FileDeviceActionStateStore(
+                File(application.filesDir, "device-action-lifecycle/state.json"),
+            ),
+        )
+    }
+
     /**
      * The conversation, across launches.
      *
@@ -76,5 +105,64 @@ class AppContainer(application: Application) {
      */
     val transcript: TranscriptStore by lazy { TranscriptStore(application) }
 
-    val repository: AuraRepository by lazy { AuraRepository(settings, transcript) }
+    val localLlm: com.aura.companion.data.local.LocalLlmManager by lazy {
+        com.aura.companion.data.local.LocalLlmManager(application, settings)
+    }
+
+    val repository: AuraRepository by lazy { AuraRepository(settings, transcript, localLlm) }
+
+    val syncOutbox: EventOutbox by lazy {
+        FileEventOutbox(File(application.filesDir, "sync/outbox"))
+    }
+    val syncInbox: EventInbox by lazy {
+        FileEventInbox(File(application.filesDir, "sync/inbox"))
+    }
+    val cursorStore: CursorStore by lazy {
+        FileCursorStore(File(application.filesDir, "sync/cursor"))
+    }
+    val context: android.content.Context = application.applicationContext
+    private val appContext get() = context
+
+    val voiceManager: com.aura.companion.voice.AuraVoiceManager by lazy {
+        com.aura.companion.voice.AuraVoiceManager(
+            context = application,
+            serverUrlProvider = { settings.current.serverUrl },
+            tokenProvider = { settings.current.authToken },
+            settingsProvider = settings,
+        )
+    }
+
+    /**
+     * Is there a network that can actually carry a request right now?
+     *
+     * Used by the hybrid chat brain to decide, per turn, whether to reach for
+     * the smart cloud server or answer on-device. Checks for a validated
+     * internet capability rather than merely "a network exists", so captive
+     * portals and a connected-but-dead Wi-Fi fall back to local instead of
+     * hanging. Any failure reading connectivity is treated as offline — the
+     * safe default is the model that needs nothing.
+     */
+    fun isOnline(): Boolean = try {
+        val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+        val network = cm?.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } catch (e: Exception) {
+        false
+    }
+
+    val syncClient: SyncClient by lazy {
+        SyncClient(
+            api = { repository.api() ?: throw IllegalStateException("Server not configured") },
+            settings = settings,
+            outbox = syncOutbox,
+            inbox = syncInbox,
+            cursorStore = cursorStore,
+            peerKey = {
+                "core_" + java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(settings.current.serverUrl.toByteArray()).joinToString("") { "%02x".format(it) }
+            },
+        )
+    }
 }
