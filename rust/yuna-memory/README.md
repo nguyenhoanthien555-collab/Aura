@@ -51,6 +51,13 @@ and returns at most 128 rows. Databases written before session IDs
 exist expose their legacy rows only to the default session. Timestamps
 and roles are carried through unmodified.
 
+`TranscriptWriter` is the native write primitive for completed turns.
+It requires an existing `messages` table with session IDs. It uses the
+existing columns and Python's local timestamp format, with one SQLite
+statement for the user and assistant rows. The Python session continues
+to own production writes while the native turn completion path is
+verified for cancellation and ordering.
+
 ## Preview hybrid retrieval
 
 `yuna_memory::hybrid::search` combines the BM25 ranking and the existing

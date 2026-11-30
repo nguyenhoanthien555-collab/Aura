@@ -1,6 +1,7 @@
 use std::path::Path;
+use std::time::Duration;
 
-use sqlx::sqlite::{SqlitePoolOptions, SqliteRow};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 
 use crate::read_only_options;
@@ -77,6 +78,58 @@ impl LegacyTranscript {
             .await?;
         snapshot.commit().await?;
         Ok(entries)
+    }
+
+    pub async fn close(&self) {
+        self.db.close().await;
+    }
+}
+
+/// Append complete turns to a transcript already initialized by the
+/// application. The caller owns turn ordering and retry policy.
+pub struct TranscriptWriter {
+    db: SqlitePool,
+}
+
+impl TranscriptWriter {
+    pub async fn open(path: &Path) -> Result<Self, sqlx::Error> {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .foreign_keys(true)
+                    .pragma("trusted_schema", "OFF")
+                    .synchronous(SqliteSynchronous::Normal)
+                    .busy_timeout(Duration::from_secs(5)),
+            )
+            .await?;
+        sqlx::query("SELECT id, session_id, role, content, timestamp FROM main.messages LIMIT 0")
+            .execute(&db)
+            .await?;
+        Ok(Self { db })
+    }
+
+    /// One SQLite statement commits both rows or rolls back both. Use a
+    /// common local timestamp in the same format as Python timestamp_now.
+    pub async fn append_exchange(
+        &self,
+        session_id: &str,
+        user: &str,
+        reply: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO main.messages (session_id, role, content, timestamp) VALUES
+             (?, 'user', ?, strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime')),
+             (?, 'assistant', ?, strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'))",
+        )
+        .bind(session_id)
+        .bind(user)
+        .bind(session_id)
+        .bind(reply)
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
     pub async fn close(&self) {
