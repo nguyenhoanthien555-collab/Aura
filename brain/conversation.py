@@ -35,6 +35,7 @@ job, so there is exactly one owner of that state.
 """
 
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 from brain.adapters import records_to_messages
 from brain.agent_mode import absorb, is_machine_turn
@@ -349,6 +350,7 @@ class ConversationManager:
         `chat`.
         """
 
+        stream_id = uuid4().hex
         if (user_message or "").strip().lower() == "/compact":
             history = self.history(session_id=session_id)
             compacted, changed = self.compactor.compact(history, force=True)
@@ -366,9 +368,9 @@ class ConversationManager:
                 reply = "✓ Đã hoàn tất nén ngữ cảnh (Context Compaction)! Aura đã đúc kết các lượt trò chuyện trước đó thành bản tóm lược súc tích và giải phóng token cho các lượt trò chuyện tiếp theo."
             else:
                 reply = "Ngữ cảnh hội thoại hiện tại còn rất ngắn (chưa vượt quá ngưỡng nén), Aura đang lưu giữ trọn vẹn từng câu nói của cậu nè."
-            self._emit(StreamStartedEvent())
-            self._emit(StreamChunkEvent(text=reply))
-            self._emit(StreamFinishedEvent(text=reply))
+            self._emit(StreamStartedEvent(stream_id=stream_id))
+            self._emit(StreamChunkEvent(text=reply, stream_id=stream_id))
+            self._emit(StreamFinishedEvent(text=reply, stream_id=stream_id))
             self._emit(ResponseEvent(text=reply, streamed=True))
             yield reply
             return
@@ -394,7 +396,7 @@ class ConversationManager:
 
         if not machine:
             self._emit(ThinkingEvent())
-            self._emit(StreamStartedEvent())
+            self._emit(StreamStartedEvent(stream_id=stream_id))
 
         pieces: list[str] = []
 
@@ -407,7 +409,7 @@ class ConversationManager:
                         continue
                     pieces.append(fragment)
                     if not machine:
-                        self._emit(StreamChunkEvent(text=fragment, index=index))
+                        self._emit(StreamChunkEvent(text=fragment, index=index, stream_id=stream_id))
                     yield fragment
             else:
                 buffer: list[str] = []
@@ -429,7 +431,7 @@ class ConversationManager:
                             else:
                                 for idx, chunk in enumerate(buffer):
                                     pieces.append(chunk)
-                                    self._emit(StreamChunkEvent(text=chunk, index=idx))
+                                    self._emit(StreamChunkEvent(text=chunk, index=idx, stream_id=stream_id))
                                     yield chunk
                                 buffer.clear()
                     elif is_tool:
@@ -437,7 +439,7 @@ class ConversationManager:
                     else:
                         idx = len(pieces)
                         pieces.append(fragment)
-                        self._emit(StreamChunkEvent(text=fragment, index=idx))
+                        self._emit(StreamChunkEvent(text=fragment, index=idx, stream_id=stream_id))
                         yield fragment
 
                 if not decided and buffer:
@@ -448,7 +450,7 @@ class ConversationManager:
                     else:
                         for idx, chunk in enumerate(buffer):
                             pieces.append(chunk)
-                            self._emit(StreamChunkEvent(text=chunk, index=idx))
+                            self._emit(StreamChunkEvent(text=chunk, index=idx, stream_id=stream_id))
                             yield chunk
                         buffer.clear()
 
@@ -456,15 +458,23 @@ class ConversationManager:
                     raw_tool_text = "".join(buffer)
                     resolved_text = self._resolve_tools(raw_tool_text, turn)
                     pieces = [resolved_text]
-                    self._emit(StreamChunkEvent(text=resolved_text, index=0))
+                    self._emit(StreamChunkEvent(text=resolved_text, index=0, stream_id=stream_id))
                     yield resolved_text
 
+        except GeneratorExit:
+            if not machine:
+                self._emit(StreamFinishedEvent(
+                    text="".join(pieces), ok=False, chunks=len(pieces),
+                    session_id=session_id, stream_id=stream_id,
+                ))
+            raise
         except Exception as error:
             self._emit(ErrorEvent(message=str(error), source="llm"))
             if not machine:
                 self._emit(
                     StreamFinishedEvent(text="".join(pieces), ok=False,
-                                        chunks=len(pieces))
+                                        chunks=len(pieces), session_id=session_id,
+                                        stream_id=stream_id)
                 )
             raise
 
@@ -489,6 +499,7 @@ class ConversationManager:
                 chunks=len(pieces),
                 verifier=verifier_summary,
                 session_id=session_id,
+                stream_id=stream_id,
             )
         )
 

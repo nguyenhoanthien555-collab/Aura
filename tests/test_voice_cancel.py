@@ -382,6 +382,49 @@ def test_cancelling_a_stream_drops_what_was_queued():
     assert engine.spoken == []
 
 
+def test_correlated_stream_ignores_stale_chunks_and_terminal_events():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    bus = EventBus()
+    speaker.attach(bus)
+    bus.publish(StreamStartedEvent(stream_id="old"))
+    bus.publish(StreamChunkEvent(text="This older line is already queued. ", stream_id="old"))
+    bus.publish(StreamStartedEvent(stream_id="new"))
+    bus.publish(StreamChunkEvent(text="First new sentence stays in order. ", stream_id="new"))
+    bus.publish(StreamChunkEvent(text="Another fragment from the old turn. ", stream_id="old"))
+    bus.publish(StreamFinishedEvent(stream_id="old", ok=False))
+    bus.publish(StreamChunkEvent(text="Second new sentence stays in order.", stream_id="new"))
+    bus.publish(StreamFinishedEvent(stream_id="new"))
+
+    assert speaker.drain() == 2
+    assert engine.spoken == ["First new sentence stays in order.", "Second new sentence stays in order."]
+
+
+def test_cancel_rejects_remaining_events_from_the_interrupted_stream():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    bus = EventBus()
+    speaker.attach(bus)
+    bus.publish(StreamStartedEvent(stream_id="interrupted"))
+    speaker.cancel()
+    bus.publish(StreamChunkEvent(text="Late chunk should stay silent. ", stream_id="interrupted"))
+    bus.publish(StreamFinishedEvent(stream_id="interrupted"))
+
+    assert speaker.drain() == 0
+    assert engine.spoken == []
+
+
+def test_speech_queue_is_bounded_when_the_player_cannot_keep_up():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    for index in range(80):
+        speaker.feed(f"Sequence sentence number {index} for speech. ")
+
+    assert speaker.drain() == 32
+    assert engine.spoken[0] == "Sequence sentence number 0 for speech."
+    assert engine.spoken[-1] == "Sequence sentence number 31 for speech."
+
+
 def test_cancelling_a_stream_stops_the_sentence_in_flight():
 
     engine = RecordingEngine()

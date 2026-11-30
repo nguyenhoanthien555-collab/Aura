@@ -127,6 +127,8 @@ class ResponseEvent(Event):
 class StreamStartedEvent(Event):
     """Generation began. No text yet."""
 
+    stream_id: str = ""
+
 
 @dataclass(frozen=True)
 class StreamChunkEvent(Event):
@@ -140,6 +142,7 @@ class StreamChunkEvent(Event):
 
     text: str
     index: int = 0
+    stream_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -173,6 +176,7 @@ class StreamFinishedEvent(Event):
     # it would occasionally hand one client another client's reply. Empty
     # for callers that never had a session id.
     session_id: str = ""
+    stream_id: str = ""
 
 
 @dataclass(frozen=True)
