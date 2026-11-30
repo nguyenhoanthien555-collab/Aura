@@ -103,6 +103,7 @@ class SpeechToTextEngine:
         )
 
         self._stop = False
+        self._stop_generation = 0
 
     # ------------------------------------------------------------------
     # Availability
@@ -167,15 +168,29 @@ class SpeechToTextEngine:
         if not self.enabled:
             return ""
 
+        generation = self._stop_generation
         if seconds is None:
             seconds = self.record_seconds
+
+        def cancelled() -> bool:
+            return generation != self._stop_generation
+
+        def on_activity(sample_offset: int) -> None:
+            if not cancelled():
+                self._input_activity(sample_offset)
 
         self._emit(ListeningEvent(active=True))
 
         try:
+            if cancelled():
+                return ""
+
+            cancellable_capture = getattr(self.microphone, "record_cancellable", None)
             activity_capture = getattr(self.microphone, "record_with_activity", None)
-            if activity_capture is not None and self.interrupt_threshold is not None:
-                audio = activity_capture(seconds, self.interrupt_threshold, self._input_activity)
+            if cancellable_capture is not None:
+                audio = cancellable_capture(seconds, self.interrupt_threshold, on_activity, cancelled)
+            elif activity_capture is not None and self.interrupt_threshold is not None:
+                audio = activity_capture(seconds, self.interrupt_threshold, on_activity)
             else:
                 audio = self.microphone.record(seconds)
 
@@ -186,7 +201,11 @@ class SpeechToTextEngine:
         finally:
             self._emit(ListeningEvent(active=False))
 
+        if cancelled() or audio.is_empty():
+            return ""
         text = self.transcribe(audio)
+        if cancelled():
+            return ""
 
         if text:
             self._emit(TranscriptEvent(text=text))
@@ -221,10 +240,14 @@ class SpeechToTextEngine:
             if should_continue is not None and not should_continue():
                 break
 
+            if self._stop:
+                break
             turns += 1
 
             text = self.listen_once()
 
+            if self._stop:
+                break
             if not text:
                 continue
 
@@ -244,9 +267,13 @@ class SpeechToTextEngine:
         return forwarded
 
     def stop(self) -> None:
-        """Ask a running listen_continuous loop to finish its turn."""
+        """Stop continuous listening and cancel the active capture when supported."""
 
         self._stop = True
+        self._stop_generation += 1
+        stop_capture = getattr(self.microphone, "stop", None)
+        if callable(stop_capture):
+            stop_capture()
 
     def _input_activity(self, sample_offset: int) -> None:
         self._emit(InputActivityStartedEvent(sample_offset=sample_offset))

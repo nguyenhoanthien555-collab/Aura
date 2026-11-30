@@ -2,6 +2,7 @@
 
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -17,6 +18,7 @@ from events.types import (
     StreamFinishedEvent, StreamStartedEvent, TranscriptEvent,
 )
 from launcher.services import _build_stt
+from voice.stt.engine import SpeechToTextEngine
 from voice.tts.engine import TTSEngine
 
 
@@ -149,6 +151,93 @@ def test_cpal_optional_activity_capture_uses_legacy_wheel_when_unavailable():
     assert CpalMicrophone(native).record_with_activity(0.25, 0.1, onset).data == b"\x00\x01"
     recording.assert_called_once_with(0.25)
     onset.assert_not_called()
+
+
+def test_stop_cancels_capture_and_discards_pending_activity_and_transcript():
+    started = Event()
+    cancelled = Event()
+
+    def record(seconds, threshold, on_activity):
+        assert (seconds, threshold) == (0.25, 0.1)
+        started.set()
+        assert cancelled.wait(3)
+        on_activity(960)
+        return b"\x24\x13"
+
+    active = SimpleNamespace(record=record, stop=cancelled.set)
+    next_capture = SimpleNamespace(record=Mock(return_value=b"\x24\x13"))
+    wheel = SimpleNamespace(PcmCapture=Mock(side_effect=[active, next_capture]))
+    transcribe = Mock(return_value="Fresh recording")
+    bus = EventBus()
+    seen = []
+    bus.subscribe_all(seen.append)
+    stt = SpeechToTextEngine(
+        SimpleNamespace(transcribe=transcribe), CpalMicrophone(wheel), bus,
+        record_seconds=0.25, interrupt_threshold=0.1,
+    )
+    handler = Mock()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        listening = executor.submit(stt.listen_continuous, handler)
+        assert started.wait(3)
+        stt.stop()
+        assert listening.result(timeout=3) == 0
+
+    transcribe.assert_not_called()
+    handler.assert_not_called()
+    assert seen == [ListeningEvent(active=True), ListeningEvent(active=False)]
+    assert stt.listen_once() == "Fresh recording"
+    assert seen[-1] == TranscriptEvent(text="Fresh recording")
+
+
+def test_stop_discards_transcription_already_running():
+    transcribing = Event()
+    release = Event()
+
+    def transcribe(_audio):
+        transcribing.set()
+        assert release.wait(3)
+        return "Stale recording"
+
+    wheel = SimpleNamespace(capture_pcm16=lambda _: b"\x24\x13")
+    bus = EventBus()
+    seen = []
+    bus.subscribe_all(seen.append)
+    stt = SpeechToTextEngine(
+        SimpleNamespace(transcribe=transcribe), CpalMicrophone(wheel), bus,
+    )
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        listening = executor.submit(stt.listen_once)
+        assert transcribing.wait(3)
+        stt.stop()
+        release.set()
+        assert listening.result(timeout=3) == ""
+
+    assert seen == [ListeningEvent(active=True), ListeningEvent(active=False)]
+
+
+def test_capture_cancelled_during_admission_does_not_create_a_handle():
+    wheel = SimpleNamespace(PcmCapture=Mock())
+    microphone = CpalMicrophone(wheel)
+    assert microphone.record_cancellable(0.25, cancelled=lambda: True).is_empty()
+    wheel.PcmCapture.assert_not_called()
+
+
+def test_capture_device_loss_skips_transcription():
+    capture = SimpleNamespace(record=Mock(side_effect=RuntimeError("device unavailable")))
+    wheel = SimpleNamespace(PcmCapture=lambda: capture)
+    transcribe = Mock(return_value="This must not be published")
+    stt = SpeechToTextEngine(SimpleNamespace(transcribe=transcribe), CpalMicrophone(wheel))
+    assert stt.listen_once() == ""
+    transcribe.assert_not_called()
+
+
+def test_installed_windows_wheel_cancels_before_opening_input():
+    native = require_native()
+    capture = native.PcmCapture()
+    capture.stop()
+    callback = Mock()
+    assert capture.record(0.25, 0.1, callback) is None
+    callback.assert_not_called()
 
 
 def test_edge_uses_native_output_with_existing_timeout_and_stop(monkeypatch):

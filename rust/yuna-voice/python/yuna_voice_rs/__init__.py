@@ -2,6 +2,7 @@
 
 from ._native import (
     Mp3Playback,
+    PcmCapture,
     VmcExpressionOutput,
     capture_pcm16,
     capture_pcm16_on_activity,
@@ -10,6 +11,6 @@ from ._native import (
 )
 
 __all__ = [
-    "Mp3Playback", "VmcExpressionOutput", "capture_pcm16",
+    "Mp3Playback", "PcmCapture", "VmcExpressionOutput", "capture_pcm16",
     "capture_pcm16_on_activity", "input_available", "output_available",
 ]

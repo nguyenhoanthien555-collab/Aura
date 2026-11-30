@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -75,7 +76,7 @@ fn device_format(config: cpal::SupportedStreamConfig) -> DeviceFormat {
 /// Capture one explicitly requested clip on the default input. Processing
 /// inside the callback is bounded and the callback owns its PCM buffer.
 pub fn capture_default(duration: Duration) -> Result<Vec<i16>, CaptureError> {
-    capture(duration, None, |_| {})
+    capture(duration, None, None, |_| {})?.ok_or(CaptureError::Incomplete)
 }
 
 /// Notify the calling thread on the first activity edge while the clip records.
@@ -85,7 +86,19 @@ pub fn capture_on_activity(
     on_activity: impl FnMut(u64),
 ) -> Result<Vec<i16>, CaptureError> {
     let activity = VoiceActivity::new(threshold).ok_or(CaptureError::InvalidThreshold)?;
-    capture(duration, Some(activity), on_activity)
+    capture(duration, Some(activity), None, on_activity)?.ok_or(CaptureError::Incomplete)
+}
+
+pub fn capture_cancellable(
+    duration: Duration,
+    threshold: Option<f32>,
+    cancel: &AtomicBool,
+    on_activity: impl FnMut(u64),
+) -> Result<Option<Vec<i16>>, CaptureError> {
+    let activity = threshold
+        .map(|threshold| VoiceActivity::new(threshold).ok_or(CaptureError::InvalidThreshold))
+        .transpose()?;
+    capture(duration, activity, Some(cancel), on_activity)
 }
 
 enum CaptureSignal {
@@ -96,13 +109,17 @@ enum CaptureSignal {
 fn capture(
     duration: Duration,
     activity: Option<VoiceActivity>,
-    mut on_activity: impl FnMut(u64),
-) -> Result<Vec<i16>, CaptureError> {
+    cancel: Option<&AtomicBool>,
+    on_activity: impl FnMut(u64),
+) -> Result<Option<Vec<i16>>, CaptureError> {
     let output_frames =
         usize::try_from(duration.as_nanos() * u128::from(WHISPER_SAMPLE_RATE) / 1_000_000_000)
             .map_err(|_| CaptureError::InvalidDuration)?;
     if !(1..=(WHISPER_SAMPLE_RATE * MAX_CAPTURE_SECONDS) as usize).contains(&output_frames) {
         return Err(CaptureError::InvalidDuration);
+    }
+    if capture_cancelled(cancel) {
+        return Ok(None);
     }
     let device = cpal::default_host()
         .default_input_device()
@@ -122,12 +139,42 @@ fn capture(
         SampleFormat::U16 => input_stream::<u16>(&device, config, capture, signal),
         _ => return Err(CaptureError::Unsupported),
     }?;
+    if capture_cancelled(cancel) {
+        return Ok(None);
+    }
     stream.play()?;
     let deadline = Instant::now() + duration + Duration::from_secs(2);
+    wait_capture(&ready, deadline, cancel, on_activity)
+}
+
+fn capture_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+}
+
+fn wait_capture(
+    ready: &mpsc::Receiver<CaptureSignal>,
+    deadline: Instant,
+    cancel: Option<&AtomicBool>,
+    mut on_activity: impl FnMut(u64),
+) -> Result<Option<Vec<i16>>, CaptureError> {
     loop {
-        match ready.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if capture_cancelled(cancel) {
+            return Ok(None);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let wait = if cancel.is_some() {
+            remaining.min(Duration::from_millis(20))
+        } else {
+            remaining
+        };
+        let message = ready.recv_timeout(wait);
+        if capture_cancelled(cancel) {
+            return Ok(None);
+        }
+        match message {
             Ok(CaptureSignal::Activity(offset)) => on_activity(offset),
-            Ok(CaptureSignal::Done(result)) => return result,
+            Ok(CaptureSignal::Done(result)) => return result.map(Some),
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
             Err(_) => return Err(CaptureError::Incomplete),
         }
     }
@@ -206,6 +253,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_discards_waiting_activity_and_capture() {
+        let (signal, ready) = mpsc::sync_channel(2);
+        signal.send(CaptureSignal::Activity(10)).unwrap();
+        signal.send(CaptureSignal::Done(Ok(vec![1, 2]))).unwrap();
+        let cancel = AtomicBool::new(true);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            wait_capture(&ready, deadline, Some(&cancel), |_| panic!(
+                "activity after stop"
+            ))
+            .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn capture_device_failure_is_returned_without_waiting_for_the_deadline() {
+        let (signal, ready) = mpsc::sync_channel(2);
+        signal
+            .send(CaptureSignal::Done(Err(cpal::Error::from(
+                cpal::ErrorKind::DeviceNotAvailable,
+            )
+            .into())))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert!(matches!(
+            wait_capture(&ready, deadline, None, |_| {}),
+            Err(CaptureError::Backend(_))
+        ));
+    }
 
     #[test]
     fn fragmented_stereo_capture_delivers_activity_once_before_pcm_completion() {

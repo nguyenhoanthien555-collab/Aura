@@ -36,6 +36,9 @@ The backend applies to the default input with a 16 kHz mono PCM target.
 If the wheel or default device is unavailable at startup, Yuna uses its
 existing microphone selection. A failed native recording returns an
 empty audio chunk so the same turn does not reopen another microphone.
+Stopping STT cancels the active capture with the current wheel. The STT
+engine discards pending activity and late transcription from that
+listening turn. Older wheels still support the original capture functions.
 Enabling the backend does not enable STT or start background listening.
 
 ## Playback and acoustic activity
@@ -50,14 +53,14 @@ cargo run --locked -p yuna-voice --features wasapi --example playback_probe
 
 The library's acoustic gate emits activity edges for 16 kHz PCM.
 Two loud 20 ms frames start activity and eight quiet frames end it.
-This energy signal can also react to music or noise. It has no
-application barge-in consumer yet.
+This energy signal can also react to music or noise.
 
 For Edge TTS, opt into native MP3 decoding and WASAPI playback using
 `voice.tts.playback_backend: cpal`. Install a Windows wheel for this
 crate first. The player limits input to 8 MiB and 120 seconds of
 decoded audio, applies the existing playback timeout, and cancels
 the active clip on stop. Other TTS providers keep their own players.
+A device error during the final buffered frames is reported to the caller.
 
 To drive the dedicated iFacialMocap mouth receiver for this player,
 set `voice.tts.warudo_mouth_port` to the scene's IPv4 loopback port.

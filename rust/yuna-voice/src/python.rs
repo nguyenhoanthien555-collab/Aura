@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,47 @@ fn capture_failure(error: wasapi::CaptureError) -> PyErr {
             PyValueError::new_err(error.to_string())
         }
         _ => PyRuntimeError::new_err("native microphone capture failed"),
+    }
+}
+
+#[pyclass(frozen, module = "yuna_voice_rs._native")]
+#[derive(Default)]
+struct PcmCapture(AtomicBool);
+
+#[pymethods]
+impl PcmCapture {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn stop(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    #[pyo3(signature = (seconds, threshold=None, callback=None))]
+    fn record<'py>(
+        &self,
+        py: Python<'py>,
+        seconds: f64,
+        threshold: Option<f32>,
+        callback: Option<Py<PyAny>>,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let duration = Duration::try_from_secs_f64(seconds)
+            .map_err(|_| PyValueError::new_err("invalid microphone duration"))?;
+        let data = py.detach(|| {
+            let mut notified = Ok(());
+            let pcm = wasapi::capture_cancellable(duration, threshold, &self.0, |offset| {
+                if let Some(callback) = &callback {
+                    notified =
+                        Python::attach(|attached| callback.call1(attached, (offset,)).map(drop));
+                }
+            })
+            .map_err(capture_failure)?;
+            notified?;
+            Ok::<_, PyErr>(pcm.map(|samples| pcm16_le(&samples)))
+        })?;
+        Ok(data.as_deref().map(|bytes| PyBytes::new(py, bytes)))
     }
 }
 
@@ -151,6 +193,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(capture_pcm16, module)?)?;
     module.add_function(wrap_pyfunction!(capture_pcm16_on_activity, module)?)?;
     module.add_function(wrap_pyfunction!(output_available, module)?)?;
+    module.add_class::<PcmCapture>()?;
     module.add_class::<Mp3Playback>()?;
     module.add_class::<VmcExpressionOutput>()
 }

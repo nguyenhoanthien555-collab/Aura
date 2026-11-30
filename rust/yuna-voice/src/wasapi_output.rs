@@ -85,23 +85,49 @@ pub(crate) fn play_pcm16_until(
         + Duration::from_secs_f64(samples as f64 / f64::from(source_rate))
         + Duration::from_secs(4);
     let hard_deadline = deadline.map_or(expected, |limit| limit.min(expected));
-    let mut drain_until = None;
+    let outcome = wait_for_playback(&done, &cancel, hard_deadline);
+    if matches!(outcome, Ok(PlaybackOutcome::Interrupted)) {
+        // Dropping the stream stops output even if the device has already
+        // disconnected and can no longer honor a pause request.
+        let _ = stream.pause();
+    }
+    outcome
+}
+
+fn wait_for_playback(
+    done: &mpsc::Receiver<Result<Instant, cpal::Error>>,
+    cancel: &PlaybackCancel,
+    hard_deadline: Instant,
+) -> Result<PlaybackOutcome, PlaybackError> {
+    let mut drain_until: Option<Instant> = None;
     loop {
         if cancel.stopped() {
-            stream.pause()?;
             return Ok(PlaybackOutcome::Interrupted);
         }
         let now = Instant::now();
-        if drain_until.is_some_and(|deadline| now >= deadline) {
-            return Ok(PlaybackOutcome::Finished);
+        let next = drain_until.map_or(hard_deadline, |drain| drain.min(hard_deadline));
+        let wait = POLL.min(next.saturating_duration_since(now));
+        let message = done.recv_timeout(wait);
+        if cancel.stopped() {
+            return Ok(PlaybackOutcome::Interrupted);
         }
-        if now >= hard_deadline {
-            return Err(PlaybackError::Incomplete);
-        }
-        match done.recv_timeout(POLL) {
-            Ok(Ok(drain)) => drain_until = Some(drain),
+        match message {
+            Ok(Ok(drain)) => {
+                if drain > hard_deadline {
+                    return Err(PlaybackError::Incomplete);
+                }
+                drain_until = Some(drain);
+            }
             Ok(Err(error)) => return Err(error.into()),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                if drain_until.is_some_and(|drain| now >= drain) {
+                    return Ok(PlaybackOutcome::Finished);
+                }
+                if now >= hard_deadline {
+                    return Err(PlaybackError::Incomplete);
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(PlaybackError::Incomplete),
         }
     }
@@ -168,4 +194,50 @@ where
         },
         Some(Duration::from_secs(2)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fault_queued_after_last_buffer_still_reaches_the_caller() {
+        let cancel = PlaybackCancel::default();
+        let (send, done) = mpsc::sync_channel(2);
+        let now = Instant::now();
+        send.send(Ok(now)).unwrap();
+        send.send(Err(cpal::Error::from(cpal::ErrorKind::DeviceNotAvailable)))
+            .unwrap();
+        assert!(matches!(
+            wait_for_playback(&done, &cancel, now + POLL),
+            Err(PlaybackError::Backend(_))
+        ));
+    }
+
+    #[test]
+    fn playback_respects_cancellation_and_the_configured_deadline() {
+        let cancel = PlaybackCancel::default();
+        let (send, done) = mpsc::sync_channel(2);
+        let now = Instant::now();
+        let deadline = now + POLL;
+        send.send(Ok(deadline + POLL)).unwrap();
+        assert!(matches!(
+            wait_for_playback(&done, &cancel, deadline),
+            Err(PlaybackError::Incomplete)
+        ));
+
+        send.send(Ok(now)).unwrap();
+        assert_eq!(
+            wait_for_playback(&done, &cancel, deadline).unwrap(),
+            PlaybackOutcome::Finished
+        );
+
+        cancel.stop();
+        send.send(Err(cpal::Error::from(cpal::ErrorKind::DeviceNotAvailable)))
+            .unwrap();
+        assert_eq!(
+            wait_for_playback(&done, &cancel, deadline).unwrap(),
+            PlaybackOutcome::Interrupted
+        );
+    }
 }

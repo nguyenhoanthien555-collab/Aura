@@ -43,6 +43,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p yuna-voice --features python
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo clippy --locked -p yuna-transport --features cloud-providers --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -p yuna-transport --features cloud-providers
