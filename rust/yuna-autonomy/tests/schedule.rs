@@ -1,6 +1,7 @@
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Connection};
 use yuna_autonomy::outbox::{Notification, NotificationOutbox, OutboxError};
+use yuna_autonomy::schedule::ScheduledSend;
 
 const NOTICE: Notification<'static> = Notification {
     idempotency_key: "",
@@ -13,6 +14,64 @@ const NOTICE: Notification<'static> = Notification {
     created_at: 201,
     expires_at: 20_000,
 };
+
+#[tokio::test]
+async fn committed_policy_history_survives_reopen_and_failed_send_rolls_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("outbox.db");
+    let store = NotificationOutbox::open(&path).await.unwrap();
+    let schedule = store.proactive_schedule();
+    schedule.register("proactive", 200, 1_000).await.unwrap();
+    let tick = schedule.claim_due(200, 100).await.unwrap().unwrap();
+    let make_send = |notice| ScheduledSend {
+        sent_at: "2026-11-30T14:00:00",
+        category: "greeting",
+        notice,
+    };
+    let invalid = Notification {
+        message: "",
+        ..NOTICE
+    };
+    assert!(
+        schedule
+            .complete_send(&tick, 202, make_send(invalid))
+            .await
+            .is_err()
+    );
+    assert!(schedule.recent_sends("proactive").await.unwrap().is_empty());
+    assert!(store.claim("phone", 202, 100, 10).await.unwrap().is_empty());
+    assert!(
+        schedule
+            .complete_send(&tick, 203, make_send(NOTICE))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !schedule
+            .complete_send(&tick, 204, make_send(NOTICE))
+            .await
+            .unwrap()
+    );
+    store.close().await;
+
+    let reopened = NotificationOutbox::open(&path).await.unwrap();
+    let receipts = reopened
+        .proactive_schedule()
+        .recent_sends("proactive")
+        .await
+        .unwrap();
+    assert_eq!(
+        receipts,
+        [(
+            "2026-11-30T14:00:00".into(),
+            "greeting".into(),
+            NOTICE.message.into()
+        )]
+    );
+    let rows = reopened.claim("phone", 204, 100, 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].message, NOTICE.message);
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_worker_recovers_a_due_tick_and_atomically_completes_one_notification() {
@@ -163,5 +222,5 @@ async fn version_one_database_upgrades_in_place_and_retains_pending_notification
         .fetch_one(&mut read)
         .await
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
 }

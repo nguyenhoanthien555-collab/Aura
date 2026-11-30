@@ -8,7 +8,7 @@ use tokio::runtime::{Builder, Runtime};
 use crate::outbox::{
     ClaimedNotification, MAX_LEASE_MS, Notification, NotificationOutbox, OutboxError,
 };
-use crate::schedule::ProactiveTick;
+use crate::schedule::{ProactiveTick, ScheduledSend};
 
 #[pyclass(frozen, module = "yuna_autonomy_rs._native")]
 struct ProactiveLease(ProactiveTick);
@@ -17,6 +17,17 @@ struct ProactiveLease(ProactiveTick);
 struct ProactiveSchedule {
     db: NotificationOutbox,
     runtime: Runtime,
+}
+
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct SendFields {
+    sent_at: String,
+    category: String,
+    message: String,
+    reason: String,
+    priority: String,
+    ttl_ms: i64,
 }
 
 fn local_runtime(thread_name: &str) -> PyResult<Runtime> {
@@ -71,6 +82,44 @@ impl ProactiveSchedule {
                 .block_on(self.db.proactive_schedule().retry(&lease.0, now_ms))
         })
         .map_err(Into::into)
+    }
+
+    fn complete_send(
+        &self,
+        py: Python<'_>,
+        lease: &ProactiveLease,
+        now_ms: i64,
+        fields: SendFields,
+    ) -> PyResult<bool> {
+        Ok(py.detach(|| {
+            self.runtime
+                .block_on(self.db.proactive_schedule().complete_send(
+                    &lease.0,
+                    now_ms,
+                    ScheduledSend {
+                        sent_at: &fields.sent_at,
+                        category: &fields.category,
+                        notice: Notification {
+                            idempotency_key: "",
+                            device_id: "",
+                            message: &fields.message,
+                            reason: &fields.reason,
+                            priority: &fields.priority,
+                            source: "proactive",
+                            confidence: 1.0,
+                            created_at: now_ms,
+                            expires_at: now_ms.saturating_add(fields.ttl_ms),
+                        },
+                    },
+                ))
+        })?)
+    }
+
+    fn recent_sends(&self, py: Python<'_>) -> PyResult<Vec<(String, String, String)>> {
+        Ok(py.detach(|| {
+            self.runtime
+                .block_on(self.db.proactive_schedule().recent_sends("proactive"))
+        })?)
     }
 }
 

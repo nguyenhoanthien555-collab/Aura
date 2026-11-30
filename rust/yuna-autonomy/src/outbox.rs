@@ -7,7 +7,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const APPLICATION_ID: i64 = 0x5955_4e4f; // YUNO
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const DEDUP_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) const MAX_LEASE_MS: i64 = 5 * 60 * 1000;
 
@@ -111,7 +111,7 @@ impl NotificationOutbox {
             .fetch_one(&mut *transaction)
             .await?;
         match (application_id, version) {
-            (APPLICATION_ID, 1 | SCHEMA_VERSION) => {}
+            (APPLICATION_ID, 1..=SCHEMA_VERSION) => {}
             (0, 0) => {
                 let occupied: bool =
                     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)")
@@ -126,8 +126,13 @@ impl NotificationOutbox {
             }
             _ => return Err(OutboxError::IncompatibleDatabase),
         }
-        if version < SCHEMA_VERSION {
+        if version < 2 {
             sqlx::raw_sql(include_str!("schedule.sql"))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        if version < 3 {
+            sqlx::raw_sql(include_str!("send_history.sql"))
                 .execute(&mut *transaction)
                 .await?;
         }

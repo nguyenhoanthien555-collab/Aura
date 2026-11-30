@@ -4,6 +4,13 @@ use uuid::Uuid;
 use crate::outbox::{MAX_LEASE_MS, Notification, NotificationOutbox, OutboxError, enqueue_in};
 
 const MAX_CADENCE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const SEND_HISTORY_LIMIT: u32 = 64;
+
+pub struct ScheduledSend<'a> {
+    pub sent_at: &'a str,
+    pub category: &'a str,
+    pub notice: Notification<'a>,
+}
 
 pub struct Schedule<'a> {
     db: &'a SqlitePool,
@@ -111,6 +118,54 @@ impl Schedule<'_> {
         now: i64,
         notice: Option<Notification<'_>>,
     ) -> Result<bool, OutboxError> {
+        self.complete_tick(tick, now, notice, None).await
+    }
+
+    pub async fn complete_send(
+        &self,
+        tick: &ProactiveTick,
+        now: i64,
+        send: ScheduledSend<'_>,
+    ) -> Result<bool, OutboxError> {
+        if send.sent_at.is_empty()
+            || send.sent_at.len() > 48
+            || send.category.is_empty()
+            || send.category.len() > 32
+        {
+            return Err(OutboxError::Invalid("proactive send history fields"));
+        }
+        self.complete_tick(
+            tick,
+            now,
+            Some(send.notice),
+            Some((send.sent_at, send.category)),
+        )
+        .await
+    }
+
+    pub async fn recent_sends(
+        &self,
+        schedule: &str,
+    ) -> Result<Vec<(String, String, String)>, OutboxError> {
+        let mut rows = sqlx::query_as(
+            "SELECT sent_at, category, message FROM proactive_send_history
+             WHERE schedule = ? ORDER BY id DESC LIMIT ?",
+        )
+        .bind(schedule)
+        .bind(SEND_HISTORY_LIMIT)
+        .fetch_all(self.db)
+        .await?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    async fn complete_tick(
+        &self,
+        tick: &ProactiveTick,
+        now: i64,
+        notice: Option<Notification<'_>>,
+        receipt: Option<(&str, &str)>,
+    ) -> Result<bool, OutboxError> {
         validate_time(now)?;
         let mut transaction = self.db.begin().await?;
         let updated = sqlx::query(
@@ -139,6 +194,28 @@ impl Schedule<'_> {
                 },
             )
             .await?;
+            if let Some((sent_at, category)) = receipt {
+                sqlx::query(
+                    "INSERT INTO proactive_send_history (schedule, sent_at, category, message)
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(tick.name())
+                .bind(sent_at)
+                .bind(category)
+                .bind(notice.message)
+                .execute(&mut *transaction)
+                .await?;
+                sqlx::query(
+                    "DELETE FROM proactive_send_history WHERE schedule = ? AND id NOT IN (
+                         SELECT id FROM proactive_send_history WHERE schedule = ? ORDER BY id DESC LIMIT ?
+                     )",
+                )
+                .bind(tick.name())
+                .bind(tick.name())
+                .bind(SEND_HISTORY_LIMIT)
+                .execute(&mut *transaction)
+                .await?;
+            }
         }
         transaction.commit().await?;
         Ok(updated)

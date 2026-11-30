@@ -13,7 +13,7 @@ from daemon import supervisor
 from events.bus import EventBus
 from proactive.engine import ProactiveEngine
 from proactive.policy import ProactivePolicy, ProactiveSettings
-from server.notifications import NotificationOutbox
+from server.notifications import NotificationOutbox, build_notification_outbox
 
 
 def require_native():
@@ -86,3 +86,103 @@ def test_rust_worker_retries_failure_then_advances_schedule(monkeypatch, tmp_pat
         wall[0] = instant
         daemon._step_proactive_worker()
         assert engine.tick.call_count == expected_calls
+
+
+def test_atomic_send_recovers_policy_after_interruption_before_python_bookkeeping(monkeypatch, tmp_path):
+    require_native()
+    wall = [100.0]
+    clock = TemporalClock(now=lambda: datetime(2026, 11, 30, 14))
+    monkeypatch.setattr(supervisor, "time", SimpleNamespace(time=lambda: wall[0]))
+    path = str(tmp_path / "combined.db")
+
+    def build():
+        engine = ProactiveEngine(
+            policy=ProactivePolicy(
+                settings=ProactiveSettings(enabled=True, max_per_day=1), clock=clock.now,
+            ),
+            events=EventBus(),
+            clock=clock,
+        )
+        engine._last_user_message_at = clock.now() - timedelta(hours=9)
+        notifications = build_notification_outbox(path)
+        notifications.clock = lambda: wall[0]
+        notifications.attach(engine.events)
+        daemon = supervisor.AuraDaemon(
+            proactive_engine=engine,
+            proactive_schedule=supervisor.build_proactive_schedule(path, 1.0),
+            notifications_outbox=notifications,
+            atomic_proactive_delivery=True,
+        )
+        return daemon, engine, notifications
+
+    first, engine, _ = build()
+    wall[0] = 101.0
+
+    def interrupt(*_args, **_kwargs):
+        raise SystemExit("synthetic abrupt exit after SQLite commit")
+
+    monkeypatch.setattr(engine, "_deliver", interrupt)
+    with pytest.raises(SystemExit):
+        first._step_proactive_worker()
+    assert engine.policy.history() == ()
+
+    reopened, engine, notifications = build()
+    wall[0] = 102.0
+    reopened._step_proactive_worker()
+    assert engine.policy.sent_today() == 1
+    assert len(reopened.proactive_schedule.recent_sends()) == 1
+    rows = notifications.claim("fixture-phone")
+    assert len(rows) == 1
+    assert rows[0]["source"] == "proactive"
+    assert notifications.acknowledge("fixture-phone", rows[0]["notification_id"], rows[0]["lease_token"])
+    assert notifications.claim("fixture-phone") == []
+
+
+def test_stale_atomic_lease_cannot_publish_or_start_cooldown(monkeypatch):
+    from events.types import CompanionNotificationEvent
+
+    clock = TemporalClock(now=lambda: datetime(2026, 11, 30, 14))
+    engine = ProactiveEngine(
+        policy=ProactivePolicy(settings=ProactiveSettings(enabled=True), clock=clock.now),
+        events=EventBus(),
+        clock=clock,
+    )
+    engine._last_user_message_at = clock.now() - timedelta(hours=9)
+    seen = []
+    engine.events.subscribe(CompanionNotificationEvent, seen.append)
+    schedule = Mock()
+    schedule.recent_sends.return_value = []
+    schedule.complete_send.return_value = False
+    monkeypatch.setattr(supervisor, "time", SimpleNamespace(time=lambda: 100.0))
+    worker = supervisor.AuraDaemon(
+        proactive_engine=engine, proactive_schedule=schedule, atomic_proactive_delivery=True,
+    )
+    worker._step_proactive_worker()
+    schedule.complete_send.assert_called_once()
+    schedule.retry.assert_called_once_with(schedule.claim.return_value, 100_000)
+    assert engine.policy.history() == ()
+    assert seen == []
+
+
+def test_server_enables_atomic_schedule_only_with_a_shared_outbox(monkeypatch, tmp_path):
+    from server.runtime import ServerRuntime
+
+    require_native()
+    shared_path = str(tmp_path / "shared.db")
+    separate_path = str(tmp_path / "separate.db")
+    monkeypatch.setattr(supervisor.AuraDaemon, "start", lambda self: None)
+    for schedule_path, expected in [(shared_path, True), (separate_path, False)]:
+        runtime = ServerRuntime(config={"server": {
+            "notification_outbox_db": shared_path,
+            "daemon": {"enabled": True, "proactive_schedule_db": schedule_path},
+        }})
+        try:
+            runtime.start()
+            assert runtime.daemon.atomic_proactive_delivery is expected
+            if expected and runtime.services.proactive is not None:
+                tick = Mock(side_effect=AssertionError("poll evaluated a worker-owned schedule"))
+                monkeypatch.setattr(runtime.services.proactive, "tick", tick)
+                assert runtime.consider_proactive() is None
+                tick.assert_not_called()
+        finally:
+            runtime.stop()

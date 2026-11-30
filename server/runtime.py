@@ -12,10 +12,12 @@ by every request. A request never constructs a provider.
 """
 import os
 import time
+from pathlib import Path
 from typing import Optional
 
 from core.config import load_config
 from core.logger import logger
+from core.paths import DATA_DIR
 from brain.agent_mode import is_intent_probe, read_intent
 from brain.response import Response
 from events.bus import EventBus
@@ -326,6 +328,13 @@ class ServerRuntime:
                     build_proactive_schedule(schedule_path, proactive_interval)
                     if schedule_path else None
                 )
+                notification_path = getattr(self.notifications, "path", None)
+                atomic_delivery = (
+                    notification_path is not None
+                    and schedule_path
+                    and (DATA_DIR / Path(schedule_path).expanduser()).resolve() == notification_path
+                    and callable(getattr(proactive_schedule, "complete_send", None))
+                )
                 self.daemon = AuraDaemon(
                     task_runtime=task_runtime if "task_runtime" in locals() else None,
                     tool_registry=registry if "registry" in locals() else None,
@@ -336,6 +345,7 @@ class ServerRuntime:
                     poll_interval=poll_interval,
                     proactive_interval=proactive_interval,
                     proactive_schedule=proactive_schedule,
+                    atomic_proactive_delivery=bool(atomic_delivery),
                     backup_interval=backup_interval,
                     prune_interval=prune_interval,
                 )
@@ -517,7 +527,7 @@ class ServerRuntime:
         if (
             self.daemon is not None
             and self.daemon.proactive_engine is engine
-            and self.daemon.is_running
+            and (self.daemon.is_running or getattr(self.daemon, "atomic_proactive_delivery", False))
         ):
             return None
         try:

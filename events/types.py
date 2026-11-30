@@ -277,6 +277,7 @@ class CompanionNotificationEvent(Event):
     confidence: float = 0.0
     source: str = ""                  # app or window that prompted it
     device_id: str = ""
+    delivery_committed: bool = False
 
 
 # ----------------------------------------------------------------------

@@ -84,12 +84,14 @@ class AuraDaemon:
         prune_interval: float = 3600.0,
         prune_retention_limit: int = 5000,
         proactive_schedule: Optional[Any] = None,
+        atomic_proactive_delivery: bool = False,
     ):
         self.offline = offline
         self.poll_interval = poll_interval
         self.proactive_engine = proactive_engine
         self.proactive_interval = proactive_interval
         self.proactive_schedule = proactive_schedule
+        self.atomic_proactive_delivery = atomic_proactive_delivery
         self.notifications_outbox = notifications_outbox
         self._last_proactive_tick = 0.0
         self.backup_interval = backup_interval
@@ -235,17 +237,50 @@ class AuraDaemon:
                     return
 
             try:
-                decision = self.proactive_engine.tick()
+                if lease is not None and self.atomic_proactive_delivery:
+                    decision = self._tick_scheduled(lease)
+                    if decision.send:
+                        logger.info("[AuraDaemon] Proactive notification committed")
+                        return
+                else:
+                    decision = self.proactive_engine.tick()
+                    if decision and getattr(decision, "send", False):
+                        self._deliver_proactive_decision(decision)
+                if lease is not None and not schedule.complete(lease, int(time.time() * 1000)):
+                    logger.warning("Proactive tick finished after its schedule lease")
             except Exception:
                 if lease is not None:
                     schedule.retry(lease, int(time.time() * 1000))
                 raise
-            if decision and getattr(decision, "send", False):
-                self._deliver_proactive_decision(decision)
-            if lease is not None and not schedule.complete(lease, int(time.time() * 1000)):
-                logger.warning("Proactive tick finished after its schedule lease")
         except Exception as error:
             logger.debug("Proactive worker tick error (%s)", type(error).__name__)
+
+    def _tick_scheduled(self, lease):
+        from core.temporal import parse_timestamp
+        from server.notifications import DEFAULT_MAX_AGE
+
+        schedule = self.proactive_schedule
+
+        def recover():
+            for text, category, message in schedule.recent_sends():
+                when = parse_timestamp(text)
+                if when is None:
+                    raise RuntimeError("Unreadable durable proactive send time")
+                yield when, category, message
+
+        def commit(decision, message, when):
+            fields = {
+                "sent_at": when.isoformat(),
+                "category": str(decision.category),
+                "message": message,
+                "reason": decision.reason,
+                "priority": decision.priority.value,
+                "ttl_ms": int(DEFAULT_MAX_AGE * 1000),
+            }
+            if not schedule.complete_send(lease, int(time.time() * 1000), fields):
+                raise RuntimeError("Proactive schedule lease is no longer current")
+
+        return self.proactive_engine.tick_scheduled(recover, commit)
 
     def _deliver_proactive_decision(self, decision) -> None:
         logger.info("[AuraDaemon] Proactive decision approved")

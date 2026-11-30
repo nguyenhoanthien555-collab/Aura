@@ -158,6 +158,8 @@ def _attach(bus, add, clock) -> None:
     from events.types import CompanionNotificationEvent
 
     def handle(event: CompanionNotificationEvent) -> None:
+        if event.delivery_committed:
+            return
         add(PendingNotification(
             message=event.message,
             reason=event.reason,
@@ -174,9 +176,10 @@ def _attach(bus, add, clock) -> None:
 class DurableNotificationOutbox:
     """One delivery store shared by the legacy and leased polling routes."""
 
-    def __init__(self, native, clock=time.time):
+    def __init__(self, native, clock=time.time, *, path=None):
         self.native = native
         self.clock = clock
+        self.path = path
 
     def attach(self, bus) -> None:
         _attach(bus, self.add, self.clock)
@@ -210,7 +213,8 @@ def build_notification_outbox(database_path: str | None):
         try:
             from yuna_autonomy_rs import DurableNotifications
 
-            return DurableNotificationOutbox(DurableNotifications(DATA_DIR / Path(database_path).expanduser()))
+            path = (DATA_DIR / Path(database_path).expanduser()).resolve()
+            return DurableNotificationOutbox(DurableNotifications(path), path=path)
         except (ImportError, OSError, TypeError, ValueError, RuntimeError) as error:
             logger.warning("Rust notification outbox unavailable (%s)", type(error).__name__)
     return NotificationOutbox()

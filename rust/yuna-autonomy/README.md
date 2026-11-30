@@ -44,8 +44,9 @@ failures. After downtime, one overdue evaluation runs and the next tick
 uses the current time to set its deadline.
 
 Version 2 adds the schedule table and index to the existing dedicated
-outbox database. The server policy and Android transport still use
-their current production entry points.
+outbox database. Version 3 adds a bounded send history for transactional
+delivery. The server policy and Android transport use their existing
+entry points.
 
 ## Use the durable schedule with FastAPI
 
@@ -91,3 +92,23 @@ existing in-memory queue and the updated Android client falls back to GET.
 Android updates an active notification with the same ID and suppresses
 a second alert. A dismissal before the server receives acknowledgement
 can allow a later retry to display it again.
+
+## Commit scheduler delivery and cooldown history together
+
+Point both options to the same dedicated local SQLx database.
+
+```yaml
+server:
+  notification_outbox_db: proactive.db
+  daemon:
+    enabled: true
+    proactive_schedule_db: proactive.db
+```
+
+The existing policy evaluates each scheduled tick. A send advances
+the schedule, inserts the notification and records recent policy
+history in one fenced transaction. On restart the next leased tick
+merges the latest committed sends into the policy's existing history,
+including any older JSON ledger entries. Device polling can collect the
+same committed record even if the server stopped before Python observed
+the commit. The independent paths remain available with separate files.
