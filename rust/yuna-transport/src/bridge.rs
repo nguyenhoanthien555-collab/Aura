@@ -7,9 +7,9 @@ use axum::{
         MatchedPath, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodFilter, get, on, post},
 };
 use futures_util::StreamExt;
 use serde_json::json;
@@ -37,6 +37,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
 const MAX_QUERY_BYTES: usize = 8192;
+const MAX_NOTIFICATION_REQUEST_BYTES: usize = 8192;
 const ANDROID_READ_PATHS: &[&str] = &[
     "/api/settings",
     "/api/providers",
@@ -60,7 +61,7 @@ const REST_RESPONSE_HEADERS: &[HeaderName] = &[
 type Upstream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 type UpstreamMessage = tungstenite::Message;
 
-/// Explicit loopback bridge to the existing FastAPI chat routes.
+/// Explicit loopback bridge to the existing FastAPI routes.
 #[derive(Clone)]
 pub struct ChatBridge {
     client: reqwest::Client,
@@ -69,6 +70,7 @@ pub struct ChatBridge {
     probe_slots: Arc<Semaphore>,
     read_slots: Arc<Semaphore>,
     android_reads: bool,
+    notification_slots: Option<Arc<Semaphore>>,
     shutdown: CancellationToken,
 }
 
@@ -94,12 +96,18 @@ impl ChatBridge {
             probe_slots: Arc::new(Semaphore::new(2)),
             read_slots: Arc::new(Semaphore::new(4)),
             android_reads: false,
+            notification_slots: None,
             shutdown: CancellationToken::new(),
         })
     }
 
     pub fn with_android_reads(mut self) -> Self {
         self.android_reads = true;
+        self
+    }
+
+    pub fn with_android_notifications(mut self) -> Self {
+        self.notification_slots = Some(Arc::new(Semaphore::new(2)));
         self
     }
 
@@ -113,6 +121,15 @@ impl ChatBridge {
             for path in ANDROID_READ_PATHS {
                 router = router.route(path, get(android_read));
             }
+        }
+        if self.notification_slots.is_some() {
+            router = router
+                .route(
+                    "/api/notifications",
+                    on(MethodFilter::GET, android_notification),
+                )
+                .route("/api/notifications/claim", post(android_notification))
+                .route("/api/notifications/acknowledge", post(android_notification));
         }
         router.with_state(self.clone())
     }
@@ -196,23 +213,51 @@ async fn android_read(
     let Ok(_permit) = state.read_slots.try_acquire() else {
         return capacity_exhausted();
     };
+    relay_android_http(&state, route.as_str(), request).await
+}
+
+async fn android_notification(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    request: Request,
+) -> Response {
+    let Some(slots) = &state.notification_slots else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(_permit) = slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    relay_android_http(&state, route.as_str(), request).await
+}
+
+async fn relay_android_http(state: &ChatBridge, path: &str, request: Request) -> Response {
     let query = request.uri().query();
     if query.is_some_and(|value| value.len() > MAX_QUERY_BYTES) {
         return StatusCode::URI_TOO_LONG.into_response();
     }
-    let mut url = format!("http://127.0.0.1:{}{}", state.port, route.as_str());
+    let mut url = format!("http://127.0.0.1:{}{path}", state.port);
     if let Some(query) = query {
         url.push('?');
         url.push_str(query);
     }
     let mut headers = HeaderMap::new();
     headers_from(request.headers(), &mut headers, AUTH_HEADERS);
-    let method = request.method().clone();
+    let (parts, body) = request.into_parts();
     let mut response = tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         response = timeout(READ_TIMEOUT, async {
-            let upstream = state.client.request(method, url).headers(headers).send().await;
+            let has_body = parts.method == Method::POST;
+            let mut upstream_request = state.client.request(parts.method, url);
+            if has_body {
+                headers_from(&parts.headers, &mut headers, &[header::CONTENT_TYPE]);
+                let body = match read_request_body(body, MAX_NOTIFICATION_REQUEST_BYTES).await {
+                    Ok(body) => body,
+                    Err(status) => return status.into_response(),
+                };
+                upstream_request = upstream_request.body(body);
+            }
+            let upstream = upstream_request.headers(headers).send().await;
             relay_response(upstream, MAX_READ_BYTES).await
         }) => response.unwrap_or_else(|_| upstream_failure(StatusCode::GATEWAY_TIMEOUT)),
     };
@@ -241,16 +286,9 @@ async fn rest(State(state): State<ChatBridge>, request: Request) -> Response {
 
 async fn forward_rest(state: &ChatBridge, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let body = match timeout(BODY_TIMEOUT, to_bytes(body, MAX_INPUT_BYTES)).await {
-        Ok(Ok(body)) => body,
-        Ok(Err(error))
-            if std::error::Error::source(&error)
-                .is_some_and(|source| source.is::<http_body_util::LengthLimitError>()) =>
-        {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-        }
-        Ok(Err(_)) => return StatusCode::BAD_REQUEST.into_response(),
-        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    let body = match read_request_body(body, MAX_INPUT_BYTES).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
     };
 
     let mut headers = HeaderMap::new();
@@ -265,6 +303,20 @@ async fn forward_rest(state: &ChatBridge, request: Request) -> Response {
         .send()
         .await;
     relay_response(reply, MAX_WIRE_BYTES).await
+}
+
+async fn read_request_body(body: Body, limit: usize) -> Result<Bytes, StatusCode> {
+    match timeout(BODY_TIMEOUT, to_bytes(body, limit)).await {
+        Ok(Ok(body)) => Ok(body),
+        Ok(Err(error))
+            if std::error::Error::source(&error)
+                .is_some_and(|source| source.is::<http_body_util::LengthLimitError>()) =>
+        {
+            Err(StatusCode::PAYLOAD_TOO_LARGE)
+        }
+        Ok(Err(_)) => Err(StatusCode::BAD_REQUEST),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT),
+    }
 }
 
 async fn relay_response(

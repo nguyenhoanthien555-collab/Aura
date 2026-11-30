@@ -294,5 +294,24 @@ With `YUNA_TRANSPORT_UPSTREAM_PORT` set, set
 settings, providers, memory, sync and system telemetry. FastAPI validates
 the bearer token and query parameters. The bridge has independent read
 capacity, a ten-second deadline, an 8 KiB query cap and an 8 MiB response
-cap. Responses specify `Cache-Control: no-store`. Mobile notification
-collection and mutations still go directly to FastAPI.
+cap. Responses specify `Cache-Control: no-store`.
+
+## Optional Android notification routes
+
+With `YUNA_TRANSPORT_UPSTREAM_PORT` set, set
+`YUNA_TRANSPORT_ANDROID_NOTIFICATIONS=1` to relay the existing
+`GET /api/notifications`, `POST /api/notifications/claim` and
+`POST /api/notifications/acknowledge` handlers. FastAPI authenticates
+and applies the existing outbox semantics. The notification relay
+admits two requests at once, with a ten-second deadline, an 8 KiB
+query and JSON body cap, and an 8 MiB response cap.
+Responses specify `Cache-Control: no-store`. A proxy failure leaves
+the client to follow the existing lease and acknowledgement behavior.
+
+Run `python -m scripts.verify_rust_notification_bridge target/debug/yuna-transport.exe`
+with the autonomy wheel installed to exercise lease recovery and
+acknowledgement across a FastAPI restart on a disposable database.
+Pass `--emulator emulator-5554` with the debug and instrumentation
+APKs installed on a dedicated API 33+ emulator and notification
+permission granted. This also runs Android WorkManager, inspects the
+active Android notification, and verifies the SQLite delivery receipt.

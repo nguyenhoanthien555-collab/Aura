@@ -72,6 +72,9 @@ jobs:
           $wheels = @(Get-ChildItem $wheelhouse -Filter '*.whl' | Select-Object -ExpandProperty FullName)
           if ($wheels.Count -ne 6) { throw "Expected exactly six wheels" }
           python -m pip install $wheels
+      - name: Verify the durable notification bridge
+        if: matrix.mode == 'native'
+        run: python -m scripts.verify_rust_notification_bridge target/debug/yuna-transport.exe
       - name: Check Python contracts
         run: >
           python -m pytest -q tests/test_native_foundation.py tests/test_structured_chat_prompt.py

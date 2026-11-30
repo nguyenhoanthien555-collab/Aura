@@ -164,9 +164,9 @@ for routes outside the optional bridge.
 | Phase | Verified | Pending for production migration |
 | --- | --- | --- |
 | Foundation | Native streaming, temporal and sync wheels, contract tests, CI definitions | Release integration against the owner's current working tree |
-| Runtime and Brain | Chat relay, health and readiness, 11 optional Android reads, native Qwen3 and SmolVLM, context limits, failover, prefix caching | Remaining Android routes, live provider parity and full Python Brain behavior, including tools and persistent writes |
+| Runtime and Brain | Chat relay, health and readiness, optional Android reads and notification routes, native Qwen3 and SmolVLM, context limits, failover, prefix caching | Remaining Android routes, live provider parity and full Python Brain behavior, including tools and persistent writes |
 | Memory | Additive migration rehearsal, read-only transcript and hybrid retrieval, Python fallback | Applying the index to deployment data, real embedding quality and parity for production memory writes |
-| Autonomy | Leased notification delivery, bounded scheduler, atomic send history, process-exit recovery, optional persistent simulated routine | On-device notification acceptance, long-running soak and richer simulated activities |
+| Autonomy | Leased notification delivery, bounded scheduler, atomic send history, process-exit recovery, optional persistent simulated routine, Android API 35 emulator delivery | Physical-device notification acceptance, long-running soak and richer simulated activities |
 | Voice | Windows PCM conversion and output, streaming sentences, activity-driven interruption during manual capture | Physical input, echo cancellation, continuous duplex and a matched provider/hardware run |
 | World and Agent | VMC expression and mouth packets on loopback, shutdown reset, Python durable consent checks | Rendering in the target Warudo scene, native tool parity and renderer motion mappings |
 | Python retirement | Working compatibility paths | Cutover and removal after the outstanding parity checks |
@@ -176,3 +176,9 @@ and the same 22 failing IDs as the baseline, with the same two modules
 excluded for collection failures. Later changes were exercised in
 focused suites. No production configuration, deployment or Warudo scene
 was changed during these runs.
+
+The Rust notification bridge passed a FastAPI restart test using the
+dedicated SQLx outbox, plus an Android API 35 instrumentation run.
+WorkManager posted one active notification, and the server recorded the
+delivery receipt in SQLite. An installed app on a physical device still
+needs to be checked.

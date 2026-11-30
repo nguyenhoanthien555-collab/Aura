@@ -19,17 +19,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let address = listener.local_addr()?;
     let bridge_port = optional_env("YUNA_TRANSPORT_UPSTREAM_PORT")?;
-    let bridge_android_reads = match optional_env("YUNA_TRANSPORT_ANDROID_READS")?.as_deref() {
-        None | Some("0") => false,
-        Some("1") if bridge_port.is_some() => true,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "YUNA_TRANSPORT_ANDROID_READS requires bridge mode and a value of 0 or 1",
-            )
-            .into());
-        }
-    };
+    let bridge_android_reads =
+        bridge_option("YUNA_TRANSPORT_ANDROID_READS", bridge_port.is_some())?;
+    let bridge_android_notifications = bridge_option(
+        "YUNA_TRANSPORT_ANDROID_NOTIFICATIONS",
+        bridge_port.is_some(),
+    )?;
     let groq_model = optional_env("YUNA_GROQ_MODEL")?;
     let groq_prompt = env::var_os("YUNA_GROQ_SYSTEM_PROMPT_FILE").map(PathBuf::from);
     if groq_prompt.is_some() && groq_model.is_none() {
@@ -116,6 +111,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let bridge = ChatBridge::new(value.parse::<u16>()?)?;
         let bridge = if bridge_android_reads {
             bridge.with_android_reads()
+        } else {
+            bridge
+        };
+        let bridge = if bridge_android_notifications {
+            bridge.with_android_notifications()
         } else {
             bridge
         };
@@ -272,6 +272,17 @@ async fn serve_groq(
         .serve(listener, stop())
         .await?;
     Ok(())
+}
+
+fn bridge_option(name: &str, bridge_enabled: bool) -> io::Result<bool> {
+    match optional_env(name)?.as_deref() {
+        None | Some("0") => Ok(false),
+        Some("1") if bridge_enabled => Ok(true),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} requires bridge mode and a value of 0 or 1"),
+        )),
+    }
 }
 
 fn optional_env(name: &str) -> io::Result<Option<String>> {
