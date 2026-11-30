@@ -1,6 +1,7 @@
 """Exercise the installed SQLx wheel through AuraDaemon's production tick."""
 
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -88,46 +89,56 @@ def test_rust_worker_retries_failure_then_advances_schedule(monkeypatch, tmp_pat
         assert engine.tick.call_count == expected_calls
 
 
-def test_atomic_send_recovers_policy_after_interruption_before_python_bookkeeping(monkeypatch, tmp_path):
-    require_native()
-    wall = [100.0]
+def build_atomic_fixture(path, wall):
     clock = TemporalClock(now=lambda: datetime(2026, 11, 30, 14))
-    monkeypatch.setattr(supervisor, "time", SimpleNamespace(time=lambda: wall[0]))
-    path = str(tmp_path / "combined.db")
+    engine = ProactiveEngine(
+        policy=ProactivePolicy(
+            settings=ProactiveSettings(enabled=True, max_per_day=1), clock=clock.now,
+        ),
+        events=EventBus(),
+        clock=clock,
+    )
+    engine._last_user_message_at = clock.now() - timedelta(hours=9)
+    notifications = build_notification_outbox(path)
+    notifications.clock = lambda: wall[0]
+    notifications.attach(engine.events)
+    daemon = supervisor.AuraDaemon(
+        proactive_engine=engine,
+        proactive_schedule=supervisor.build_proactive_schedule(path, 1.0),
+        notifications_outbox=notifications,
+        atomic_proactive_delivery=True,
+    )
+    return daemon, engine, notifications
 
-    def build():
-        engine = ProactiveEngine(
-            policy=ProactivePolicy(
-                settings=ProactiveSettings(enabled=True, max_per_day=1), clock=clock.now,
-            ),
-            events=EventBus(),
-            clock=clock,
-        )
-        engine._last_user_message_at = clock.now() - timedelta(hours=9)
-        notifications = build_notification_outbox(path)
-        notifications.clock = lambda: wall[0]
-        notifications.attach(engine.events)
-        daemon = supervisor.AuraDaemon(
-            proactive_engine=engine,
-            proactive_schedule=supervisor.build_proactive_schedule(path, 1.0),
-            notifications_outbox=notifications,
-            atomic_proactive_delivery=True,
-        )
-        return daemon, engine, notifications
 
-    first, engine, _ = build()
-    wall[0] = 101.0
+def exit_after_commit(path):
+    wall = [100.0]
+    supervisor.time = SimpleNamespace(time=lambda: wall[0])
+    daemon, engine, _ = build_atomic_fixture(path, wall)
 
     def interrupt(*_args, **_kwargs):
-        raise SystemExit("synthetic abrupt exit after SQLite commit")
+        assert not engine.policy.history()
+        os._exit(77)
 
-    monkeypatch.setattr(engine, "_deliver", interrupt)
-    with pytest.raises(SystemExit):
-        first._step_proactive_worker()
-    assert engine.policy.history() == ()
+    engine._deliver = interrupt
+    wall[0] = 101.0
+    daemon._step_proactive_worker()
 
-    reopened, engine, notifications = build()
-    wall[0] = 102.0
+
+def test_atomic_send_recovers_policy_after_interruption_before_python_bookkeeping(monkeypatch, tmp_path):
+    require_native()
+    path = str(tmp_path / "combined.db")
+    child = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "from tests.test_native_proactive_schedule import exit_after_commit; "
+         "import sys; exit_after_commit(sys.argv[1])", path],
+        capture_output=True, timeout=20,
+    )
+    assert child.returncode == 77, child.stderr.decode(errors="replace")
+
+    wall = [102.0]
+    monkeypatch.setattr(supervisor, "time", SimpleNamespace(time=lambda: wall[0]))
+    reopened, engine, notifications = build_atomic_fixture(path, wall)
     reopened._step_proactive_worker()
     assert engine.policy.sent_today() == 1
     assert len(reopened.proactive_schedule.recent_sends()) == 1

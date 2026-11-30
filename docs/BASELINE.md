@@ -154,9 +154,25 @@ Local run reports are stored under the ignored `test_tmp/` directory.
 - [Audio conversion and device probes](../rust/yuna-voice/README.md)
 - [Warudo packet contracts](../rust/yuna-world/README.md)
 
-Production startup still uses FastAPI. Acceptance work includes Android
-operations beyond the bridge, cloud-provider and vision parity, durable mobile
-acknowledgements, continuous microphone barge-in and synchronized rendering
-on the selected Warudo scene. Measurements at idle and under sustained
-concurrency, and time from sentence readiness to audible TTS, need their
-own matched production runs.
+## Release acceptance
+
+The Windows Rust workspace has native extensions with Python fallback,
+an Axum bridge, and a standalone local inference preview. Production
+still starts FastAPI. Android remains Kotlin and requires FastAPI
+for routes outside the optional bridge.
+
+| Phase | Verified | Pending for production migration |
+| --- | --- | --- |
+| Foundation | Native streaming, temporal and sync wheels, contract tests, CI definitions | Release integration against the owner's current working tree |
+| Runtime and Brain | Chat relay, health and readiness, 11 optional Android reads, native Qwen3 and SmolVLM, context limits, failover, prefix caching | Remaining Android routes, live provider parity and full Python Brain behavior, including tools and persistent writes |
+| Memory | Additive migration rehearsal, read-only transcript and hybrid retrieval, Python fallback | Applying the index to deployment data, real embedding quality and parity for production memory writes |
+| Autonomy | Leased notification delivery, bounded scheduler, atomic send history, process-exit recovery | On-device notification acceptance, long-running soak and simulated personal lifecycle |
+| Voice | Windows PCM conversion and output, streaming sentences, activity-driven interruption during manual capture | Physical input, echo cancellation, continuous duplex and a matched provider/hardware run |
+| World and Agent | VMC expression and mouth packets on loopback, shutdown reset, Python durable consent checks | Rendering in the target Warudo scene, native tool parity and renderer motion mappings |
+| Python retirement | Working compatibility paths | Cutover and removal after the outstanding parity checks |
+
+The broad fallback run through the World integration had 4,132 passes
+and the same 22 failing IDs as the baseline, with the same two modules
+excluded for collection failures. Later changes were exercised in
+focused suites. No production configuration, deployment or Warudo scene
+was changed during these runs.
