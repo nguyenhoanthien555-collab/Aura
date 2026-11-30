@@ -450,3 +450,22 @@ Run `python -m scripts.verify_full_android_bridge target/release/yuna-transport.
 to start FastAPI with a disposable configuration and an offline provider.
 The rehearsal checks every Android authorization response, readiness,
 authenticated chat and authenticated reads with all route options enabled.
+
+## Windows release candidate
+
+The Windows native CI job builds the transport and all six Maturin
+wheels, verifies the bundle, and runs the full FastAPI lifespan smoke
+using the extracted binary. The archive contains the executable, the
+six Windows x64 wheels and a manifest with per-file SHA-256 digests.
+The Python backend, configuration, model files and app data are supplied
+by the deployment environment.
+
+To assemble a candidate from a release build and its wheelhouse:
+
+```powershell
+python -m scripts.package_rust_windows_release package target/release/yuna-transport.exe target/wheelhouse target/yuna-windows-x64.zip
+python -m scripts.package_rust_windows_release verify target/yuna-windows-x64.zip
+```
+
+Build from the same source checkout before packaging. The manifest
+records that checkout's commit. Verification checks archive integrity.

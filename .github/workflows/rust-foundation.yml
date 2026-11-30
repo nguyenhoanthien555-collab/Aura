@@ -98,3 +98,26 @@ jobs:
           tests/test_native_hybrid_memory.py
           tests/test_native_voice_capture.py
           tests/test_native_warudo_renderer.py
+      - name: Package and verify the Windows release candidate
+        if: matrix.mode == 'native'
+        run: |
+          cargo build --locked --release -p yuna-transport --features cloud-groq
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.package_rust_windows_release package target/release/yuna-transport.exe target/wheelhouse target/yuna-windows-x64.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.package_rust_windows_release verify target/yuna-windows-x64.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath target/yuna-windows-x64.zip -DestinationPath target/release-candidate
+          $releaseWheels = @(Get-ChildItem target/release-candidate/wheels -Filter '*.whl' | Select-Object -ExpandProperty FullName)
+          python -m pip install --force-reinstall --no-deps $releaseWheels
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_full_android_bridge target/release-candidate/yuna-transport.exe --lifespan
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_rust_notification_bridge target/release-candidate/yuna-transport.exe
+      - name: Upload the verified Windows release candidate
+        if: matrix.mode == 'native'
+        uses: actions/upload-artifact@v4
+        with:
+          name: yuna-windows-x64
+          path: target/yuna-windows-x64.zip
+          if-no-files-found: error
