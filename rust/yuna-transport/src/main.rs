@@ -1,7 +1,10 @@
 use std::{env, error::Error, io, net::Ipv4Addr, sync::Arc};
 
 use tokio::net::TcpListener;
-use yuna_transport::{AppConfig, Transport, bridge::ChatBridge, fixture::FixtureProvider};
+use yuna_transport::{
+    AppConfig, Provider, Transport, bridge::ChatBridge, fixture::FixtureProvider,
+    local_provider::LocalProvider,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -13,21 +16,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let address = listener.local_addr()?;
-    match env::var("YUNA_TRANSPORT_UPSTREAM_PORT") {
-        Ok(value) => {
-            let bridge = ChatBridge::new(value.parse::<u16>()?)?;
-            tracing::info!(%address, mode = "fastapi", "chat transport listening");
-            bridge.serve(listener, stop()).await?;
-            return Ok(());
-        }
-        Err(env::VarError::NotPresent) => {}
-        Err(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid upstream port encoding",
-            )
-            .into());
-        }
+    let bridge_port = optional_env("YUNA_TRANSPORT_UPSTREAM_PORT")?;
+    let model_port = optional_env("YUNA_LOCAL_PROVIDER_PORT")?;
+    let model = optional_env("YUNA_LOCAL_PROVIDER_MODEL")?;
+    if bridge_port.is_some() && (model_port.is_some() || model.is_some()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "select either the FastAPI bridge or the local inference provider",
+        )
+        .into());
+    }
+    if let Some(value) = bridge_port {
+        let bridge = ChatBridge::new(value.parse::<u16>()?)?;
+        tracing::info!(%address, mode = "fastapi", "chat transport listening");
+        bridge.serve(listener, stop()).await?;
+        return Ok(());
     }
     let auth_token = match env::var("YUNA_TRANSPORT_TOKEN") {
         Ok(token) => (!token.is_empty()).then_some(token),
@@ -44,11 +47,43 @@ async fn main() -> Result<(), Box<dyn Error>> {
         auth_token,
         ..AppConfig::default()
     };
-    tracing::info!(%address, provider = "fixture", "chat transport listening");
-    Transport::new(config, Arc::new(FixtureProvider))
+    let provider: Arc<dyn Provider> = match (model_port, model) {
+        (None, None) => Arc::new(FixtureProvider),
+        (Some(value), Some(model)) => {
+            let provider_port = value.parse::<u16>()?;
+            if address.port() == provider_port {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "transport and provider ports must differ",
+                )
+                .into());
+            }
+            Arc::new(LocalProvider::new(provider_port, model)?)
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "configure both YUNA_LOCAL_PROVIDER_PORT and YUNA_LOCAL_PROVIDER_MODEL",
+            )
+            .into());
+        }
+    };
+    tracing::info!(%address, provider = provider.identity().id, "chat transport listening");
+    Transport::new(config, provider)
         .serve(listener, stop())
         .await?;
     Ok(())
+}
+
+fn optional_env(name: &str) -> io::Result<Option<String>> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid {name} encoding"),
+        )),
+    }
 }
 
 async fn stop() {

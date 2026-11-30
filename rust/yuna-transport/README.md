@@ -80,3 +80,36 @@ provider and in-memory transcript. It checks one generation per request
 and one pair of transcript writes per successful turn. The optional
 benchmark measures the extra loopback hop using identical fixture replies.
 It does not call an external model.
+
+
+## Run a local OpenAI-compatible model
+
+Configure both `YUNA_LOCAL_PROVIDER_PORT` and `YUNA_LOCAL_PROVIDER_MODEL`
+to enable the native text preview. The port must belong to a model server
+on IPv4 loopback serving `/v1/chat/completions`. Start it separately from
+Yuna and leave `YUNA_TRANSPORT_UPSTREAM_PORT` unset for this mode.
+
+```powershell
+$env:YUNA_LOCAL_PROVIDER_PORT = '8088'
+$env:YUNA_LOCAL_PROVIDER_MODEL = 'your-local-model'
+cargo run --locked --release -p yuna-transport
+```
+
+The preview sends one user-role text message and streams SSE asynchronously
+for both chat routes. It reports incomplete provider streams as errors,
+caps response bytes, and rejects image and tool payloads. A model-reported
+context overflow becomes `context_length_exceeded`. The preview does its
+own text generation without Python's personality, memory, provider
+routing or tools. Use the FastAPI bridge for those application behaviors.
+
+To measure a GGUF model using a compatible llama.cpp Windows build, run
+the harness with the native transport, llama-server, and the model file.
+
+```powershell
+python -m scripts.benchmark_local_chat_provider target/release/yuna-transport.exe path/to/llama-server.exe path/to/model.gguf
+```
+
+The benchmark compares direct FastAPI and the bridge using the same
+ConversationManager, Python provider, model, prompt and sampling settings.
+The native text route is a smoke check with a shorter request and has
+different prompt content. The harness writes timing and parity summaries.

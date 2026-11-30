@@ -1,0 +1,207 @@
+use std::{convert::Infallible, net::Ipv4Addr, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::{Body, Bytes, to_bytes},
+    http::{Request, StatusCode, header},
+    response::Response,
+    routing::post,
+};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, time::timeout};
+use tower::ServiceExt;
+use yuna_transport::{
+    AppConfig, Provider, ProviderFailure, Transport, Turn, local_provider::LocalProvider,
+};
+
+async fn provider(app: Router) -> (Arc<LocalProvider>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (
+        Arc::new(LocalProvider::new(port, "fixture-model".into()).unwrap()),
+        task,
+    )
+}
+
+fn turn() -> Turn {
+    Turn {
+        text: "Chào".into(),
+        session_id: "session".into(),
+        message_id: "message".into(),
+        request_id: "request".into(),
+        conversation_id: "session".into(),
+        persona_version: String::new(),
+        context: Default::default(),
+    }
+}
+
+fn event_stream(chunks: Vec<Bytes>) -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .body(Body::from_stream(futures_util::stream::iter(
+            chunks.into_iter().map(Ok::<_, Infallible>),
+        )))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reads_fragmented_crlf_events_and_utf8() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(
+                body,
+                json!({
+                    "model": "fixture-model", "stream": true, "temperature": 0, "max_tokens": 128,
+                    "messages": [{"role": "user", "content": "Chào"}]
+                })
+            );
+            let sse = concat!(
+                ": keepalive\r\n\r\n",
+                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Chào 👋\"}}]}\r\n\r\n",
+                "data: {\"choices\":[\r\n",
+                "data: {\"delta\":{\"content\":\" cậu.\"},\"finish_reason\":\"stop\"}]}\r\n\r\n",
+                "data: {\"choices\":[]}\r\n\r\n",
+                "data: [DONE]\r\n\r\n",
+            );
+            event_stream(
+                sse.as_bytes()
+                    .chunks(3)
+                    .map(Bytes::copy_from_slice)
+                    .collect(),
+            )
+        }),
+    );
+    let (provider, task) = provider(app).await;
+    let mut stream = provider.stream(turn());
+    assert_eq!(
+        timeout(Duration::from_secs(3), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        "Chào 👋"
+    );
+    assert_eq!(stream.next().await.unwrap().unwrap(), " cậu.");
+    assert!(stream.next().await.is_none());
+    assert_eq!(provider.identity().model, "fixture-model");
+    task.abort();
+}
+
+#[tokio::test]
+async fn premature_eof_cannot_be_returned_as_complete() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            event_stream(vec![Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            )])
+        }),
+    );
+    let (provider, task) = provider(app).await;
+    let router = Transport::new(AppConfig::default(), provider).router();
+    let request = Request::post("/api/chat")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"message":"Chào"}"#))
+        .unwrap();
+    let response = timeout(Duration::from_secs(3), router.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["detail"]["error"], "provider_unavailable");
+    assert!(!String::from_utf8_lossy(&body).contains("partial"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn unsupported_vision_never_reaches_model_and_tool_frames_fail_closed() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            event_stream(vec![Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\n\ndata: [DONE]\n\n",
+            )])
+        }),
+    );
+    let (provider, task) = provider(app).await;
+    let mut image_turn = turn();
+    image_turn
+        .context
+        .insert("image".into(), "image-fixture".into());
+    let mut image = provider.stream(image_turn);
+    assert!(matches!(
+        image.next().await,
+        Some(Err(ProviderFailure::Unsupported))
+    ));
+    let mut tools = provider.stream(turn());
+    assert!(matches!(
+        tools.next().await,
+        Some(Err(ProviderFailure::Unsupported))
+    ));
+    assert!(tools.next().await.is_none());
+    task.abort();
+}
+
+#[tokio::test]
+async fn rejects_non_sse_and_bounds_wire_bytes() {
+    for app in [
+        Router::new().route(
+            "/v1/chat/completions",
+            post(|| async { "not event stream" }),
+        ),
+        Router::new().route(
+            "/v1/chat/completions",
+            post(|| async { event_stream(vec![Bytes::from(vec![b'x'; 1024 * 1024 + 1])]) }),
+        ),
+    ] {
+        let (provider, task) = provider(app).await;
+        let mut stream = provider.stream(turn());
+        assert!(matches!(
+            timeout(Duration::from_secs(3), stream.next())
+                .await
+                .unwrap(),
+            Some(Err(ProviderFailure::Unavailable)),
+        ));
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn context_limit_has_a_stable_error_without_upstream_diagnostics() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": {
+                    "type": "exceed_context_size_error",
+                    "message": "upstream internal diagnostic",
+                    "n_prompt_tokens": 6417,
+                    "n_ctx": 4096
+                }})),
+            )
+        }),
+    );
+    let (provider, task) = provider(app).await;
+    let router = Transport::new(AppConfig::default(), provider).router();
+    let request = Request::post("/api/chat")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"message":"Chào"}"#))
+        .unwrap();
+    let response = timeout(Duration::from_secs(3), router.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["detail"]["error"], "context_length_exceeded");
+    assert!(!String::from_utf8_lossy(&body).contains("upstream internal diagnostic"));
+    task.abort();
+}

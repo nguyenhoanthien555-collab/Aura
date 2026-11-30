@@ -179,7 +179,7 @@ impl<F> Provider for Stub<F>
 where
     F: Fn(Turn) -> ChunkStream + Send + Sync + 'static,
 {
-    fn identity(&self) -> ProviderIdentity {
+    fn identity(&self) -> ProviderIdentity<'_> {
         ProviderIdentity {
             id: "fixture",
             model: "fixture-v1",

@@ -41,13 +41,16 @@ def serve_fastapi():
 
 
 @contextmanager
-def server(command, *, upstream_port=None):
+def server(command, *, upstream_port=None, overrides=None, log_on_failure=False):
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "listener.log"
         env = dict(os.environ, YUNA_TRANSPORT_PORT="0", YUNA_TRANSPORT_TOKEN=TOKEN)
         env.pop("YUNA_TRANSPORT_UPSTREAM_PORT", None)
+        env.pop("YUNA_LOCAL_PROVIDER_PORT", None)
+        env.pop("YUNA_LOCAL_PROVIDER_MODEL", None)
         if upstream_port is not None:
             env["YUNA_TRANSPORT_UPSTREAM_PORT"] = str(upstream_port)
+        env.update(overrides or {})
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         with log.open("wb") as output, subprocess.Popen(
             command, stdout=output, stderr=subprocess.STDOUT, env=env, creationflags=flags
@@ -63,6 +66,11 @@ def server(command, *, upstream_port=None):
                     time.sleep(0.05)
                 else:
                     raise TimeoutError("fixture listener did not report its loopback port")
+            except Exception:
+                if log_on_failure:
+                    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+                    print("\n".join(lines[-18:]), file=sys.stderr)
+                raise
             finally:
                 if process.poll() is None:
                     process.terminate()

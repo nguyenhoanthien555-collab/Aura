@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod fixture;
+pub mod local_provider;
 mod protocol;
 mod websocket;
 
@@ -52,21 +53,24 @@ async fn serve_routes(
 
 pub type ChunkStream = Pin<Box<dyn Stream<Item = Result<String, ProviderFailure>> + Send>>;
 
-pub struct ProviderIdentity {
-    pub id: &'static str,
-    pub model: &'static str,
+pub struct ProviderIdentity<'a> {
+    pub id: &'a str,
+    pub model: &'a str,
 }
 
 /// The transport polls one item at a time and drops the stream when the turn
 /// times out, the client disconnects or the server shuts down.
 pub trait Provider: Send + Sync + 'static {
-    fn identity(&self) -> ProviderIdentity;
+    fn identity(&self) -> ProviderIdentity<'_>;
     fn stream(&self, turn: Turn) -> ChunkStream;
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum ProviderFailure {
     Unavailable,
+    Timeout,
+    Unsupported,
+    ContextLimit,
 }
 
 pub struct AppConfig {
@@ -201,6 +205,19 @@ enum TurnFailure {
     Provider,
     OutputLimit,
     Stopping,
+    Unsupported,
+    ContextLimit,
+}
+
+impl From<ProviderFailure> for TurnFailure {
+    fn from(error: ProviderFailure) -> Self {
+        match error {
+            ProviderFailure::Unavailable => Self::Provider,
+            ProviderFailure::Timeout => Self::Timeout,
+            ProviderFailure::Unsupported => Self::Unsupported,
+            ProviderFailure::ContextLimit => Self::ContextLimit,
+        }
+    }
 }
 
 impl TurnFailure {
@@ -215,6 +232,16 @@ impl TurnFailure {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "provider_unavailable",
                 "The language model is temporarily unavailable.",
+            ),
+            Self::Unsupported => (
+                StatusCode::NOT_IMPLEMENTED,
+                "capability_unavailable",
+                "This chat provider does not support the requested input.",
+            ),
+            Self::ContextLimit => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "context_length_exceeded",
+                "The input exceeds the model's context window.",
             ),
             Self::OutputLimit => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -291,7 +318,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
                 let mut reply = Reply::default();
                 let mut fragments = state.provider.stream(turn);
                 while let Some(fragment) = fragments.next().await {
-                    reply.record(&fragment.map_err(|_| TurnFailure::Provider)?, started)?;
+                    reply.record(&fragment.map_err(TurnFailure::from)?, started)?;
                 }
                 Ok(reply)
             }) => result.unwrap_or(Err(TurnFailure::Timeout)),

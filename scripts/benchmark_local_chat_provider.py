@@ -1,0 +1,187 @@
+"""Measure an existing local model through the Python Brain and Rust chat routes."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import time
+from collections import defaultdict
+from contextlib import ExitStack
+from threading import Lock
+from types import SimpleNamespace
+
+import httpx
+from websockets.sync.client import connect
+
+from brain.conversation import ConversationManager
+from brain.prompt_builder import PromptBuilder
+from brain.providers.custom import CustomProvider
+from events.bus import EventBus
+from scripts.benchmark_rust_chat_transport import python_worker, server, summary
+from scripts.record_rust_chat_contract import SESSION, TOKEN, fixture_app
+from scripts.verify_rust_chat_bridge import Memory
+
+PROMPT = "Return a short greeting in Vietnamese, one sentence only."
+ALIAS = "yuna-local-benchmark"
+
+
+def serve_brain():
+    import uvicorn
+
+    port = int(os.environ["YUNA_BENCHMARK_MODEL_PORT"])
+    provider = CustomProvider(
+        model=ALIAS, timeout=30, max_tokens=128, temperature=0,
+        base_url=f"http://127.0.0.1:{port}/v1",
+    )
+    bus = EventBus()
+    memory = Memory({"user": 0, "assistant": 0}, Lock())
+    conversation = ConversationManager(
+        memory=memory, builder=PromptBuilder(), llm=provider, events=bus,
+    )
+    runtime = SimpleNamespace(
+        bus=bus, engine=SimpleNamespace(conversation=conversation),
+        chat=conversation.chat, chat_stream=conversation.chat_stream,
+    )
+    with fixture_app(runtime) as app:
+        uvicorn.run(
+            app, host="127.0.0.1", port=0, lifespan="off",
+            access_log=False, ws_per_message_deflate=False,
+        )
+
+
+def choose_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def wait_for_model(port):
+    deadline = time.monotonic() + 45
+    with httpx.Client(trust_env=False, timeout=2) as client:
+        while time.monotonic() < deadline:
+            try:
+                response = client.get(f"http://127.0.0.1:{port}/v1/models")
+                if response.is_success and any(
+                    item["id"] == ALIAS for item in response.json()["data"]
+                ):
+                    return
+            except httpx.TransportError:
+                pass
+            time.sleep(0.1)
+    raise TimeoutError("the local benchmark model did not load")
+
+
+def rest(client):
+    start = time.perf_counter()
+    response = client.post("/api/chat", json={"session_id": SESSION, "message": PROMPT})
+    response.raise_for_status()
+    text = response.json()["reply"]
+    if not text.strip():
+        raise ValueError("empty REST reply")
+    return {"rest": (time.perf_counter() - start) * 1000}, text
+
+
+def stream(port):
+    path = f"/api/chat/stream?session_id={SESSION}&token={TOKEN}"
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as tcp:
+        with connect(f"ws://127.0.0.1:{port}{path}", sock=tcp, compression=None, close_timeout=2) as ws:
+            started = time.perf_counter()
+            ws.send(json.dumps({"message": PROMPT}))
+            first = None
+            chunks = []
+            while True:
+                frame = json.loads(ws.recv(timeout=30))
+                if frame["type"] == "complete":
+                    if first is None or not frame["text"].strip():
+                        raise ValueError("empty WebSocket reply")
+                    final = time.perf_counter()
+                    return {
+                        "ws_first_chunk": (first - started) * 1000,
+                        "ws_complete": (final - started) * 1000,
+                    }, frame["text"]
+                if frame["type"] == "chunk":
+                    if frame["index"] != len(chunks):
+                        raise ValueError("unexpected chunk index")
+                    if first is None:
+                        first = time.perf_counter()
+                    chunks.append(frame["chunk"])
+                elif frame["type"] != "started":
+                    raise ValueError(f"unexpected frame kind: {frame['type']}")
+
+
+def measure(routes, turns):
+    measurements = {name: defaultdict(list) for name in routes}
+    replies = {name: {"rest": [], "ws": []} for name in routes}
+    with ExitStack() as stack:
+        clients = {
+            name: stack.enter_context(httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", trust_env=False,
+                timeout=35, headers={"Authorization": f"Bearer {TOKEN}"},
+            ))
+            for name, port in routes.items()
+        }
+        for iteration in range(turns + 1):
+            names = list(routes)
+            if iteration % 2:
+                names.reverse()
+            for name in names:
+                for route, (times, reply) in (
+                    ("rest", rest(clients[name])),
+                    ("ws", stream(routes[name])),
+                ):
+                    if iteration:
+                        replies[name][route].append(hashlib.sha256(reply.encode()).hexdigest())
+                        for key, value in times.items():
+                            measurements[name][key].append(value)
+    return {
+        "turns_per_path": turns,
+        "model": ALIAS,
+        "sampling": {"temperature": 0, "max_tokens": 128},
+        "direct_bridge_replies_match": replies["fastapi"] == replies["bridge"],
+        "measurements": {
+            name: {key: summary(values) for key, values in metric.items()}
+            for name, metric in measurements.items()
+        },
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rust_binary", type=Path)
+    parser.add_argument("llama_binary", type=Path)
+    parser.add_argument("gguf", type=Path)
+    parser.add_argument("--turns", type=int, default=8)
+    args = parser.parse_args()
+    if args.turns < 1:
+        parser.error("--turns must be positive")
+    model_port = choose_port()
+    llama = [
+        str(args.llama_binary.resolve(strict=True)), "-m", str(args.gguf.resolve(strict=True)),
+        "--host", "127.0.0.1", "--port", str(model_port), "--alias", ALIAS,
+        "--ctx-size", "8192", "--parallel", "1", "--gpu-layers", "99",
+        "--reasoning", "off", "--no-cache-prompt", "--no-ui",
+    ]
+    rust = [str(args.rust_binary.resolve(strict=True))]
+    fastapi = python_worker("scripts.benchmark_local_chat_provider", "serve_brain")
+    port = str(model_port)
+    with (
+        server(llama, log_on_failure=True) as llama_port,
+        server(fastapi, overrides={"YUNA_BENCHMARK_MODEL_PORT": port, "CUSTOM_API_KEY": "local"},
+               log_on_failure=True) as python_port,
+        server(rust, upstream_port=python_port) as bridge_port,
+        server(rust, overrides={
+            "YUNA_LOCAL_PROVIDER_PORT": port,
+            "YUNA_LOCAL_PROVIDER_MODEL": ALIAS,
+        }) as native_port,
+    ):
+        if llama_port != model_port:
+            raise RuntimeError("llama.cpp reported an unexpected port")
+        wait_for_model(model_port)
+        result = measure({"fastapi": python_port, "bridge": bridge_port, "native_text": native_port}, args.turns)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

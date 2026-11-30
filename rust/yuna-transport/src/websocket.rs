@@ -193,7 +193,7 @@ async fn stream(
     let failure = loop {
         let fragment = match timeout_at(deadline, fragments.next()).await {
             Ok(Some(Ok(fragment))) => fragment,
-            Ok(Some(Err(_))) => break Some(TurnFailure::Provider),
+            Ok(Some(Err(error))) => break Some(error.into()),
             Ok(None) => break None,
             Err(_) => break Some(TurnFailure::Timeout),
         };
@@ -293,7 +293,7 @@ mod tests {
     struct CountingProvider(Arc<AtomicUsize>);
 
     impl Provider for CountingProvider {
-        fn identity(&self) -> ProviderIdentity {
+        fn identity(&self) -> ProviderIdentity<'_> {
             ProviderIdentity {
                 id: "fixture",
                 model: "fixture-v1",

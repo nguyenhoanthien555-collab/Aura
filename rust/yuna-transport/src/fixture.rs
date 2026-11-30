@@ -6,7 +6,7 @@ pub const FRAGMENTS: &[&str] = &["Tớ nghe", "", " cậu đây 👋."];
 pub struct FixtureProvider;
 
 impl Provider for FixtureProvider {
-    fn identity(&self) -> ProviderIdentity {
+    fn identity(&self) -> ProviderIdentity<'_> {
         ProviderIdentity {
             id: "fixture",
             model: "fixture-v1",
