@@ -427,6 +427,76 @@ async fn new_websocket_turn_supersedes_the_matching_pending_rest_turn() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn history_carries_only_completed_exchanges_across_rest_and_websocket() {
+    let provider = Stub(|turn: Turn| -> ChunkStream {
+        let expected: &[(&str, &str)] = match turn.text.as_str() {
+            "first" | "another session" => &[],
+            "second" => &[("first", "reply to first")],
+            "fail" | "review" => &[("first", "reply to first"), ("second", "reply to second")],
+            _ => panic!("unexpected fixture turn"),
+        };
+        let sent: Vec<_> = turn
+            .history
+            .iter()
+            .map(|exchange| (exchange.user.as_str(), exchange.assistant.as_str()))
+            .collect();
+        assert_eq!(sent, expected);
+        if turn.text == "fail" {
+            return Box::pin(futures_util::stream::iter([
+                Ok("unfinished text".into()),
+                Err(ProviderFailure::Unavailable),
+            ]));
+        }
+        Box::pin(futures_util::stream::iter([Ok(format!(
+            "reply to {}",
+            turn.text
+        ))]))
+    });
+    let transport = Transport::new(
+        AppConfig {
+            retain_history: true,
+            ..config()
+        },
+        Arc::new(provider),
+    );
+    let server = Server::start(transport.clone()).await;
+    let router = transport.router();
+    let rest_turn = |session: &str, message: &str| {
+        let request = json!({"session_id": session, "message": message});
+        rest(
+            router.clone(),
+            request.to_string(),
+            Some("Bearer fixture-token"),
+        )
+    };
+    assert_eq!(
+        rest_turn("fixture-session", "first").await.status(),
+        StatusCode::OK
+    );
+
+    let mut ws = server.socket().await;
+    send(&mut ws, r#"{"message":"second"}"#).await;
+    assert_eq!(frame(&mut ws).await["type"], "started");
+    assert_eq!(frame(&mut ws).await["chunk"], "reply to second");
+    assert_eq!(frame(&mut ws).await["type"], "complete");
+    closes(&mut ws).await;
+
+    assert_eq!(
+        rest_turn("fixture-session", "fail").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        rest_turn("fixture-session", "review").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        rest_turn("other", "another session").await.status(),
+        StatusCode::OK
+    );
+    server.shutdown().await;
+}
+
 struct PendingReply {
     first: Option<String>,
     dropped: Arc<Notify>,

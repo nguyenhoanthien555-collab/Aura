@@ -125,9 +125,9 @@ def wait_for_model(port):
     raise TimeoutError("the local benchmark model did not load")
 
 
-def rest(client, prompt):
+def rest(client, prompt, session=SESSION):
     start = time.perf_counter()
-    response = client.post("/api/chat", json={"session_id": SESSION, "message": prompt})
+    response = client.post("/api/chat", json={"session_id": session, "message": prompt})
     response.raise_for_status()
     text = response.json()["reply"]
     if not text.strip():
@@ -135,8 +135,8 @@ def rest(client, prompt):
     return {"rest": (time.perf_counter() - start) * 1000}, text
 
 
-def stream(port, prompt):
-    path = f"/api/chat/stream?session_id={SESSION}&token={TOKEN}"
+def stream(port, prompt, session=SESSION):
+    path = f"/api/chat/stream?session_id={session}&token={TOKEN}"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as tcp:
         with connect(f"ws://127.0.0.1:{port}{path}", sock=tcp, compression=None, close_timeout=2) as ws:
             started = time.perf_counter()
@@ -210,6 +210,16 @@ def measure(routes, turns, prompts, expected_name):
     }
 
 
+def llama_command(binary, gguf, port, cache_prompt):
+    return [
+        str(binary.resolve(strict=True)), "-m", str(gguf.resolve(strict=True)),
+        "--host", "127.0.0.1", "--port", str(port), "--alias", ALIAS,
+        "--ctx-size", str(CONTEXT_WINDOW), "--parallel", "1", "--gpu-layers", "99",
+        "--reasoning", "off", "--no-ui",
+        "--cache-prompt" if cache_prompt else "--no-cache-prompt",
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust_binary", type=Path)
@@ -227,13 +237,7 @@ def main():
     if args.expect_native_name and (args.native_system_prompt is None or not args.varied_prompts):
         parser.error("--expect-native-name requires --native-system-prompt and --varied-prompts")
     model_port = choose_port()
-    llama = [
-        str(args.llama_binary.resolve(strict=True)), "-m", str(args.gguf.resolve(strict=True)),
-        "--host", "127.0.0.1", "--port", str(model_port), "--alias", ALIAS,
-        "--ctx-size", str(CONTEXT_WINDOW), "--parallel", "1", "--gpu-layers", "99",
-        "--reasoning", "off", "--no-ui",
-        "--cache-prompt" if args.cache_prompt else "--no-cache-prompt",
-    ]
+    llama = llama_command(args.llama_binary, args.gguf, model_port, args.cache_prompt)
     rust = [str(args.rust_binary.resolve(strict=True))]
     fastapi = python_worker("scripts.benchmark_local_chat_provider", "serve_brain")
     port = str(model_port)

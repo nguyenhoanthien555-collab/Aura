@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ChunkStream, Provider, ProviderFailure, ProviderIdentity, Turn};
+use crate::{ChatExchange, ChunkStream, Provider, ProviderFailure, ProviderIdentity, Turn};
 
 const MAX_SSE_BYTES: usize = 1024 * 1024;
 const MAX_TOKENS: u32 = 128;
@@ -75,6 +75,7 @@ fn read_system_prompt(source: impl Read) -> io::Result<Arc<str>> {
 enum Role {
     System,
     User,
+    Assistant,
 }
 
 #[derive(Serialize)]
@@ -93,12 +94,27 @@ struct CompletionRequest<'a> {
 }
 
 impl<'a> CompletionRequest<'a> {
-    fn text(model: &'a str, system_prompt: Option<&'a str>, input: &'a str) -> Self {
-        let mut messages = Vec::with_capacity(2);
+    fn text(
+        model: &'a str,
+        system_prompt: Option<&'a str>,
+        history: &'a [ChatExchange],
+        input: &'a str,
+    ) -> Self {
+        let mut messages = Vec::with_capacity(2 + 2 * history.len());
         if let Some(content) = system_prompt {
             messages.push(ModelMessage {
                 role: Role::System,
                 content,
+            });
+        }
+        for exchange in history {
+            messages.push(ModelMessage {
+                role: Role::User,
+                content: &exchange.user,
+            });
+            messages.push(ModelMessage {
+                role: Role::Assistant,
+                content: &exchange.assistant,
             });
         }
         messages.push(ModelMessage {
@@ -192,7 +208,7 @@ impl Provider for LocalProvider {
             }
             let mut response = client.post(endpoint)
                 .header(reqwest::header::ACCEPT, "text/event-stream")
-                .json(&CompletionRequest::text(&model, system_prompt.as_deref(), &turn.text))
+                .json(&CompletionRequest::text(&model, system_prompt.as_deref(), &turn.history, &turn.text))
                 .send().await.map_err(body_failure)?;
             match response.status() {
                 reqwest::StatusCode::GATEWAY_TIMEOUT | reqwest::StatusCode::REQUEST_TIMEOUT => {
@@ -269,6 +285,7 @@ mod tests {
         let body = serde_json::to_value(CompletionRequest::text(
             "fixture",
             Some("trusted text"),
+            &[],
             supplied,
         ))
         .unwrap();

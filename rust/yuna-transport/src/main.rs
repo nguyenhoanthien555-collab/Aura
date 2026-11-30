@@ -20,7 +20,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let model_port = optional_env("YUNA_LOCAL_PROVIDER_PORT")?;
     let model = optional_env("YUNA_LOCAL_PROVIDER_MODEL")?;
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
-    if bridge_port.is_some() && (model_port.is_some() || model.is_some() || system_prompt.is_some())
+    let retain_history = match optional_env("YUNA_LOCAL_PROVIDER_HISTORY")?.as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "YUNA_LOCAL_PROVIDER_HISTORY must be 0 or 1",
+            )
+            .into());
+        }
+    };
+    if bridge_port.is_some()
+        && (model_port.is_some() || model.is_some() || system_prompt.is_some() || retain_history)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -47,10 +59,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let config = AppConfig {
         auth_token,
+        retain_history,
         ..AppConfig::default()
     };
     let provider: Arc<dyn Provider> = match (model_port, model) {
-        (None, None) if system_prompt.is_none() => Arc::new(FixtureProvider),
+        (None, None) if system_prompt.is_none() && !retain_history => Arc::new(FixtureProvider),
         (Some(value), Some(model)) => {
             let provider_port = value.parse::<u16>()?;
             if address.port() == provider_port {

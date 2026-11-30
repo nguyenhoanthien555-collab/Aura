@@ -17,10 +17,10 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::{Stream, StreamExt};
-pub use protocol::Turn;
+pub use protocol::{ChatExchange, Turn};
 use protocol::{ChatInput, MAX_INPUT_BYTES, MAX_REPLY_BYTES, new_id};
 use serde_json::json;
-use session_turns::SessionTurns;
+use session_turns::{SessionTurns, TurnLease};
 use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
@@ -77,6 +77,7 @@ pub enum ProviderFailure {
 
 pub struct AppConfig {
     pub auth_token: Option<String>,
+    pub retain_history: bool,
     pub max_concurrent_turns: u32,
     pub input_timeout: Duration,
     pub turn_timeout: Duration,
@@ -87,6 +88,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             auth_token: None,
+            retain_history: false,
             max_concurrent_turns: 8,
             input_timeout: Duration::from_secs(10),
             turn_timeout: Duration::from_secs(30),
@@ -112,11 +114,17 @@ impl Transport {
         );
         Self {
             slots: Arc::new(Semaphore::new(config.max_concurrent_turns as usize)),
+            sessions: Arc::new(SessionTurns::new(config.retain_history)),
             config: Arc::new(config),
             provider,
             shutdown: CancellationToken::new(),
-            sessions: Arc::default(),
         }
+    }
+
+    fn begin_turn(&self, mut turn: Turn) -> (Turn, TurnLease) {
+        let (lease, history) = self.sessions.start(&turn.session_id, &turn.text);
+        turn.history = history;
+        (turn, lease)
     }
 
     pub fn router(&self) -> Router {
@@ -315,7 +323,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
             Err(error) => return invalid_input(error.code()),
         };
         let started = Instant::now();
-        let lease = state.sessions.start(&turn.session_id);
+        let (turn, lease) = state.begin_turn(turn);
         let message_id = turn.message_id.clone();
         let session_id = turn.session_id.clone();
         let request_id = turn.request_id.clone();
@@ -335,7 +343,9 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
                 Ok(reply)
             }) => result.unwrap_or(Err(TurnFailure::Timeout)),
         };
-        match reply {
+        match reply.and_then(|reply| {
+            if lease.finish(&reply.text) { Ok(reply) } else { Err(TurnFailure::Interrupted) }
+        }) {
             Ok(reply) => {
                 tracing::info!(chunks = reply.chunks, elapsed_ms = started.elapsed().as_millis(), "chat complete");
                 Json(json!({

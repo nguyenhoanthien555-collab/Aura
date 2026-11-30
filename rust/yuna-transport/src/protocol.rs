@@ -46,6 +46,13 @@ pub struct Turn {
     pub conversation_id: String,
     pub persona_version: String,
     pub context: Map<String, Value>,
+    pub history: Vec<ChatExchange>,
+}
+
+#[derive(Clone)]
+pub struct ChatExchange {
+    pub user: String,
+    pub assistant: String,
 }
 
 pub(crate) enum InvalidTurn {
@@ -162,6 +169,7 @@ impl ChatInput {
             conversation_id,
             persona_version,
             context: self.context,
+            history: Vec::new(),
         })
     }
 }

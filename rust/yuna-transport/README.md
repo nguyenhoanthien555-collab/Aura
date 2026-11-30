@@ -124,6 +124,19 @@ startup, up to 64 KiB, and sends each chat message in the user role. The
 benchmark accepts the equivalent `--native-system-prompt path/to/file.md`
 for standalone testing. This previews the role boundary for Brain migration.
 
+Set `YUNA_LOCAL_PROVIDER_HISTORY=1` to retain native text exchanges in
+memory. Reuse the same session ID across REST and WebSocket. History has
+a limit of 64 recently completed sessions, with up to eight complete
+exchanges and 16 KiB per session. A completed generation joins history
+when the server accepts its final reply, before sending it to the client.
+Failed and superseded turns never enter history. A single exchange that
+exceeds the byte limit clears the session history. History is reset on
+restart. The model's own context limit still applies.
+
+```powershell
+python -m scripts.verify_native_chat_history target/release/yuna-transport.exe path/to/llama-server.exe path/to/model.gguf
+```
+
 The report also counts the prompt sent by Brain with llama.cpp's own
 chat template and tokenizer. Use `--cache-prompt` to measure repeated
 requests with provider-side prompt caching. Add `--varied-prompts` to

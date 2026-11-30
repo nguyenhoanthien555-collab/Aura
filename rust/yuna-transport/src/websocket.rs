@@ -20,6 +20,7 @@ use tracing::Instrument;
 use crate::protocol::{
     ChatInput, Event, Frame, MAX_INPUT_BYTES, SocketQuery, Turn, new_id, supplied_id,
 };
+use crate::session_turns::TurnLease;
 use crate::{Reply, Transport, TurnFailure, capacity_exhausted, invalid_input};
 
 type Writer = SplitSink<WebSocket, Message>;
@@ -109,7 +110,7 @@ async fn handle(socket: WebSocket, state: Transport, session_id: String, message
             return;
         }
     };
-    let lease = state.sessions.start(&session_id);
+    let (turn, lease) = state.begin_turn(turn);
     tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => return,
@@ -119,7 +120,7 @@ async fn handle(socket: WebSocket, state: Transport, session_id: String, message
                 return;
             }
         }
-        done = stream(&mut writer, &state, turn, &session_id, &message_id, received) => {
+        done = stream(&mut writer, &state, turn, &lease, &session_id, &message_id, received) => {
             if done { close(&mut writer, &state).await; }
             return;
         }
@@ -180,6 +181,7 @@ async fn stream(
     writer: &mut (impl Sink<Message> + Unpin),
     state: &Transport,
     turn: Turn,
+    lease: &TurnLease,
     session_id: &str,
     message_id: &str,
     received: Instant,
@@ -233,7 +235,7 @@ async fn stream(
             chunks_sent: Some(reply.chunks),
             elapsed_seconds: Some(elapsed_seconds),
         }
-    } else {
+    } else if lease.finish(&reply.text) {
         tracing::info!(chunks = reply.chunks, elapsed_seconds, "chat complete");
         Event::Complete {
             elapsed_seconds,
@@ -241,6 +243,10 @@ async fn stream(
             total_chunks: reply.chunks,
             text: &reply.text,
             provider: provider.id,
+        }
+    } else {
+        Event::Interrupted {
+            message: "The chat turn was interrupted.",
         }
     };
     let end = Frame::new(session_id, message_id, event);
@@ -327,11 +333,13 @@ mod tests {
         }));
         let request: ChatInput = serde_json::from_str(r#"{"message":"test"}"#).unwrap();
         let turn = request.ws("session".into(), "message".into()).ok().unwrap();
+        let (turn, lease) = state.begin_turn(turn);
         assert!(
             !stream(
                 &mut sink,
                 &state,
                 turn,
+                &lease,
                 "session",
                 "message",
                 Instant::now()

@@ -34,6 +34,7 @@ fn turn() -> Turn {
         conversation_id: "session".into(),
         persona_version: String::new(),
         context: Default::default(),
+        history: Vec::new(),
     }
 }
 

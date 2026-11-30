@@ -1,0 +1,57 @@
+"""Verify native session history with an existing llama.cpp model."""
+
+import argparse
+import json
+from pathlib import Path
+
+import httpx
+
+from scripts.benchmark_local_chat_provider import ALIAS, choose_port, llama_command, rest, stream, wait_for_model
+from scripts.benchmark_rust_chat_transport import server
+from scripts.record_rust_chat_contract import TOKEN
+
+
+def verify(port):
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    prompt = "Which fruit did I ask you to remember? If I did not ask, reply unknown."
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers, trust_env=False, timeout=35) as client:
+        rest(client, "Remember our fruit is mango. Reply with OK.", "rest-seeded")
+        _, via_ws = stream(port, prompt, "rest-seeded")
+        stream(port, "Remember our fruit is papaya. Reply with OK.", "ws-seeded")
+        _, via_rest = rest(client, prompt, "ws-seeded")
+        _, independent = rest(client, prompt, "independent")
+
+    checks = {
+        "rest_to_websocket": "mango" in via_ws.casefold() and "papaya" not in via_ws.casefold(),
+        "websocket_to_rest": "papaya" in via_rest.casefold() and "mango" not in via_rest.casefold(),
+        "independent_session": independent.strip().rstrip(".").casefold() == "unknown",
+    }
+    if not all(checks.values()):
+        raise AssertionError(checks)
+    return checks
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rust_binary", type=Path)
+    parser.add_argument("llama_binary", type=Path)
+    parser.add_argument("gguf", type=Path)
+    args = parser.parse_args()
+    port = choose_port()
+    with (
+        server(llama_command(args.llama_binary, args.gguf, port, True)) as model_port,
+        server([str(args.rust_binary.resolve(strict=True))], overrides={
+            "YUNA_LOCAL_PROVIDER_PORT": str(port),
+            "YUNA_LOCAL_PROVIDER_MODEL": ALIAS,
+            "YUNA_LOCAL_PROVIDER_HISTORY": "1",
+        }) as rust_port,
+    ):
+        if model_port != port:
+            raise RuntimeError("llama.cpp reported an unexpected port")
+        wait_for_model(port)
+        checks = verify(rust_port)
+    print(json.dumps(checks, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
