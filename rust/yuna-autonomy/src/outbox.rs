@@ -1,7 +1,6 @@
 use std::path::Path;
-use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow, SqliteSynchronous};
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection, SqlitePool};
 use thiserror::Error;
 use uuid::Uuid;
@@ -93,16 +92,7 @@ pub struct NotificationOutbox {
 impl NotificationOutbox {
     /// Open a dedicated outbox database and initialize a fresh file.
     pub async fn open(path: &Path) -> Result<Self, OutboxError> {
-        let db = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(path)
-                    .create_if_missing(true)
-                    .synchronous(SqliteSynchronous::Full)
-                    .busy_timeout(Duration::from_secs(3)),
-            )
-            .await?;
+        let db = crate::open_local_database(path).await?;
         let mut transaction = db.begin_with("BEGIN IMMEDIATE").await?;
         let application_id: i64 = sqlx::query_scalar("PRAGMA application_id")
             .fetch_one(&mut *transaction)

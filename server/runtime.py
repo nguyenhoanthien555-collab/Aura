@@ -315,6 +315,7 @@ class ServerRuntime:
             daemon_cfg = (self.config.get("server") or {}).get("daemon") or self.config.get("daemon") or {}
             if daemon_cfg.get("enabled", False):
                 from daemon.supervisor import AuraDaemon, build_proactive_schedule
+                from daemon.simulated_routine import build_simulated_routine
                 poll_interval = float(daemon_cfg.get("poll_interval", 1.0))
                 proactive_cfg = self.config.get("proactive") or {}
                 proactive_interval = float(proactive_cfg.get("check_interval_seconds", 60.0))
@@ -346,6 +347,9 @@ class ServerRuntime:
                     proactive_interval=proactive_interval,
                     proactive_schedule=proactive_schedule,
                     atomic_proactive_delivery=bool(atomic_delivery),
+                    simulated_routine=build_simulated_routine(
+                        daemon_cfg.get("simulated_routine_db"), self.config,
+                    ),
                     backup_interval=backup_interval,
                     prune_interval=prune_interval,
                 )

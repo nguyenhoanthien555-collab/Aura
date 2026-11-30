@@ -112,3 +112,24 @@ merges the latest committed sends into the policy's existing history,
 including any older JSON ledger entries. Device polling can collect the
 same committed record even if the server stopped before Python observed
 the commit. The independent paths remain available with separate files.
+
+## Simulated daily routine
+
+The autonomy wheel can also persist an optional fictional routine in a
+dedicated file. A relative path resolves under the server data directory.
+
+```yaml
+server:
+  daemon:
+    enabled: true
+    simulated_routine_db: simulated-routine.db
+```
+
+The daemon uses the existing configured local clock. From 08:00 until
+18:00 it can record one step per observed day toward a three-step
+fictional writing goal. The journal and quiet hours follow at
+18:00 and 22:00. A stopped daemon skips the unobserved windows.
+The goal, last observed phase and at most 30 observed days survive
+restart. The authenticated `GET /api/system/simulated-state` returns
+the snapshot with `simulated: true`. This routine writes only to its
+dedicated SQLite file and runs without invoking providers or tools.

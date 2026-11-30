@@ -9,6 +9,7 @@ use crate::outbox::{
     ClaimedNotification, MAX_LEASE_MS, Notification, NotificationOutbox, OutboxError,
 };
 use crate::schedule::{ProactiveTick, ScheduledSend};
+use crate::simulated::{GOAL_STEPS, RoutineError, SimulatedRoutine};
 
 #[pyclass(frozen, module = "yuna_autonomy_rs._native")]
 struct ProactiveLease(ProactiveTick);
@@ -248,10 +249,55 @@ impl From<OutboxError> for PyErr {
     }
 }
 
+#[pyclass(frozen, module = "yuna_autonomy_rs._native")]
+struct SimulatedPersonalState {
+    db: SimulatedRoutine,
+    runtime: Runtime,
+}
+
+type RoutineSnapshot = (i32, i32, Vec<(i32, i32, i32)>);
+
+#[pymethods]
+impl SimulatedPersonalState {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        py.detach(move || {
+            let runtime = local_runtime("yuna-simulated-routine-sqlx")?;
+            let db = runtime.block_on(SimulatedRoutine::open(&path))?;
+            Ok(Self { db, runtime })
+        })
+    }
+
+    fn advance(&self, py: Python<'_>, day: i32, phase: i32) -> PyResult<bool> {
+        Ok(py.detach(|| self.runtime.block_on(self.db.advance(day, phase)))?)
+    }
+
+    fn snapshot(&self, py: Python<'_>) -> PyResult<RoutineSnapshot> {
+        let (steps, days) = py.detach(|| self.runtime.block_on(self.db.snapshot()))?;
+        Ok((
+            steps,
+            GOAL_STEPS,
+            days.into_iter()
+                .map(|row| (row.day, row.phase, row.goal_step))
+                .collect(),
+        ))
+    }
+}
+
+impl From<RoutineError> for PyErr {
+    fn from(error: RoutineError) -> Self {
+        match error {
+            RoutineError::InvalidDayOrPhase => PyValueError::new_err(error.to_string()),
+            _ => PyRuntimeError::new_err(error.to_string()),
+        }
+    }
+}
+
 #[pymodule]
 #[pyo3(name = "_native")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ProactiveSchedule>()?;
     module.add_class::<DurableNotifications>()?;
+    module.add_class::<SimulatedPersonalState>()?;
     module.add_class::<ProactiveLease>()
 }

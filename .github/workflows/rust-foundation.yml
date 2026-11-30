@@ -78,6 +78,7 @@ jobs:
           tests/test_temporal.py tests/test_observations.py
           tests/test_p4_distributed_sync.py tests/test_phase2_android_sync.py
           tests/test_native_proactive_schedule.py
+          tests/test_native_simulated_routine.py
           tests/test_native_notification_delivery.py
           tests/test_native_hybrid_memory.py
           tests/test_native_voice_capture.py

@@ -85,6 +85,7 @@ class AuraDaemon:
         prune_retention_limit: int = 5000,
         proactive_schedule: Optional[Any] = None,
         atomic_proactive_delivery: bool = False,
+        simulated_routine: Optional[Any] = None,
     ):
         self.offline = offline
         self.poll_interval = poll_interval
@@ -92,6 +93,7 @@ class AuraDaemon:
         self.proactive_interval = proactive_interval
         self.proactive_schedule = proactive_schedule
         self.atomic_proactive_delivery = atomic_proactive_delivery
+        self.simulated_routine = simulated_routine
         self.notifications_outbox = notifications_outbox
         self._last_proactive_tick = 0.0
         self.backup_interval = backup_interval
@@ -154,8 +156,9 @@ class AuraDaemon:
         self._wake_event.set()
 
     def step_once(self) -> None:
-        """Executes a single supervisory step across task, proactive, backup, and pruning workers."""
+        """Execute a single step across the supervisory workers."""
         self._step_task_worker()
+        self._step_simulated_routine()
         self._step_proactive_worker()
         self._step_backup_worker()
         self._step_pruning_worker()
@@ -171,7 +174,8 @@ class AuraDaemon:
                 if self._stop_event.is_set():
                     break
 
-                # 2. Proactive Messaging Step
+                # 2. Local Routine and Proactive Messaging
+                self._step_simulated_routine()
                 self._step_proactive_worker()
                 if self._stop_event.is_set():
                     break
@@ -214,6 +218,13 @@ class AuraDaemon:
                 pass
         except Exception as e:
             logger.debug("Task worker tick error: %s", e)
+
+    def _step_simulated_routine(self) -> None:
+        if self.simulated_routine is not None:
+            try:
+                self.simulated_routine.tick()
+            except (RuntimeError, ValueError) as error:
+                logger.debug("Simulated routine tick failed (%s)", type(error).__name__)
 
     def _step_proactive_worker(self) -> None:
         """Periodically evaluates proactive messaging triggers unprompted."""

@@ -25,6 +25,20 @@ class BackupRequest(BaseModel):
     max_backups: int = Field(default=5, ge=1, le=50, description="Max backups to retain")
 
 
+@router.get("/simulated-state")
+def get_simulated_state() -> dict:
+    from server.runtime import get_runtime
+
+    daemon = get_runtime().daemon
+    routine = getattr(daemon, "simulated_routine", None)
+    if routine is None:
+        return {"enabled": False, "simulated": True}
+    try:
+        return routine.snapshot()
+    except (RuntimeError, ValueError) as error:
+        raise HTTPException(503, "Simulated state is unavailable") from error
+
+
 @router.get("/storage")
 async def storage_metrics() -> Dict[str, Any]:
     """Retrieve database, WAL, and table storage metrics."""
