@@ -23,6 +23,9 @@ jobs:
           cache: pip
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
+      - name: Validate the FastAPI chat fixture
+        if: matrix.mode == 'fallback'
+        run: python -m scripts.record_rust_chat_contract --check rust/yuna-transport/tests/fixtures/chat.json
       - name: Verify Rust workspace
         if: matrix.mode == 'native'
         run: |

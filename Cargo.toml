@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust/streaming-rs", "rust/sync-rs", "rust/temporal-rs"]
+members = ["rust/streaming-rs", "rust/sync-rs", "rust/temporal-rs", "rust/yuna-transport"]
 exclude = [
     "rust/builtins-rs",
     "rust/coordinates-rs",

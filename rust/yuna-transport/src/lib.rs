@@ -1,0 +1,311 @@
+#![forbid(unsafe_code)]
+
+pub mod fixture;
+mod protocol;
+mod websocket;
+
+use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{Stream, StreamExt};
+pub use protocol::Turn;
+use protocol::{ChatInput, MAX_INPUT_BYTES, MAX_REPLY_BYTES, new_id};
+use serde_json::json;
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::TcpListener,
+    sync::Semaphore,
+    time::{Instant, timeout_at},
+};
+use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
+
+const MAX_PROVIDER_ITEMS: usize = 8_192;
+
+pub type ChunkStream = Pin<Box<dyn Stream<Item = Result<String, ProviderFailure>> + Send>>;
+
+pub struct ProviderIdentity {
+    pub id: &'static str,
+    pub model: &'static str,
+}
+
+/// The transport polls one item at a time and drops the stream when the turn
+/// times out, the client disconnects or the server shuts down.
+pub trait Provider: Send + Sync + 'static {
+    fn identity(&self) -> ProviderIdentity;
+    fn stream(&self, turn: Turn) -> ChunkStream;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ProviderFailure {
+    Unavailable,
+}
+
+pub struct AppConfig {
+    pub auth_token: Option<String>,
+    pub max_concurrent_turns: u32,
+    pub input_timeout: Duration,
+    pub turn_timeout: Duration,
+    pub write_timeout: Duration,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            auth_token: None,
+            max_concurrent_turns: 8,
+            input_timeout: Duration::from_secs(10),
+            turn_timeout: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(3),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Transport {
+    config: Arc<AppConfig>,
+    provider: Arc<dyn Provider>,
+    slots: Arc<Semaphore>,
+    shutdown: CancellationToken,
+}
+
+impl Transport {
+    pub fn new(config: AppConfig, provider: Arc<dyn Provider>) -> Self {
+        assert!(
+            config.max_concurrent_turns > 0,
+            "turn capacity must be positive"
+        );
+        Self {
+            slots: Arc::new(Semaphore::new(config.max_concurrent_turns as usize)),
+            config: Arc::new(config),
+            provider,
+            shutdown: CancellationToken::new(),
+        }
+    }
+
+    pub fn router(&self) -> Router {
+        Router::new()
+            .route("/api/chat", post(chat))
+            .route("/api/chat/stream", get(websocket::upgrade))
+            .layer(DefaultBodyLimit::max(MAX_INPUT_BYTES))
+            .with_state(self.clone())
+    }
+
+    pub async fn serve(
+        self,
+        listener: TcpListener,
+        stop: impl Future<Output = ()> + Send + 'static,
+    ) -> io::Result<()> {
+        let shutdown = self.shutdown.clone();
+        let result = axum::serve(listener, self.router())
+            .with_graceful_shutdown(async move {
+                stop.await;
+                shutdown.cancel();
+            })
+            .await;
+        self.shutdown.cancel();
+
+        // An upgraded socket holds its permit until the socket task exits.
+        let _drained = self
+            .slots
+            .acquire_many(self.config.max_concurrent_turns)
+            .await;
+        result
+    }
+
+    fn authenticate(
+        &self,
+        headers: &HeaderMap,
+        query_token: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let Some(expected) = self.config.auth_token.as_deref() else {
+            return Ok(());
+        };
+        let token = match headers.get(header::AUTHORIZATION) {
+            Some(value) => {
+                let text = value
+                    .to_str()
+                    .map_err(|_| "Invalid authorization header format")?;
+                let mut parts = text.split_whitespace();
+                let scheme = parts.next();
+                let token = parts.next();
+                if token.is_none() || parts.next().is_some() {
+                    return Err("Invalid authorization header format");
+                }
+                if !scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer")) {
+                    return Err("Invalid authentication scheme");
+                }
+                token
+            }
+            None => query_token,
+        };
+        match token {
+            Some(token) if bool::from(token.as_bytes().ct_eq(expected.as_bytes())) => Ok(()),
+            Some(_) => Err("Invalid token"),
+            None => Err("Missing authorization header"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Reply {
+    text: String,
+    chunks: usize,
+    items: usize,
+    first_chunk_seconds: Option<f64>,
+}
+
+impl Reply {
+    fn record(&mut self, fragment: &str, started: Instant) -> Result<Option<usize>, TurnFailure> {
+        self.items += 1;
+        if self.items > MAX_PROVIDER_ITEMS || fragment.len() > MAX_REPLY_BYTES - self.text.len() {
+            return Err(TurnFailure::OutputLimit);
+        }
+        if fragment.is_empty() {
+            return Ok(None);
+        }
+        self.first_chunk_seconds
+            .get_or_insert_with(|| started.elapsed().as_secs_f64());
+        let index = self.chunks;
+        self.chunks += 1;
+        self.text.push_str(fragment);
+        Ok(Some(index))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TurnFailure {
+    Timeout,
+    Provider,
+    OutputLimit,
+    Stopping,
+}
+
+impl TurnFailure {
+    fn response(self) -> (StatusCode, &'static str, &'static str) {
+        match self {
+            Self::Timeout => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "provider_timeout",
+                "The language model request timed out. Try again shortly.",
+            ),
+            Self::Provider | Self::Stopping => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "provider_unavailable",
+                "The language model is temporarily unavailable.",
+            ),
+            Self::OutputLimit => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "chat_failed",
+                "The request could not be completed.",
+            ),
+        }
+    }
+
+    fn rest(self, message_id: &str, started: Instant) -> Response {
+        let (status, error, message) = self.response();
+        (
+            status,
+            Json(json!({"detail": {
+                "error": error, "message": message,
+                "elapsed_seconds": started.elapsed().as_secs_f64(),
+                "message_id": message_id,
+            }})),
+        )
+            .into_response()
+    }
+}
+
+fn capacity_exhausted() -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, "1")],
+        Json(json!({"detail": {"error": "rate_limited", "message": "Chat transport is busy."}})),
+    )
+        .into_response()
+}
+
+async fn chat(State(state): State<Transport>, request: Request) -> Response {
+    if let Err(reason) = state.authenticate(request.headers(), None) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": reason})),
+        )
+            .into_response();
+    }
+    let Ok(_permit) = state.slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    let span = tracing::info_span!("chat", transport = "rest", trace_id = %new_id());
+    async {
+        let input = tokio::select! {
+            _ = state.shutdown.cancelled() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            result = timeout_at(Instant::now() + state.config.input_timeout, Json::<ChatInput>::from_request(request, &state)) => result,
+        };
+        let input = match input {
+            Ok(Ok(Json(input))) => input,
+            Ok(Err(error)) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            }
+            Ok(Err(_)) => return invalid_input("invalid_json"),
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        };
+        let turn = match input.rest() {
+            Ok(turn) => turn,
+            Err(error) => return invalid_input(error.code()),
+        };
+        let started = Instant::now();
+        let message_id = turn.message_id.clone();
+        let session_id = turn.session_id.clone();
+        let request_id = turn.request_id.clone();
+        let conversation_id = turn.conversation_id.clone();
+        let persona_version = turn.persona_version.clone();
+        let provider = state.provider.identity();
+        let reply = tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => Err(TurnFailure::Stopping),
+            result = timeout_at(started + state.config.turn_timeout, async {
+                let mut reply = Reply::default();
+                let mut fragments = state.provider.stream(turn);
+                while let Some(fragment) = fragments.next().await {
+                    reply.record(&fragment.map_err(|_| TurnFailure::Provider)?, started)?;
+                }
+                Ok(reply)
+            }) => result.unwrap_or(Err(TurnFailure::Timeout)),
+        };
+        match reply {
+            Ok(reply) => {
+                tracing::info!(chunks = reply.chunks, elapsed_ms = started.elapsed().as_millis(), "chat complete");
+                Json(json!({
+                    "session_id": session_id, "reply": reply.text, "message_id": message_id,
+                    "request_id": request_id, "conversation_id": conversation_id,
+                    "status": "ok", "provider_id": provider.id, "model_id": provider.model,
+                    "source_verified": false, "transport_id": "LAN",
+                    "metadata": {
+                        "provider": provider.id, "persona_version": persona_version,
+                        "elapsed_seconds": started.elapsed().as_secs_f64(),
+                    }
+                })).into_response()
+            }
+            Err(failure) => {
+                tracing::info!(error = failure.response().1, "chat ended");
+                failure.rest(&message_id, started)
+            }
+        }
+    }.instrument(span).await
+}
+
+fn invalid_input(code: &'static str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"detail": [{"type": code}]})),
+    )
+        .into_response()
+}

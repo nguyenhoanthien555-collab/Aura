@@ -1,0 +1,139 @@
+"""Compare the Rust and FastAPI chat fixtures over localhost."""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+
+import httpx
+from websockets.sync.client import connect
+
+from scripts.record_rust_chat_contract import FRAGMENTS, REPLY, SESSION, TOKEN, fixture_app
+
+LOCAL_ADDRESS = re.compile(r"127\.0\.0\.1:(\d+)")
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def serve_fastapi():
+    import uvicorn
+
+    with fixture_app() as app:
+        uvicorn.run(
+            app, host="127.0.0.1", port=0, lifespan="off",
+            access_log=False, ws_per_message_deflate=False,
+        )
+
+
+@contextmanager
+def server(command):
+    with tempfile.TemporaryDirectory() as scratch:
+        log = Path(scratch) / "listener.log"
+        env = dict(os.environ, YUNA_TRANSPORT_PORT="0", YUNA_TRANSPORT_TOKEN=TOKEN)
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        with log.open("wb") as output, subprocess.Popen(
+            command, stdout=output, stderr=subprocess.STDOUT, env=env, creationflags=flags
+        ) as process:
+            try:
+                for _ in range(200):
+                    if process.poll() is not None:
+                        raise RuntimeError("fixture listener exited during startup")
+                    address = LOCAL_ADDRESS.search(ANSI.sub("", log.read_text(encoding="utf-8", errors="replace")))
+                    if address:
+                        yield int(address[1])
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise TimeoutError("fixture listener did not report its loopback port")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+
+
+def summary(samples):
+    ordered = sorted(samples)
+    return {
+        "median_ms": round(statistics.median(ordered), 3),
+        "p95_ms": round(ordered[math.ceil(0.95 * len(ordered)) - 1], 3),
+    }
+
+
+def run(port, turns):
+    rest_times, first_chunks, ws_times = [], [], []
+    path = f"/api/chat/stream?session_id={SESSION}&token={TOKEN}"
+    ws_request = json.dumps({"message": "  Chào Yuna  "}, ensure_ascii=False)
+    fragments = [fragment for fragment in FRAGMENTS if fragment]
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers, trust_env=False) as client:
+        for index in range(turns + 10):
+            start = time.perf_counter()
+            response = client.post("/api/chat", json={"session_id": SESSION, "message": "Chào Yuna"})
+            response.raise_for_status()
+            body = response.json()
+            if body["reply"] != REPLY or body["session_id"] != SESSION:
+                raise ValueError("unexpected REST reply")
+            if index >= 10:
+                rest_times.append((time.perf_counter() - start) * 1000)
+
+    for index in range(turns + 10):
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as tcp:
+            with connect(
+                f"ws://127.0.0.1:{port}{path}", sock=tcp, compression=None,
+                open_timeout=5, close_timeout=2,
+            ) as ws:
+                start = time.perf_counter()
+                ws.send(ws_request)
+                started = json.loads(ws.recv(timeout=5))
+                if started["type"] != "started":
+                    raise ValueError("unexpected opening frame")
+                for sequence, fragment in enumerate(fragments):
+                    chunk = json.loads(ws.recv(timeout=5))
+                    if sequence == 0:
+                        first = time.perf_counter()
+                    if (chunk["type"], chunk["index"], chunk["chunk"]) != ("chunk", sequence, fragment):
+                        raise ValueError("unexpected chunk")
+                complete = json.loads(ws.recv(timeout=5))
+                finished = time.perf_counter()
+                if (complete["type"], complete["text"]) != ("complete", REPLY):
+                    raise ValueError("unexpected terminal frame")
+        if index >= 10:
+            first_chunks.append((first - start) * 1000)
+            ws_times.append((finished - start) * 1000)
+    return {"rest": summary(rest_times), "ws_first_chunk": summary(first_chunks), "ws_complete": summary(ws_times)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rust_binary", type=Path)
+    parser.add_argument("--turns", type=int, default=80)
+    args = parser.parse_args()
+    if args.turns < 1:
+        parser.error("--turns must be positive")
+    commands = {
+        "fastapi": [
+            sys.executable, "-B", "-c",
+            "from scripts.benchmark_rust_chat_transport import serve_fastapi; serve_fastapi()",
+        ],
+        "rust": [str(args.rust_binary.resolve(strict=True))],
+    }
+    data = {"turns_per_route": args.turns, "transport": "loopback"}
+    for name, command in commands.items():
+        with server(command) as port:
+            data[name] = run(port, args.turns)
+    print(json.dumps(data, indent=2))
+
+
+if __name__ == "__main__":
+    main()
