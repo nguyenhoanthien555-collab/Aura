@@ -130,7 +130,7 @@ def main():
                 if instant == "1000":
                     with server(bridge_command, upstream_port=upstream) as disabled:
                         with httpx.Client(base_url=f"http://127.0.0.1:{disabled}", trust_env=False) as client:
-                            assert client.post(CLAIM, json={"device_id": DEVICE}, headers=headers).status_code == 404
+                            assert client.post(CLAIM, headers=headers).status_code == 404
                 with server(
                     bridge_command, upstream_port=upstream,
                     overrides={"YUNA_TRANSPORT_ANDROID_NOTIFICATIONS": "1"}, log_on_failure=True,

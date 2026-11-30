@@ -9,6 +9,7 @@ pending work, and auth on every route.
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -18,6 +19,7 @@ from server.device_gateway import (
     DeviceGateway,
     configure_device_gateway,
 )
+from server.routes import agent
 from server.routes.device import router as device_router
 
 
@@ -56,9 +58,12 @@ def _await_invocation(gateway, timeout_s: float = 5.0):
 
 
 
-def test_invoke_returns_the_structured_report_the_device_sent(client):
+def test_invoke_returns_the_structured_report_the_device_sent(client, monkeypatch):
 
     test_client, gateway = client
+    # This test supplies an unknown run ID. Resolve it in the fixture
+    # without starting the full server before the fake device can poll.
+    monkeypatch.setattr(agent, "get_agent_runtime", lambda: SimpleNamespace(get_run=lambda _id: None))
 
     def fake_device():
         # Poll until work appears rather than sleeping a fixed interval:

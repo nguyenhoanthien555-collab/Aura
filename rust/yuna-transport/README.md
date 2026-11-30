@@ -385,3 +385,45 @@ and applies a ten-second deadline.
 Run `python -m scripts.verify_rust_settings_bridge target/debug/yuna-transport.exe`
 to exercise these operations with disposable configuration, an
 offline provider probe and a synthetic key.
+
+## Optional Android screen and device endpoints
+
+Set `YUNA_TRANSPORT_ANDROID_SCREEN=1` to relay structured screen
+observations and multipart image uploads through FastAPI. Screen
+processing and consent settings are handled by the existing server.
+The bridge allows two concurrent screen requests and provides a 1 MiB
+JSON or 9 MiB multipart body cap. The upload deadline is 120 seconds,
+with 60 seconds to read the incoming body. FastAPI applies its own
+image size and type limits.
+
+Set `YUNA_TRANSPORT_ANDROID_DEVICE=1` for the existing Android device
+poll, result and agent-step endpoints. The two polling slots are
+independent of the two results and agent-step slots. The 35-second
+relay deadline covers the server's 30-second polling option. FastAPI
+continues to apply the existing run and execution policies.
+
+Run `python -m scripts.verify_rust_device_bridge target/debug/yuna-transport.exe`
+for a synthetic image upload, concurrent long polls and an offline
+agent step with session ownership enforced.
+
+## Android bridge preview
+
+All Android HTTP routes and the chat WebSocket are available when
+the bridge route options are enabled together, with FastAPI listening
+on the configured loopback upstream port.
+
+```powershell
+$env:YUNA_TRANSPORT_UPSTREAM_PORT = '8000'
+$env:YUNA_TRANSPORT_ANDROID_READS = '1'
+$env:YUNA_TRANSPORT_ANDROID_NOTIFICATIONS = '1'
+$env:YUNA_TRANSPORT_ANDROID_SYNC_WRITES = '1'
+$env:YUNA_TRANSPORT_ANDROID_MEMORY_WRITES = '1'
+$env:YUNA_TRANSPORT_ANDROID_SETTINGS_WRITES = '1'
+$env:YUNA_TRANSPORT_ANDROID_SCREEN = '1'
+$env:YUNA_TRANSPORT_ANDROID_DEVICE = '1'
+target/release/yuna-transport.exe
+```
+
+The default listener is `127.0.0.1:8012`. Android running on the
+standard local emulator can reach it at `http://10.0.2.2:8012`.
+The app continues using the bearer token configured on FastAPI.

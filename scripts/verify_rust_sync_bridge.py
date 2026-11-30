@@ -66,7 +66,7 @@ def verify(client):
     assert read(client.get("/api/sync/conflicts"))["conflicts"] == []
     assert len(read(client.get("/api/sync/conflicts?status=RESOLVED"))["conflicts"]) == 1
     assert read(client.get("/api/sync/status"))["total_local_events"] == 1
-    assert client.post("/api/sync/unlisted", json={}).status_code == 404
+    assert client.post("/api/sync/unlisted").status_code == 404
     assert client.post("/api/sync/events/push", content=b"x" * (8 * 1024 * 1024 + 1)).status_code == 413
 
 
@@ -82,7 +82,7 @@ def main():
         with server(worker, overrides=upstream_options, log_on_failure=True) as upstream:
             with server(bridge, upstream_port=upstream) as port:
                 with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=auth, trust_env=False) as client:
-                    assert client.post("/api/sync/register", json={"node_id": "fixture"}).status_code == 404
+                    assert client.post("/api/sync/register").status_code == 404
             options = {"YUNA_TRANSPORT_ANDROID_READS": "1", "YUNA_TRANSPORT_ANDROID_SYNC_WRITES": "1"}
             with server(bridge, upstream_port=upstream, overrides=options, log_on_failure=True) as port:
                 with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=auth, trust_env=False) as client:

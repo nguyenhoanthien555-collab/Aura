@@ -51,6 +51,8 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
         env.pop("YUNA_TRANSPORT_ANDROID_SYNC_WRITES", None)
         env.pop("YUNA_TRANSPORT_ANDROID_MEMORY_WRITES", None)
         env.pop("YUNA_TRANSPORT_ANDROID_SETTINGS_WRITES", None)
+        env.pop("YUNA_TRANSPORT_ANDROID_SCREEN", None)
+        env.pop("YUNA_TRANSPORT_ANDROID_DEVICE", None)
         env.pop("YUNA_LOCAL_PROVIDER_PORT", None)
         env.pop("YUNA_LOCAL_PROVIDER_MODEL", None)
         env.pop("YUNA_LOCAL_PROVIDER_FALLBACK_PORT", None)

@@ -41,6 +41,9 @@ const MAX_NOTIFICATION_REQUEST_BYTES: usize = 8192;
 const MAX_SYNC_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MEMORY_REQUEST_BYTES: usize = 128 * 1024;
 const MAX_SETTINGS_REQUEST_BYTES: usize = 128 * 1024;
+const MAX_SCREEN_MULTIPART_BYTES: usize = 9 * 1024 * 1024;
+const DEVICE_POLL_TIMEOUT: Duration = Duration::from_secs(35);
+const SCREEN_BODY_TIMEOUT: Duration = Duration::from_secs(60);
 const ANDROID_SYNC_WRITES: &[&str] = &[
     "/api/sync/register",
     "/api/sync/events/push",
@@ -64,6 +67,9 @@ const ANDROID_SETTINGS_WRITES: &[(&str, MethodFilter)] = &[
     ("/api/providers/test", MethodFilter::POST),
 ];
 const ANDROID_PROVIDER_KEY: &str = "/api/providers/{provider}/key";
+const ANDROID_SCREEN_POSTS: &[&str] = &["/api/screen", "/api/screen/upload"];
+const ANDROID_DEVICE_POSTS: &[&str] =
+    &["/api/device/poll", "/api/device/results", "/api/agent/step"];
 const ANDROID_READ_PATHS: &[&str] = &[
     "/api/settings",
     "/api/providers",
@@ -100,7 +106,14 @@ pub struct ChatBridge {
     sync_slots: Option<Arc<Semaphore>>,
     memory_slots: Option<Arc<Semaphore>>,
     settings_slots: Option<Arc<Semaphore>>,
+    screen_slots: Option<Arc<Semaphore>>,
+    device_slots: Option<Arc<DeviceSlots>>,
     shutdown: CancellationToken,
+}
+
+struct DeviceSlots {
+    polls: Semaphore,
+    actions: Semaphore,
 }
 
 impl ChatBridge {
@@ -129,6 +142,8 @@ impl ChatBridge {
             sync_slots: None,
             memory_slots: None,
             settings_slots: None,
+            screen_slots: None,
+            device_slots: None,
             shutdown: CancellationToken::new(),
         })
     }
@@ -155,6 +170,19 @@ impl ChatBridge {
 
     pub fn with_android_settings_writes(mut self) -> Self {
         self.settings_slots = Some(Arc::new(Semaphore::new(2)));
+        self
+    }
+
+    pub fn with_android_screen(mut self) -> Self {
+        self.screen_slots = Some(Arc::new(Semaphore::new(2)));
+        self
+    }
+
+    pub fn with_android_device(mut self) -> Self {
+        self.device_slots = Some(Arc::new(DeviceSlots {
+            polls: Semaphore::new(2),
+            actions: Semaphore::new(2),
+        }));
         self
     }
 
@@ -207,6 +235,16 @@ impl ChatBridge {
                     android_provider_key,
                 ),
             );
+        }
+        if self.screen_slots.is_some() {
+            for path in ANDROID_SCREEN_POSTS {
+                router = router.route(path, post(android_screen));
+            }
+        }
+        if self.device_slots.is_some() {
+            for path in ANDROID_DEVICE_POSTS {
+                router = router.route(path, post(android_device));
+            }
         }
         router.with_state(self.clone())
     }
@@ -422,11 +460,84 @@ fn is_ascii_identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+async fn android_screen(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    request: Request,
+) -> Response {
+    let Some(slots) = &state.screen_slots else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(_permit) = slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    let path = route.as_str();
+    let limits = if path == "/api/screen/upload" {
+        RelayLimits {
+            request_bytes: MAX_SCREEN_MULTIPART_BYTES,
+            body_timeout: SCREEN_BODY_TIMEOUT,
+            total_timeout: TURN_TIMEOUT,
+        }
+    } else {
+        RelayLimits::standard(MAX_INPUT_BYTES)
+    };
+    relay_bounded_android_http(&state, path, request, limits).await
+}
+
+async fn android_device(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    request: Request,
+) -> Response {
+    let Some(slots) = &state.device_slots else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let path = route.as_str();
+    let (admission, total_timeout) = match path {
+        "/api/device/poll" => (&slots.polls, DEVICE_POLL_TIMEOUT),
+        "/api/device/results" => (&slots.actions, READ_TIMEOUT),
+        _ => (&slots.actions, TURN_TIMEOUT),
+    };
+    let Ok(_permit) = admission.try_acquire() else {
+        return capacity_exhausted();
+    };
+    let limits = RelayLimits {
+        total_timeout,
+        ..RelayLimits::standard(MAX_INPUT_BYTES)
+    };
+    relay_bounded_android_http(&state, path, request, limits).await
+}
+
+struct RelayLimits {
+    request_bytes: usize,
+    body_timeout: Duration,
+    total_timeout: Duration,
+}
+
+impl RelayLimits {
+    fn standard(request_bytes: usize) -> Self {
+        Self {
+            request_bytes,
+            body_timeout: BODY_TIMEOUT,
+            total_timeout: READ_TIMEOUT,
+        }
+    }
+}
+
 async fn relay_android_http(
     state: &ChatBridge,
     path: &str,
     request: Request,
     request_limit: usize,
+) -> Response {
+    relay_bounded_android_http(state, path, request, RelayLimits::standard(request_limit)).await
+}
+
+async fn relay_bounded_android_http(
+    state: &ChatBridge,
+    path: &str,
+    request: Request,
+    limits: RelayLimits,
 ) -> Response {
     let query = request.uri().query();
     if query.is_some_and(|value| value.len() > MAX_QUERY_BYTES) {
@@ -443,12 +554,12 @@ async fn relay_android_http(
     let mut response = tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        response = timeout(READ_TIMEOUT, async {
+        response = timeout(limits.total_timeout, async {
             let has_body = matches!(parts.method, Method::POST | Method::PATCH | Method::PUT);
             let mut upstream_request = state.client.request(parts.method, url);
             if has_body {
                 headers_from(&parts.headers, &mut headers, &[header::CONTENT_TYPE]);
-                let body = match read_request_body(body, request_limit).await {
+                let body = match read_request_body(body, limits.request_bytes, limits.body_timeout).await {
                     Ok(body) => body,
                     Err(status) => return status.into_response(),
                 };
@@ -483,7 +594,7 @@ async fn rest(State(state): State<ChatBridge>, request: Request) -> Response {
 
 async fn forward_rest(state: &ChatBridge, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let body = match read_request_body(body, MAX_INPUT_BYTES).await {
+    let body = match read_request_body(body, MAX_INPUT_BYTES, BODY_TIMEOUT).await {
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
@@ -502,8 +613,12 @@ async fn forward_rest(state: &ChatBridge, request: Request) -> Response {
     relay_response(reply, MAX_WIRE_BYTES).await
 }
 
-async fn read_request_body(body: Body, limit: usize) -> Result<Bytes, StatusCode> {
-    match timeout(BODY_TIMEOUT, to_bytes(body, limit)).await {
+async fn read_request_body(
+    body: Body,
+    limit: usize,
+    deadline: Duration,
+) -> Result<Bytes, StatusCode> {
+    match timeout(deadline, to_bytes(body, limit)).await {
         Ok(Ok(body)) => Ok(body),
         Ok(Err(error))
             if std::error::Error::source(&error)

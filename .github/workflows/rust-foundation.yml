@@ -46,7 +46,7 @@ jobs:
           cargo clippy --locked -p yuna-transport --features cloud-groq --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -p yuna-transport --features cloud-groq
-      - name: Verify the loopback Brain bridge
+      - name: Verify loopback transport contracts
         if: matrix.mode == 'native'
         run: |
           cargo build --locked -p yuna-transport
@@ -62,6 +62,8 @@ jobs:
           python -m scripts.verify_rust_memory_bridge target/debug/yuna-transport.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m scripts.verify_rust_settings_bridge target/debug/yuna-transport.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_rust_device_bridge target/debug/yuna-transport.exe
       - name: Build and install release wheels
         if: matrix.mode == 'native'
         run: |

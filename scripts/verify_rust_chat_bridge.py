@@ -195,7 +195,7 @@ def verify_android_reads(client, upstream, headers):
     rejected = client.get("/api/memory/facts")
     assert rejected.status_code == 401 and rejected.headers["WWW-Authenticate"] == "Bearer"
     assert client.get("/api/notifications", headers=headers).status_code == 404
-    assert client.post("/api/memory/facts", headers=headers, json={}).status_code == 405
+    assert client.post("/api/memory/facts", headers=headers).status_code == 405
 
 
 def main():

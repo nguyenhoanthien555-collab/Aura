@@ -49,8 +49,10 @@ directly to FastAPI. The sync-write option adds four more operations.
 Those three options cover 20 Android operations, including all seven
 sync routes. Enabling the fourth option for memory writes brings total
 coverage to 28 of 38 Android HTTP operations. The settings and provider
-option adds five operations, bringing the combined coverage to 33 of 38.
-The chat WebSocket is verified separately.
+option adds five operations. The screen and device options cover the
+remaining five. All 38 Android HTTP operations and the chat WebSocket
+can now pass through the opt-in Rust bridge. The route inventory checks
+Retrofit declarations against FastAPI OpenAPI and the Rust allowlists.
 
 ## Latency references
 
@@ -185,13 +187,13 @@ Local run reports are stored under the ignored `test_tmp/` directory.
 
 The Windows Rust workspace has native extensions with Python fallback,
 an Axum bridge, and a standalone local inference preview. Production
-still starts FastAPI. Android remains Kotlin and requires FastAPI
-for routes outside the optional bridge.
+still starts FastAPI. Android remains Kotlin, and the optional
+bridge continues to call FastAPI for the underlying services.
 
 | Phase | Verified | Pending for production migration |
 | --- | --- | --- |
 | Foundation | Native streaming, temporal and sync wheels, contract tests, CI definitions | Release integration against the owner's current working tree |
-| Runtime and Brain | Chat relay, health and readiness, optional Android reads and notification routes, native Qwen3 and SmolVLM, context limits, failover, prefix caching | Remaining Android routes, live provider parity and full Python Brain behavior, including tools and persistent writes |
+| Runtime and Brain | All Android HTTP operations declared in the bridge, chat relay, health and readiness, native Qwen3 and SmolVLM, context limits, failover, prefix caching | Whole-client deployment rehearsal, live provider parity and full Python Brain behavior, including tools and persistent writes |
 | Memory | Additive migration rehearsal, hybrid retrieval with Python fallback, opt-in atomic native transcript completion | Applying the index to deployment data, real embedding quality and parity for the remaining production memory writes |
 | Autonomy | Leased notification delivery, bounded scheduler, atomic send history, process-exit recovery, optional persistent simulated routine, Android API 35 emulator delivery | Physical-device notification acceptance, long-running soak and richer simulated activities |
 | Voice | Windows PCM conversion and output, streaming sentences, activity-driven interruption during manual capture | Physical input, echo cancellation, continuous duplex and a matched provider/hardware run |
