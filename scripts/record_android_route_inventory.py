@@ -31,7 +31,16 @@ def inventory():
     stream = (REMOTE / "AuraStreamClient.kt").read_text(encoding="utf-8")
     bridge = (PROJECT_ROOT / "rust/yuna-transport/src/bridge.rs").read_text(encoding="utf-8")
     read_paths = bridge.split("const ANDROID_READ_PATHS:", 1)[1].split("];", 1)[0]
-    opt_in = {("GET", path) for path in re.findall(r'"(/api/[^"]+)"', read_paths)}
+    reads = {("GET", path) for path in re.findall(r'"(/api/[^"]+)"', read_paths)}
+    notification_block = bridge.split("if self.notification_slots.is_some()", 1)[1].split("}", 1)[0]
+    notifications = {
+        ((direct or filter_method).upper(), path)
+        for path, direct, filter_method in re.findall(
+            r'\.route\(\s*"(/api/notifications[^"]*)"\s*,\s*(?:(post)\(|on\(MethodFilter::(GET),)',
+            notification_block,
+        )
+    }
+    opt_in = reads | notifications
     return {
         "retrofit_methods": len(client),
         "fastapi_openapi_operations": len(upstream),
@@ -40,9 +49,11 @@ def inventory():
         "remaining_retrofit_groups": dict(Counter(
             path.split("/")[2] for _, path in client - BRIDGED_ANDROID_HTTP
         )),
-        "optional_bridged_reads_matched": len(client & upstream & opt_in),
+        "optional_bridged_reads_matched": len(client & upstream & reads),
+        "optional_bridged_notifications_matched": len(client & upstream & notifications),
         "optional_bridge_operation_mismatches": sorted(opt_in - (client & upstream)),
-        "remaining_with_optional_reads": len(client - BRIDGED_ANDROID_HTTP - opt_in),
+        "remaining_with_optional_reads": len(client - BRIDGED_ANDROID_HTTP - reads),
+        "remaining_with_all_bridge_options": len(client - BRIDGED_ANDROID_HTTP - opt_in),
         "ws_chat_declared": "/api/chat/stream" in stream,
     }
 

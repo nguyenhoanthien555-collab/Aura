@@ -42,6 +42,12 @@ compares authenticated settings and memory JSON byte for byte and checks
 that query validation, missing credentials and write methods are handled
 consistently with the bridge's documented route scope.
 
+The separate notification relay adds the three supported notification
+operations. With both bridge options enabled, the verified route maps
+cover 16 of 38 Android HTTP operations and route the remaining 22
+directly to FastAPI. The route maps are HTTP declarations and the chat
+WebSocket is verified separately.
+
 ## Latency references
 
 The loopback comparison replayed the same deterministic text fixture.
@@ -109,6 +115,13 @@ comparisons apply to the measured warm cache and cache-disabled paths.
 CUDA reached 41.143 ms median first chunk with cache enabled. Its
 input digests matched across modes and its reply digests differed,
 so it did not pass the same parity check.
+
+The Windows release at `812fe0f` repeated the 24-turn-per-mode Vulkan
+comparison across the same six prompts. Both input and reply digests
+matched. Median first chunk fell from 2,271.406 ms to 59.478 ms
+(38.19×). Its p95 fell from 2,452.196 ms to 74.899 ms (32.74×).
+Median complete reply fell from 2,419.849 ms to 167.835 ms (14.42×).
+The earlier 129.14× p95 ratio did not repeat.
 
 Five fresh Vulkan model processes per mode measured first native chat
 with the same 27,401-character system prompt and greeting. Startup
