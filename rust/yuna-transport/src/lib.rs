@@ -77,6 +77,7 @@ pub enum ProviderFailure {
     Timeout,
     Unsupported,
     ContextLimit,
+    InvalidImage,
 }
 
 pub struct AppConfig {
@@ -248,6 +249,7 @@ enum TurnFailure {
     Stopping,
     Unsupported,
     ContextLimit,
+    InvalidImage,
     Interrupted,
 }
 
@@ -258,6 +260,7 @@ impl From<ProviderFailure> for TurnFailure {
             ProviderFailure::Timeout => Self::Timeout,
             ProviderFailure::Unsupported => Self::Unsupported,
             ProviderFailure::ContextLimit => Self::ContextLimit,
+            ProviderFailure::InvalidImage => Self::InvalidImage,
         }
     }
 }
@@ -284,6 +287,11 @@ impl TurnFailure {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "context_length_exceeded",
                 "The input exceeds the model's context window.",
+            ),
+            Self::InvalidImage => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_image",
+                "Use a supported JPEG or PNG image within the upload limits.",
             ),
             Self::Interrupted => (
                 StatusCode::CONFLICT,

@@ -16,13 +16,73 @@ use yuna_transport::{
 };
 
 async fn provider(app: Router) -> (Arc<LocalProvider>, tokio::task::JoinHandle<()>) {
+    provider_with_vision(app, false).await
+}
+
+async fn provider_with_vision(
+    app: Router,
+    vision: bool,
+) -> (Arc<LocalProvider>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (
-        Arc::new(LocalProvider::new(port, "fixture-model".into()).unwrap()),
+        Arc::new(
+            LocalProvider::new(port, "fixture-model".into())
+                .unwrap()
+                .with_vision(vision),
+        ),
         task,
     )
+}
+
+#[tokio::test]
+async fn enabled_vision_sends_only_valid_inline_images_to_the_model() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUrkAAAAASUVORK5CYII=";
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["messages"][0], json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Look"},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{PNG}")}},
+                ],
+            }));
+            event_stream(vec![Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"pixel\"}}]}\n\ndata: [DONE]\n\n",
+            )])
+        }),
+    );
+    let (provider, task) = provider_with_vision(app, true).await;
+    let router = Transport::new(AppConfig::default(), provider).router();
+    for (image, mime, expected) in [
+        (PNG, "image/png", StatusCode::OK),
+        (PNG, "image/jpeg", StatusCode::UNPROCESSABLE_ENTITY),
+        ("invalid", "image/png", StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "https://example.invalid/image.png",
+            "image/png",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let request = Request::post("/api/chat")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"message": "Look", "image": image, "image_mime": mime}).to_string(),
+            ))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if expected == StatusCode::OK {
+            assert_eq!(body["reply"], "pixel");
+        } else {
+            assert_eq!(body["detail"]["error"], "invalid_image");
+        }
+    }
+    task.abort();
 }
 
 fn turn() -> Turn {

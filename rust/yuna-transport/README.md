@@ -111,7 +111,8 @@ cargo run --locked --release -p yuna-transport
 
 The preview sends one user-role text message and streams SSE asynchronously
 for both chat routes. It reports incomplete provider streams as errors,
-caps response bytes, and rejects image and tool payloads. A model-reported
+caps response bytes and rejects tool payloads. Images require the explicit
+vision option below. A model-reported
 context overflow becomes `context_length_exceeded`. The preview does its
 own text generation without Python's personality, memory, provider
 routing or tools. Use the FastAPI bridge for those application behaviors.
@@ -183,3 +184,19 @@ other native context available.
 
 Add `--legacy-fixture` to the local history verifier to create and check
 a disposable SQLite transcript. It can also exercise the fallback.
+
+## Local vision
+
+Set `YUNA_LOCAL_PROVIDER_VISION=1` for a loopback model that supports
+inline images. When failover is configured, both models should support
+the same image inputs. Both chat routes accept base64 JPEG or PNG
+under the request body cap, with a 720 KiB decoded limit and a maximum
+of 8 million pixels. Only validated inline data is sent to the model.
+Conversation history retains text only.
+
+```powershell
+python -m scripts.verify_native_chat_vision target/release/yuna-transport.exe path/to/llama-server.exe path/to/model.gguf path/to/mmproj.gguf
+```
+
+The verifier generates red and blue fixtures and checks their local
+REST and WebSocket responses. [llama.cpp multimodal setup](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md)

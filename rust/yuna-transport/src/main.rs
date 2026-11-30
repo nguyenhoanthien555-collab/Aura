@@ -24,6 +24,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let fallback_port = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_PORT")?;
     let fallback_model = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_MODEL")?;
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    let vision = match optional_env("YUNA_LOCAL_PROVIDER_VISION")?.as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "YUNA_LOCAL_PROVIDER_VISION must be 0 or 1",
+            )
+            .into());
+        }
+    };
     let legacy_transcript = env::var_os("YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB").map(PathBuf::from);
     let retain_history = match optional_env("YUNA_LOCAL_PROVIDER_HISTORY")?.as_deref() {
         None | Some("0") => false,
@@ -42,6 +53,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             || fallback_port.is_some()
             || fallback_model.is_some()
             || system_prompt.is_some()
+            || vision
             || legacy_transcript.is_some()
             || retain_history)
     {
@@ -77,6 +89,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         (None, None)
             if system_prompt.is_none()
                 && !retain_history
+                && !vision
                 && legacy_transcript.is_none()
                 && fallback_port.is_none()
                 && fallback_model.is_none() =>
@@ -92,7 +105,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 )
                 .into());
             }
-            let provider = LocalProvider::new(provider_port, model)?;
+            let provider = LocalProvider::new(provider_port, model)?.with_vision(vision);
             let provider = match system_prompt {
                 Some(path) => provider.with_system_prompt_file(&path)?,
                 None => provider,

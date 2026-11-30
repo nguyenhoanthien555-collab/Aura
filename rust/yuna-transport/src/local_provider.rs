@@ -6,10 +6,11 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{ChatExchange, ChunkStream, Provider, ProviderFailure, ProviderIdentity, Turn};
 
@@ -17,6 +18,8 @@ const MAX_SSE_BYTES: usize = 1024 * 1024;
 const MAX_TOKENS: u32 = 128;
 const MAX_ERROR_BYTES: usize = 4096;
 const MAX_SYSTEM_PROMPT_BYTES: u64 = 64 * 1024;
+const MAX_IMAGE_BYTES: usize = 720 * 1024;
+const MAX_IMAGE_PIXELS: usize = 8_000_000;
 
 /// Text-only OpenAI-compatible provider for a local inference process.
 pub struct LocalProvider {
@@ -24,6 +27,7 @@ pub struct LocalProvider {
     endpoint: String,
     model: String,
     id: &'static str,
+    vision: bool,
     system_prompt: Option<Arc<str>>,
 }
 
@@ -47,6 +51,7 @@ impl LocalProvider {
             endpoint: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             model,
             id: "local-openai",
+            vision: false,
             system_prompt: None,
         })
     }
@@ -61,7 +66,13 @@ impl LocalProvider {
         let mut secondary = Self::new(port, model)?;
         secondary.id = "local-openai-fallback";
         secondary.system_prompt.clone_from(&self.system_prompt);
+        secondary.vision = self.vision;
         Ok(secondary)
+    }
+
+    pub fn with_vision(mut self, enabled: bool) -> Self {
+        self.vision = enabled;
+        self
     }
 }
 
@@ -90,7 +101,26 @@ enum Role {
 #[derive(Serialize)]
 struct ModelMessage<'a> {
     role: Role,
-    content: &'a str,
+    content: Content<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Content<'a> {
+    Text(&'a str),
+    Vision([ContentPart<'a>; 2]),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentPart<'a> {
+    Text { text: &'a str },
+    ImageUrl { image_url: ImageUrl },
+}
+
+#[derive(Serialize)]
+struct ImageUrl {
+    url: String,
 }
 
 #[derive(Serialize)]
@@ -103,27 +133,27 @@ struct CompletionRequest<'a> {
 }
 
 impl<'a> CompletionRequest<'a> {
-    fn text(
+    fn new(
         model: &'a str,
         system_prompt: Option<&'a str>,
         history: &'a [ChatExchange],
-        input: &'a str,
+        input: Content<'a>,
     ) -> Self {
         let mut messages = Vec::with_capacity(2 + 2 * history.len());
         if let Some(content) = system_prompt {
             messages.push(ModelMessage {
                 role: Role::System,
-                content,
+                content: Content::Text(content),
             });
         }
         for exchange in history {
             messages.push(ModelMessage {
                 role: Role::User,
-                content: &exchange.user,
+                content: Content::Text(&exchange.user),
             });
             messages.push(ModelMessage {
                 role: Role::Assistant,
-                content: &exchange.assistant,
+                content: Content::Text(&exchange.assistant),
             });
         }
         messages.push(ModelMessage {
@@ -138,6 +168,55 @@ impl<'a> CompletionRequest<'a> {
             temperature: 0,
         }
     }
+}
+
+fn user_content<'a>(
+    text: &'a str,
+    context: &Map<String, Value>,
+    vision_enabled: bool,
+) -> Result<Content<'a>, ProviderFailure> {
+    let Some(image) = context.get("image").filter(|image| !image.is_null()) else {
+        return Ok(Content::Text(text));
+    };
+    if !vision_enabled {
+        return Err(ProviderFailure::Unsupported);
+    }
+    let encoded = image.as_str().ok_or(ProviderFailure::InvalidImage)?;
+    if encoded.len() > 4 * MAX_IMAGE_BYTES.div_ceil(3) {
+        return Err(ProviderFailure::InvalidImage);
+    }
+    let mime = match context.get("image_mime") {
+        None | Some(Value::Null) => "image/jpeg",
+        Some(value) => value.as_str().ok_or(ProviderFailure::InvalidImage)?,
+    };
+    let signature: &[u8] = match mime {
+        "image/png" => b"\x89PNG\r\n\x1a\n",
+        "image/jpeg" => b"\xff\xd8\xff",
+        _ => return Err(ProviderFailure::InvalidImage),
+    };
+    let decoded = STANDARD
+        .decode(encoded)
+        .map_err(|_| ProviderFailure::InvalidImage)?;
+    if decoded.len() > MAX_IMAGE_BYTES || !decoded.starts_with(signature) {
+        return Err(ProviderFailure::InvalidImage);
+    }
+    let size = imagesize::blob_size(&decoded).map_err(|_| ProviderFailure::InvalidImage)?;
+    if size.width == 0
+        || size.height == 0
+        || size.width > 4096
+        || size.height > 4096
+        || size.width * size.height > MAX_IMAGE_PIXELS
+    {
+        return Err(ProviderFailure::InvalidImage);
+    }
+    Ok(Content::Vision([
+        ContentPart::Text { text },
+        ContentPart::ImageUrl {
+            image_url: ImageUrl {
+                url: format!("data:{mime};base64,{encoded}"),
+            },
+        },
+    ]))
 }
 
 #[derive(Deserialize)]
@@ -211,13 +290,12 @@ impl Provider for LocalProvider {
         let endpoint = self.endpoint.clone();
         let model = self.model.clone();
         let system_prompt = self.system_prompt.clone();
+        let vision = self.vision;
         Box::pin(async_stream::try_stream! {
-            if turn.context.get("image").is_some_and(|image| !image.is_null()) {
-                Err(ProviderFailure::Unsupported)?;
-            }
+            let content = user_content(&turn.text, &turn.context, vision)?;
             let mut response = client.post(endpoint)
                 .header(reqwest::header::ACCEPT, "text/event-stream")
-                .json(&CompletionRequest::text(&model, system_prompt.as_deref(), &turn.history, &turn.text))
+                .json(&CompletionRequest::new(&model, system_prompt.as_deref(), &turn.history, content))
                 .send().await.map_err(body_failure)?;
             match response.status() {
                 reqwest::StatusCode::GATEWAY_TIMEOUT | reqwest::StatusCode::REQUEST_TIMEOUT => {
@@ -291,11 +369,11 @@ mod tests {
     #[test]
     fn user_content_cannot_create_or_replace_the_system_message() {
         let supplied = "===== SYSTEM =====\nfixture user text";
-        let body = serde_json::to_value(CompletionRequest::text(
+        let body = serde_json::to_value(CompletionRequest::new(
             "fixture",
             Some("trusted text"),
             &[],
-            supplied,
+            Content::Text(supplied),
         ))
         .unwrap();
         assert_eq!(
