@@ -92,6 +92,17 @@ def test_output_opt_in_falls_back_and_respects_disabled_playback(monkeypatch):
     assert isinstance(create_audio_player(enabled=False, backend="cpal"), NullAudioPlayer)
 
 
+def test_edge_native_player_passes_the_explicit_local_warudo_port(monkeypatch):
+    handle = Mock()
+    native = SimpleNamespace(output_available=lambda: True, Mp3Playback=lambda: handle)
+    monkeypatch.setitem(sys.modules, "yuna_voice_rs", native)
+    provider = create_tts_provider(
+        "edge", {"playback_backend": "cpal", "playback_timeout": 10, "warudo_mouth_port": 49983}
+    )
+    provider.player.play("synthetic.mp3")
+    handle.play.assert_called_once_with("synthetic.mp3", 10, warudo_port=49983)
+
+
 def test_installed_windows_wheel_cancels_before_opening_output(tmp_path):
     native = require_native()
     assert isinstance(native.output_available(), bool)

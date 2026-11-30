@@ -329,6 +329,7 @@ class CpalAudioPlayer:
     def __init__(self, native, timeout: float = MAX_PLAYBACK_SECONDS):
         self._native = native
         self.timeout = timeout
+        self.warudo_mouth_port: int | None = None
         self._lock = threading.Lock()
         self._active = None
 
@@ -342,7 +343,10 @@ class CpalAudioPlayer:
                 raise RuntimeError("A native audio clip is already playing")
             self._active = playback
         try:
-            playback.play(path, self.timeout)
+            if self.warudo_mouth_port is None:
+                playback.play(path, self.timeout)
+            else:
+                playback.play(path, self.timeout, warudo_port=self.warudo_mouth_port)
         finally:
             with self._lock:
                 self._active = None

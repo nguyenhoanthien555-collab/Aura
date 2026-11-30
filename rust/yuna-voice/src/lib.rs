@@ -13,3 +13,6 @@ pub mod wasapi_output;
 
 #[cfg(all(windows, feature = "python"))]
 mod python;
+
+#[cfg(all(windows, feature = "python"))]
+mod world_playback;

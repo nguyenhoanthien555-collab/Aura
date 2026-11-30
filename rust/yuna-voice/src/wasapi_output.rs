@@ -35,7 +35,7 @@ pub fn play_pcm16(
     source_rate: u32,
     cancel: Arc<PlaybackCancel>,
 ) -> Result<PlaybackOutcome, PlaybackError> {
-    play_pcm16_until(source, source_rate, cancel, None)
+    play_pcm16_until(source, source_rate, cancel, None, None)
 }
 
 pub(crate) fn play_pcm16_until(
@@ -43,9 +43,13 @@ pub(crate) fn play_pcm16_until(
     source_rate: u32,
     cancel: Arc<PlaybackCancel>,
     deadline: Option<Instant>,
+    started: Option<mpsc::SyncSender<Instant>>,
 ) -> Result<PlaybackOutcome, PlaybackError> {
     if cancel.stopped() {
         return Ok(PlaybackOutcome::Interrupted);
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(PlaybackError::Incomplete);
     }
     let device = cpal::default_host()
         .default_output_device()
@@ -56,11 +60,21 @@ pub(crate) fn play_pcm16_until(
     let playback = PcmPlayback::new(source, source_rate, config.sample_rate, config.channels)?;
     let (signal, done) = mpsc::sync_channel(2);
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => output_stream::<f32>(&device, config, playback, signal, &cancel),
-        SampleFormat::I16 => output_stream::<i16>(&device, config, playback, signal, &cancel),
-        SampleFormat::I24 => output_stream::<cpal::I24>(&device, config, playback, signal, &cancel),
-        SampleFormat::I32 => output_stream::<i32>(&device, config, playback, signal, &cancel),
-        SampleFormat::U16 => output_stream::<u16>(&device, config, playback, signal, &cancel),
+        SampleFormat::F32 => {
+            output_stream::<f32>(&device, config, playback, signal, &cancel, started)
+        }
+        SampleFormat::I16 => {
+            output_stream::<i16>(&device, config, playback, signal, &cancel, started)
+        }
+        SampleFormat::I24 => {
+            output_stream::<cpal::I24>(&device, config, playback, signal, &cancel, started)
+        }
+        SampleFormat::I32 => {
+            output_stream::<i32>(&device, config, playback, signal, &cancel, started)
+        }
+        SampleFormat::U16 => {
+            output_stream::<u16>(&device, config, playback, signal, &cancel, started)
+        }
         _ => return Err(PlaybackError::Unsupported),
     }?;
     if cancel.stopped() {
@@ -117,6 +131,7 @@ fn output_stream<T>(
     mut playback: PcmPlayback,
     signal: mpsc::SyncSender<Result<Instant, cpal::Error>>,
     cancel: &Arc<PlaybackCancel>,
+    mut started: Option<mpsc::SyncSender<Instant>>,
 ) -> Result<Stream, cpal::Error>
 where
     T: SizedSample + FromSample<f32>,
@@ -133,12 +148,19 @@ where
                 return;
             }
             let emitted = playback.fill(data, T::from_sample);
-            if playback.finished() {
+            let finished = playback.finished();
+            if finished || (emitted > 0 && started.is_some()) {
                 let timestamp = info.timestamp();
                 let buffered = timestamp.playback.duration_since(timestamp.callback);
-                let last_frame = Duration::from_secs_f64(emitted as f64 / frames_per_second);
-                let _ = output_signal.try_send(Ok(Instant::now() + buffered + last_frame));
-                reported = true;
+                let play_at = Instant::now() + buffered;
+                if let Some(started) = started.take() {
+                    let _ = started.try_send(play_at);
+                }
+                if finished {
+                    let last_frame = Duration::from_secs_f64(emitted as f64 / frames_per_second);
+                    let _ = output_signal.try_send(Ok(play_at + last_frame));
+                    reported = true;
+                }
             }
         },
         move |error| {

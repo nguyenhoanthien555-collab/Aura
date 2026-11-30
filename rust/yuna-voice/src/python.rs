@@ -8,7 +8,7 @@ use pyo3::types::PyBytes;
 
 use crate::pcm::pcm16_le;
 use crate::playback::PlaybackCancel;
-use crate::{mp3, wasapi, wasapi_output};
+use crate::{mp3, wasapi, wasapi_output, world_playback};
 
 #[pyfunction]
 fn input_available(py: Python<'_>) -> bool {
@@ -48,7 +48,17 @@ impl Mp3Playback {
         self.0.stop();
     }
 
-    fn play(&self, py: Python<'_>, path: PathBuf, timeout: f64) -> PyResult<bool> {
+    #[pyo3(signature = (path, timeout, warudo_port=None))]
+    fn play(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        timeout: f64,
+        warudo_port: Option<u16>,
+    ) -> PyResult<bool> {
+        if warudo_port == Some(0) {
+            return Err(PyValueError::new_err("invalid Warudo receiver port"));
+        }
         let timeout = Duration::try_from_secs_f64(timeout)
             .ok()
             .and_then(|value| Instant::now().checked_add(value))
@@ -60,7 +70,7 @@ impl Mp3Playback {
             let Some((rate, pcm)) = decoded else {
                 return Ok(false);
             };
-            wasapi_output::play_pcm16_until(pcm, rate, cancel, Some(timeout))
+            world_playback::play(pcm, rate, cancel, timeout, warudo_port)
                 .map(|outcome| outcome == wasapi_output::PlaybackOutcome::Finished)
                 .map_err(|error| PyRuntimeError::new_err(error.to_string()))
         })

@@ -58,3 +58,12 @@ For Edge TTS, opt into native MP3 decoding and WASAPI playback using
 crate first. The player limits input to 8 MiB and 120 seconds of
 decoded audio, applies the existing playback timeout, and cancels
 the active clip on stop. Other TTS providers keep their own players.
+
+To drive the dedicated iFacialMocap mouth receiver for this player,
+set `voice.tts.warudo_mouth_port` to the scene's IPv4 loopback port.
+The player tracks the audio amplitude relative to WASAPI's estimated
+playback time. A separate worker sends coalesced mouth frames and
+resets the mouth when audio completes or is canceled. This requires a
+mouth-only tracking scene so the packet's neutral channels cannot
+compete with other face tracking. UDP send success confirms the local
+transport only.

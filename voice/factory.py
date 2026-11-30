@@ -211,6 +211,9 @@ def _build_edge(options: dict):
     # already instant.
     if isinstance(player, (SystemAudioPlayer, CpalAudioPlayer)):
         player.timeout = playback_timeout
+    port = options.get("warudo_mouth_port")
+    if isinstance(player, CpalAudioPlayer) and type(port) is int and 1 <= port <= 65535:
+        player.warudo_mouth_port = port
 
     return EdgeTTSProvider(
         voice=(options.get("voice") or "").strip() or DEFAULT_VOICE,

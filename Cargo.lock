@@ -3083,6 +3083,7 @@ dependencies = [
  "pyo3",
  "symphonia",
  "thiserror 2.0.21",
+ "yuna-world",
 ]
 
 [[package]]

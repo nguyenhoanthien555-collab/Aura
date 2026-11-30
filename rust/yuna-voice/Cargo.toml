@@ -8,7 +8,7 @@ publish.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-python = ["dep:pyo3", "dep:symphonia", "wasapi"]
+python = ["dep:pyo3", "dep:symphonia", "dep:yuna-world", "wasapi"]
 wasapi = ["dep:cpal"]
 
 [dependencies]
@@ -18,3 +18,4 @@ thiserror = "2"
 pyo3 = { workspace = true, optional = true }
 cpal = { version = "0.18.2", optional = true }
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3"], optional = true }
+yuna-world = { path = "../yuna-world", optional = true }
