@@ -21,13 +21,14 @@ const MAX_SYSTEM_PROMPT_BYTES: u64 = 64 * 1024;
 const MAX_IMAGE_BYTES: usize = 720 * 1024;
 const MAX_IMAGE_PIXELS: usize = 8_000_000;
 
-/// Text-only OpenAI-compatible provider for a local inference process.
+/// OpenAI-compatible provider for a local inference process.
 pub struct LocalProvider {
     client: reqwest::Client,
-    endpoint: String,
+    base_url: String,
     model: String,
     id: &'static str,
     vision: bool,
+    context_window: Option<u32>,
     system_prompt: Option<Arc<str>>,
 }
 
@@ -48,10 +49,11 @@ impl LocalProvider {
             .map_err(io::Error::other)?;
         Ok(Self {
             client,
-            endpoint: format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            base_url: format!("http://127.0.0.1:{port}"),
             model,
             id: "local-openai",
             vision: false,
+            context_window: None,
             system_prompt: None,
         })
     }
@@ -67,12 +69,24 @@ impl LocalProvider {
         secondary.id = "local-openai-fallback";
         secondary.system_prompt.clone_from(&self.system_prompt);
         secondary.vision = self.vision;
+        secondary.context_window = self.context_window;
         Ok(secondary)
     }
 
     pub fn with_vision(mut self, enabled: bool) -> Self {
         self.vision = enabled;
         self
+    }
+
+    pub fn with_context_window(mut self, tokens: u32) -> io::Result<Self> {
+        if !(256..=131_072).contains(&tokens) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid local context window",
+            ));
+        }
+        self.context_window = Some(tokens);
+        Ok(self)
     }
 }
 
@@ -121,6 +135,78 @@ enum ContentPart<'a> {
 #[derive(Serialize)]
 struct ImageUrl {
     url: String,
+}
+
+async fn bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T, ProviderFailure> {
+    if !response.status().is_success() {
+        return Err(match response.status() {
+            reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::GATEWAY_TIMEOUT => {
+                ProviderFailure::Timeout
+            }
+            _ => ProviderFailure::Unavailable,
+        });
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(body_failure)? {
+        if chunk.len() > MAX_SSE_BYTES - body.len() {
+            return Err(ProviderFailure::Unavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| ProviderFailure::Unavailable)
+}
+
+#[derive(Deserialize)]
+struct RenderedPrompt {
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+struct Tokens {
+    tokens: Vec<u32>,
+}
+
+async fn fit_history<'a>(
+    client: &reqwest::Client,
+    base: &str,
+    window: u32,
+    model: &str,
+    system: Option<&str>,
+    history: &'a [ChatExchange],
+    input: &str,
+) -> Result<&'a [ChatExchange], ProviderFailure> {
+    for dropped in 0..=history.len() {
+        let retained = &history[dropped..];
+        let request = CompletionRequest::new(model, system, retained, Content::Text(input));
+        let rendered: RenderedPrompt = bounded_json(
+            client
+                .post(format!("{base}/apply-template"))
+                .json(&serde_json::json!({"messages": request.messages}))
+                .send()
+                .await
+                .map_err(body_failure)?,
+        )
+        .await?;
+        let tokenized: Tokens = bounded_json(
+            client
+                .post(format!("{base}/tokenize"))
+                .json(&serde_json::json!({
+                    "content": rendered.prompt, "add_special": true, "parse_special": true,
+                }))
+                .send()
+                .await
+                .map_err(body_failure)?,
+        )
+        .await?;
+        let prompt_tokens = tokenized.tokens.len();
+        if prompt_tokens <= (window - MAX_TOKENS) as usize {
+            tracing::debug!(prompt_tokens, window, dropped, "local text prompt fits");
+            return Ok(retained);
+        }
+    }
+    Err(ProviderFailure::ContextLimit)
 }
 
 #[derive(Serialize)]
@@ -287,15 +373,21 @@ impl Provider for LocalProvider {
 
     fn stream(&self, turn: Turn) -> ChunkStream {
         let client = self.client.clone();
-        let endpoint = self.endpoint.clone();
+        let base = self.base_url.clone();
         let model = self.model.clone();
         let system_prompt = self.system_prompt.clone();
         let vision = self.vision;
+        let context_window = self.context_window;
         Box::pin(async_stream::try_stream! {
             let content = user_content(&turn.text, &turn.context, vision)?;
-            let mut response = client.post(endpoint)
+            let history = match (&content, context_window) {
+                (Content::Text(input), Some(window)) =>
+                    fit_history(&client, &base, window, &model, system_prompt.as_deref(), &turn.history, input).await?,
+                _ => &turn.history,
+            };
+            let mut response = client.post(format!("{base}/v1/chat/completions"))
                 .header(reqwest::header::ACCEPT, "text/event-stream")
-                .json(&CompletionRequest::new(&model, system_prompt.as_deref(), &turn.history, content))
+                .json(&CompletionRequest::new(&model, system_prompt.as_deref(), history, content))
                 .send().await.map_err(body_failure)?;
             match response.status() {
                 reqwest::StatusCode::GATEWAY_TIMEOUT | reqwest::StatusCode::REQUEST_TIMEOUT => {

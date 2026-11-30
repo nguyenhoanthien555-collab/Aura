@@ -200,3 +200,20 @@ python -m scripts.verify_native_chat_vision target/release/yuna-transport.exe pa
 
 The verifier generates red and blue fixtures and checks their local
 REST and WebSocket responses. [llama.cpp multimodal setup](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md)
+
+## Native text context budget
+
+Set `YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW` to the llama.cpp model
+server's per-slot context window in tokens. The native text preview
+uses the same server's chat template and tokenizer before inference,
+reserves 128 output tokens, and discards oldest complete exchanges
+until the request fits. The system message and current input stay
+intact. If those alone exceed the budget, the turn returns
+`context_length_exceeded`. These additional loopback calls are opt-in
+and share the turn deadline. With failover enabled, use a context
+window supported by both model servers. Multimodal budgeting remains
+with the inference server.
+
+Use `--context-window 256 --legacy-fixture` with
+`scripts.verify_native_chat_history` to verify the budget against
+a real llama.cpp model with a synthetic legacy transcript.

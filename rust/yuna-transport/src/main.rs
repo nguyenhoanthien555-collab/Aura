@@ -24,6 +24,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let fallback_port = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_PORT")?;
     let fallback_model = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_MODEL")?;
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    let context_window = optional_env("YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW")?
+        .map(|value| value.parse::<u32>())
+        .transpose()?;
     let vision = match optional_env("YUNA_LOCAL_PROVIDER_VISION")?.as_deref() {
         None | Some("0") => false,
         Some("1") => true,
@@ -53,6 +56,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             || fallback_port.is_some()
             || fallback_model.is_some()
             || system_prompt.is_some()
+            || context_window.is_some()
             || vision
             || legacy_transcript.is_some()
             || retain_history)
@@ -88,6 +92,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let (provider, fallback): (SharedProvider, Option<SharedProvider>) = match (model_port, model) {
         (None, None)
             if system_prompt.is_none()
+                && context_window.is_none()
                 && !retain_history
                 && !vision
                 && legacy_transcript.is_none()
@@ -106,6 +111,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .into());
             }
             let provider = LocalProvider::new(provider_port, model)?.with_vision(vision);
+            let provider = match context_window {
+                Some(tokens) => provider.with_context_window(tokens)?,
+                None => provider,
+            };
             let provider = match system_prompt {
                 Some(path) => provider.with_system_prompt_file(&path)?,
                 None => provider,
@@ -141,7 +150,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .into());
         }
     };
-    tracing::info!(%address, provider = provider.identity().id, "chat transport listening");
+    let provider_id = provider.identity().id.to_owned();
     let mut transport = Transport::new(config, provider);
     if let Some(fallback) = fallback {
         transport = transport.with_fallback(fallback);
@@ -149,6 +158,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Some(path) = legacy_transcript {
         transport = transport.with_legacy_transcript(&path).await?;
     }
+    tracing::info!(%address, provider = provider_id, "chat transport listening");
     transport.serve(listener, stop()).await?;
     Ok(())
 }

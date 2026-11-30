@@ -23,17 +23,108 @@ async fn provider_with_vision(
     app: Router,
     vision: bool,
 ) -> (Arc<LocalProvider>, tokio::task::JoinHandle<()>) {
+    provider_with(app, |provider| provider.with_vision(vision)).await
+}
+
+async fn provider_with(
+    app: Router,
+    configure: impl FnOnce(LocalProvider) -> LocalProvider,
+) -> (Arc<LocalProvider>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (
-        Arc::new(
-            LocalProvider::new(port, "fixture-model".into())
-                .unwrap()
-                .with_vision(vision),
-        ),
+        Arc::new(configure(
+            LocalProvider::new(port, "fixture-model".into()).unwrap(),
+        )),
         task,
     )
+}
+
+#[tokio::test]
+async fn text_budget_retains_complete_recent_history_and_rejects_oversized_input() {
+    use yuna_transport::ChatExchange;
+
+    let app = Router::new()
+        .route(
+            "/apply-template",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(
+                    body["messages"][0],
+                    json!({"role": "system", "content": "Yuna identity"})
+                );
+                let rendered = body["messages"].to_string();
+                Json(json!({"prompt": rendered}))
+            }),
+        )
+        .route(
+            "/tokenize",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["parse_special"], true);
+                assert_eq!(body["add_special"], true);
+                let prompt = body["content"].as_str().unwrap();
+                let count = if prompt.contains("oversized") || prompt.contains("old question") {
+                    129
+                } else {
+                    128
+                };
+                Json(json!({"tokens": vec![0; count]}))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["max_tokens"], 128);
+                assert_eq!(
+                    body["messages"],
+                    json!([
+                        {"role": "system", "content": "Yuna identity"},
+                        {"role": "user", "content": "recent question"},
+                        {"role": "assistant", "content": "recent answer"},
+                        {"role": "user", "content": "new question"},
+                    ])
+                );
+                event_stream(vec![Bytes::from_static(
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"fits\"}}]}\n\ndata: [DONE]\n\n",
+                )])
+            }),
+        );
+    let prompt = std::env::temp_dir().join(format!("yuna-test-prompt-{}.md", uuid::Uuid::new_v4()));
+    std::fs::write(&prompt, "Yuna identity").unwrap();
+    let (provider, task) = provider_with(app, |provider| {
+        provider
+            .with_system_prompt_file(&prompt)
+            .unwrap()
+            .with_context_window(256)
+            .unwrap()
+    })
+    .await;
+    std::fs::remove_file(&prompt).unwrap();
+    let mut request = turn();
+    request.text = "new question".into();
+    request.history = vec![
+        ChatExchange {
+            user: "old question".into(),
+            assistant: "old answer".into(),
+        },
+        ChatExchange {
+            user: "recent question".into(),
+            assistant: "recent answer".into(),
+        },
+    ];
+    let mut stream = provider.stream(request);
+    assert_eq!(stream.next().await.unwrap().unwrap(), "fits");
+    assert!(stream.next().await.is_none());
+
+    let mut oversized = turn();
+    oversized.text = "oversized".into();
+    let mut stream = provider.stream(oversized);
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(ProviderFailure::ContextLimit))
+    ));
+    assert!(stream.next().await.is_none());
+    task.abort();
 }
 
 #[tokio::test]

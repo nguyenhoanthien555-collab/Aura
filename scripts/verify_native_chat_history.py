@@ -15,7 +15,7 @@ from scripts.benchmark_rust_chat_transport import server
 from scripts.record_rust_chat_contract import TOKEN
 
 
-def verify(port, provider, legacy_fixture=False):
+def verify(port, provider, legacy_fixture=False, context_window=None):
     headers = {"Authorization": f"Bearer {TOKEN}"}
     prompt = "Which fruit did I ask you to remember? If I did not ask, reply unknown."
     with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers, trust_env=False, timeout=35) as client:
@@ -26,6 +26,10 @@ def verify(port, provider, legacy_fixture=False):
         _, independent = rest(client, prompt, "independent", expected_provider=provider)
         if legacy_fixture:
             _, legacy = rest(client, prompt, "legacy-seeded", expected_provider=provider)
+        if context_window is not None:
+            overflow = client.post("/api/chat", json={"message": " orchard" * context_window})
+            assert overflow.status_code == 422
+            assert overflow.json()["detail"]["error"] == "context_length_exceeded"
 
     checks = {
         "rest_to_websocket": "mango" in via_ws.casefold() and "papaya" not in via_ws.casefold(),
@@ -34,6 +38,8 @@ def verify(port, provider, legacy_fixture=False):
     }
     if legacy_fixture:
         checks["legacy_session"] = "peach" in legacy.casefold()
+    if context_window is not None:
+        checks["oversized_current_turn_rejected"] = True
     if not all(checks.values()):
         raise AssertionError(checks)
     return checks
@@ -46,6 +52,7 @@ def main():
     parser.add_argument("gguf", type=Path)
     parser.add_argument("--failover", action="store_true")
     parser.add_argument("--legacy-fixture", action="store_true")
+    parser.add_argument("--context-window", type=int, choices=range(256, 1025), metavar="256..1024")
     args = parser.parse_args()
     port = choose_port()
     with ExitStack() as stack:
@@ -58,6 +65,8 @@ def main():
             "YUNA_LOCAL_PROVIDER_HISTORY": "1",
         }
         provider = "local-openai"
+        if args.context_window is not None:
+            settings["YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW"] = str(args.context_window)
         if args.legacy_fixture:
             directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="yuna-history-"))
             path = Path(directory) / "memory.db"
@@ -70,6 +79,15 @@ def main():
                     "(1, 'legacy-seeded', 'user', 'Remember our fruit is peach. Reply with OK.', '2026-11-30'), "
                     "(2, 'legacy-seeded', 'assistant', 'OK', '2026-11-30');"
                 )
+                if args.context_window is not None:
+                    database.executemany(
+                        "INSERT INTO messages VALUES (?, 'legacy-seeded', ?, ?, '2026-11-29')",
+                        [
+                            (-2, "user", " orchard" * args.context_window),
+                            (-1, "assistant", "OK"),
+                        ],
+                    )
+                    database.commit()
             finally:
                 database.close()
             original = path.read_bytes()
@@ -91,7 +109,7 @@ def main():
         if model_port != port:
             raise RuntimeError("llama.cpp reported an unexpected port")
         wait_for_model(port)
-        checks = verify(rust_port, provider, args.legacy_fixture)
+        checks = verify(rust_port, provider, args.legacy_fixture, args.context_window)
         if args.legacy_fixture:
             checks["legacy_file_bytes_preserved"] = path.read_bytes() == original
             assert checks["legacy_file_bytes_preserved"]
