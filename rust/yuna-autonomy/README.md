@@ -33,3 +33,18 @@ together against a temporary SQLite file.
 ```powershell
 cargo test --locked --release -p yuna-autonomy --test outbox benchmark_durable_round_trip -- --ignored --nocapture
 ```
+
+## Periodic proactive ticks
+
+The same database persists each schedule and its current lease. Register
+a cadence with `proactive_schedule().register`, then use `claim_due` to
+lease one due policy tick. A worker with an expired lease can no longer
+complete that tick. On success, `complete` advances the schedule and,
+if policy produced a notification, commits both changes in one SQLite
+transaction. Retry uses backoff and skips a tick after three reported
+failures. After downtime, one overdue evaluation runs and the next tick
+uses the current time to set its deadline.
+
+Version 2 adds the schedule table and index to the existing dedicated
+outbox database. The server policy and Android transport still use
+their current production entry points.

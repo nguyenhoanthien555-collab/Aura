@@ -2,14 +2,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow, SqliteSynchronous};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use thiserror::Error;
 use uuid::Uuid;
 
 const APPLICATION_ID: i64 = 0x5955_4e4f; // YUNO
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const DEDUP_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
-const MAX_LEASE_MS: i64 = 5 * 60 * 1000;
+pub(crate) const MAX_LEASE_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Error)]
 pub enum OutboxError {
@@ -87,7 +87,7 @@ pub struct ClaimedNotification {
 }
 
 pub struct NotificationOutbox {
-    db: SqlitePool,
+    pub(crate) db: SqlitePool,
 }
 
 impl NotificationOutbox {
@@ -111,7 +111,7 @@ impl NotificationOutbox {
             .fetch_one(&mut *transaction)
             .await?;
         match (application_id, version) {
-            (APPLICATION_ID, SCHEMA_VERSION) => {}
+            (APPLICATION_ID, 1 | SCHEMA_VERSION) => {}
             (0, 0) => {
                 let occupied: bool =
                     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)")
@@ -126,6 +126,11 @@ impl NotificationOutbox {
             }
             _ => return Err(OutboxError::IncompatibleDatabase),
         }
+        if version < SCHEMA_VERSION {
+            sqlx::raw_sql(include_str!("schedule.sql"))
+                .execute(&mut *transaction)
+                .await?;
+        }
         transaction.commit().await?;
         Ok(Self { db })
     }
@@ -135,59 +140,8 @@ impl NotificationOutbox {
     }
 
     pub async fn enqueue(&self, notice: Notification<'_>) -> Result<String, OutboxError> {
-        if !(1..=128).contains(&notice.idempotency_key.len())
-            || notice.message.trim().is_empty()
-            || notice.message.len() > 16 * 1024
-            || notice.device_id.len() > 128
-            || notice.reason.len() > 1024
-            || notice.priority.len() > 32
-            || notice.source.len() > 64
-            || !(0.0..=1.0).contains(&notice.confidence)
-            || notice.created_at < 0
-            || notice.expires_at <= notice.created_at
-        {
-            return Err(OutboxError::Invalid("notification fields"));
-        }
-        let id = Uuid::new_v4().to_string();
         let mut transaction = self.db.begin().await?;
-        let inserted = sqlx::query(
-            "INSERT INTO notifications (
-                notification_id, idempotency_key, device_id, message, reason, priority, source,
-                confidence, created_at, expires_at, retain_until
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(idempotency_key) DO NOTHING",
-        )
-        .bind(&id)
-        .bind(notice.idempotency_key)
-        .bind(notice.device_id)
-        .bind(notice.message)
-        .bind(notice.reason)
-        .bind(notice.priority)
-        .bind(notice.source)
-        .bind(notice.confidence)
-        .bind(notice.created_at)
-        .bind(notice.expires_at)
-        .bind(notice.expires_at.saturating_add(DEDUP_RETENTION_MS))
-        .execute(&mut *transaction)
-        .await?
-        .rows_affected()
-            == 1;
-
-        let id = if inserted {
-            id
-        } else {
-            let existing = sqlx::query(
-                "SELECT notification_id, device_id, message, reason, priority, source, confidence
-                 FROM notifications WHERE idempotency_key = ?",
-            )
-            .bind(notice.idempotency_key)
-            .fetch_one(&mut *transaction)
-            .await?;
-            if Content::from_row(&existing)? != Content::from(notice) {
-                return Err(OutboxError::IdempotencyConflict);
-            }
-            existing.try_get("notification_id")?
-        };
+        let id = enqueue_in(&mut transaction, notice).await?;
         transaction.commit().await?;
         Ok(id)
     }
@@ -291,6 +245,65 @@ impl NotificationOutbox {
             .await?;
         Ok(result.rows_affected())
     }
+}
+
+pub(crate) async fn enqueue_in(
+    db: &mut SqliteConnection,
+    notice: Notification<'_>,
+) -> Result<String, OutboxError> {
+    if !(1..=128).contains(&notice.idempotency_key.len())
+        || notice.message.trim().is_empty()
+        || notice.message.len() > 16 * 1024
+        || notice.device_id.len() > 128
+        || notice.reason.len() > 1024
+        || notice.priority.len() > 32
+        || notice.source.len() > 64
+        || !(0.0..=1.0).contains(&notice.confidence)
+        || notice.created_at < 0
+        || notice.expires_at <= notice.created_at
+    {
+        return Err(OutboxError::Invalid("notification fields"));
+    }
+    let id = Uuid::new_v4().to_string();
+    let inserted = sqlx::query(
+        "INSERT INTO notifications (
+            notification_id, idempotency_key, device_id, message, reason, priority, source,
+            confidence, created_at, expires_at, retain_until
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(idempotency_key) DO NOTHING",
+    )
+    .bind(&id)
+    .bind(notice.idempotency_key)
+    .bind(notice.device_id)
+    .bind(notice.message)
+    .bind(notice.reason)
+    .bind(notice.priority)
+    .bind(notice.source)
+    .bind(notice.confidence)
+    .bind(notice.created_at)
+    .bind(notice.expires_at)
+    .bind(notice.expires_at.saturating_add(DEDUP_RETENTION_MS))
+    .execute(&mut *db)
+    .await?
+    .rows_affected()
+        == 1;
+
+    let id = if inserted {
+        id
+    } else {
+        let existing = sqlx::query(
+            "SELECT notification_id, device_id, message, reason, priority, source, confidence
+             FROM notifications WHERE idempotency_key = ?",
+        )
+        .bind(notice.idempotency_key)
+        .fetch_one(&mut *db)
+        .await?;
+        if Content::from_row(&existing)? != Content::from(notice) {
+            return Err(OutboxError::IdempotencyConflict);
+        }
+        existing.try_get("notification_id")?
+    };
+    Ok(id)
 }
 
 fn validate_device(device_id: &str) -> Result<(), OutboxError> {
