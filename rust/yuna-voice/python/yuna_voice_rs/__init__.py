@@ -1,5 +1,5 @@
-"""Optional Windows CPAL capture for Yuna's existing speech-to-text engine."""
+"""Optional Windows CPAL capture and playback for Yuna's voice engines."""
 
-from ._native import capture_pcm16, input_available
+from ._native import Mp3Playback, capture_pcm16, input_available, output_available
 
-__all__ = ["capture_pcm16", "input_available"]
+__all__ = ["Mp3Playback", "capture_pcm16", "input_available", "output_available"]

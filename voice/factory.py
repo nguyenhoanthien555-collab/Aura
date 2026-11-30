@@ -186,6 +186,7 @@ def _build_edge(options: dict):
     """
 
     from voice.tts.audio import (
+        CpalAudioPlayer,
         MAX_PLAYBACK_SECONDS,
         SystemAudioPlayer,
         create_audio_player,
@@ -200,11 +201,15 @@ def _build_edge(options: dict):
         options.get("playback_timeout"), MAX_PLAYBACK_SECONDS
     )
 
-    player = create_audio_player(enabled=bool(options.get("playback", True)))
+    enabled = bool(options.get("playback", True))
+    if options.get("playback_backend") == "cpal":
+        player = create_audio_player(enabled=enabled, backend="cpal")
+    else:
+        player = create_audio_player(enabled=enabled)
 
     # Only the real player has a timeout to set. A NullAudioPlayer is
     # already instant.
-    if isinstance(player, SystemAudioPlayer):
+    if isinstance(player, (SystemAudioPlayer, CpalAudioPlayer)):
         player.timeout = playback_timeout
 
     return EdgeTTSProvider(

@@ -52,3 +52,9 @@ The library's acoustic gate emits activity edges for 16 kHz PCM.
 Two loud 20 ms frames start activity and eight quiet frames end it.
 This energy signal can also react to music or noise. It has no
 application barge-in consumer yet.
+
+For Edge TTS, opt into native MP3 decoding and WASAPI playback using
+`voice.tts.playback_backend: cpal`. Install a Windows wheel for this
+crate first. The player limits input to 8 MiB and 120 seconds of
+decoded audio, applies the existing playback timeout, and cancels
+the active clip on stop. Other TTS providers keep their own players.

@@ -35,6 +35,15 @@ pub fn play_pcm16(
     source_rate: u32,
     cancel: Arc<PlaybackCancel>,
 ) -> Result<PlaybackOutcome, PlaybackError> {
+    play_pcm16_until(source, source_rate, cancel, None)
+}
+
+pub(crate) fn play_pcm16_until(
+    source: Vec<i16>,
+    source_rate: u32,
+    cancel: Arc<PlaybackCancel>,
+    deadline: Option<Instant>,
+) -> Result<PlaybackOutcome, PlaybackError> {
     if cancel.stopped() {
         return Ok(PlaybackOutcome::Interrupted);
     }
@@ -58,9 +67,10 @@ pub fn play_pcm16(
         return Ok(PlaybackOutcome::Interrupted);
     }
     stream.play()?;
-    let hard_deadline = Instant::now()
+    let expected = Instant::now()
         + Duration::from_secs_f64(samples as f64 / f64::from(source_rate))
         + Duration::from_secs(4);
+    let hard_deadline = deadline.map_or(expected, |limit| limit.min(expected));
     let mut drain_until = None;
     loop {
         if cancel.stopped() {
@@ -81,6 +91,24 @@ pub fn play_pcm16(
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(PlaybackError::Incomplete),
         }
     }
+}
+
+pub fn output_available() -> bool {
+    let Some(config) = cpal::default_host()
+        .default_output_device()
+        .and_then(|device| device.default_output_config().ok())
+    else {
+        return false;
+    };
+    matches!(
+        config.sample_format(),
+        SampleFormat::F32
+            | SampleFormat::I16
+            | SampleFormat::I24
+            | SampleFormat::I32
+            | SampleFormat::U16
+    ) && (8_000..=192_000).contains(&config.sample_rate())
+        && (1..=32).contains(&config.channels())
 }
 
 fn output_stream<T>(

@@ -2,6 +2,9 @@ pub mod activity;
 pub mod pcm;
 pub mod playback;
 
+#[cfg(all(windows, feature = "python"))]
+mod mp3;
+
 #[cfg(all(windows, feature = "wasapi"))]
 pub mod wasapi;
 

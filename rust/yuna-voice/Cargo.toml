@@ -8,7 +8,7 @@ publish.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-python = ["dep:pyo3", "wasapi"]
+python = ["dep:pyo3", "dep:symphonia", "wasapi"]
 wasapi = ["dep:cpal"]
 
 [dependencies]
@@ -17,3 +17,4 @@ thiserror = "2"
 [target.'cfg(windows)'.dependencies]
 pyo3 = { workspace = true, optional = true }
 cpal = { version = "0.18.2", optional = true }
+symphonia = { version = "0.5.5", default-features = false, features = ["mp3"], optional = true }

@@ -1,11 +1,14 @@
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::pcm::pcm16_le;
-use crate::wasapi;
+use crate::playback::PlaybackCancel;
+use crate::{mp3, wasapi, wasapi_output};
 
 #[pyfunction]
 fn input_available(py: Python<'_>) -> bool {
@@ -25,9 +28,50 @@ fn capture_pcm16(py: Python<'_>, seconds: f64) -> PyResult<Bound<'_, PyBytes>> {
     Ok(PyBytes::new(py, &data))
 }
 
+#[pyfunction]
+fn output_available(py: Python<'_>) -> bool {
+    py.detach(wasapi_output::output_available)
+}
+
+#[pyclass(frozen, module = "yuna_voice_rs._native")]
+#[derive(Default)]
+struct Mp3Playback(Arc<PlaybackCancel>);
+
+#[pymethods]
+impl Mp3Playback {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn stop(&self) {
+        self.0.stop();
+    }
+
+    fn play(&self, py: Python<'_>, path: PathBuf, timeout: f64) -> PyResult<bool> {
+        let timeout = Duration::try_from_secs_f64(timeout)
+            .ok()
+            .and_then(|value| Instant::now().checked_add(value))
+            .ok_or_else(|| PyValueError::new_err("invalid playback timeout"))?;
+        let cancel = Arc::clone(&self.0);
+        py.detach(move || {
+            let decoded = mp3::decode(&path, timeout, &cancel)
+                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+            let Some((rate, pcm)) = decoded else {
+                return Ok(false);
+            };
+            wasapi_output::play_pcm16_until(pcm, rate, cancel, Some(timeout))
+                .map(|outcome| outcome == wasapi_output::PlaybackOutcome::Finished)
+                .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+        })
+    }
+}
+
 #[pymodule]
 #[pyo3(name = "_native")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(input_available, module)?)?;
-    module.add_function(wrap_pyfunction!(capture_pcm16, module)?)
+    module.add_function(wrap_pyfunction!(capture_pcm16, module)?)?;
+    module.add_function(wrap_pyfunction!(output_available, module)?)?;
+    module.add_class::<Mp3Playback>()
 }
