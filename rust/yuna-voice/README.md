@@ -67,3 +67,9 @@ resets the mouth when audio completes or is canceled. This requires a
 mouth-only tracking scene so the packet's neutral channels cannot
 compete with other face tracking. UDP send success confirms the local
 transport only.
+
+To start speaking before the text stream completes, enable
+`voice.tts.streaming: true` with your existing TTS provider. The runtime
+queues complete sentences to a single playback worker. Stream completion
+flushes the last sentence and avoids reading the full reply a second time.
+This option starts speech from streamed text, before final reply assembly.

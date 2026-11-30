@@ -769,7 +769,9 @@ def _build_tts(config: dict, bus):
         settings,
     )
 
-    engine = TTSEngine(provider=provider, events=bus)
+    engine = TTSEngine(
+        provider=provider, events=bus, streaming=settings.get("streaming") is True,
+    )
 
     engine.attach(bus)
 

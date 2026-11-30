@@ -18,6 +18,8 @@ provider - including a user's own - fail isinstance overnight. A provider
 that wants mood implements `set_pacing`; one that does not is never asked.
 """
 
+from threading import RLock
+
 from core.logger import logger
 from events.types import MoodChangedEvent, ResponseEvent, SpeakingEvent
 from voice.tts.pacing import pacing_for
@@ -32,6 +34,7 @@ class TTSEngine:
         events=None,
         enabled: bool = True,
         skip_streamed: bool = False,
+        streaming: bool = False,
     ):
         """
         `skip_streamed` ignores replies whose text was already spoken
@@ -44,6 +47,9 @@ class TTSEngine:
         self.events = events
         self.enabled = enabled
         self.skip_streamed = skip_streamed
+        self.streaming = streaming
+        self._speaker = None
+        self._speech_lock = RLock()
 
         self._releases: list = []
 
@@ -78,6 +84,12 @@ class TTSEngine:
         if not text:
             return False
 
+        if self.streaming:
+            with self._speech_lock:
+                return self._speak(text)
+        return self._speak(text)
+
+    def _speak(self, text: str) -> bool:
         self._emit(SpeakingEvent(text=text, active=True, voice=self._voice()))
 
         try:
@@ -155,7 +167,14 @@ class TTSEngine:
         can detach the voice without tearing down the bus.
         """
 
+        if self._releases:
+            return self.detach
         self.events = self.events or bus
+        if self.streaming:
+            from voice.tts.streaming import StreamingSpeaker
+
+            self._speaker = StreamingSpeaker(self)
+            self._speaker.attach(bus)
 
         self._releases = [
             bus.subscribe(ResponseEvent, self._on_response),
@@ -176,12 +195,21 @@ class TTSEngine:
                 pass
 
         self._releases.clear()
+        speaker = self._speaker
+        self._speaker = None
+        if speaker is not None:
+            speaker.cancel()
+            speaker.detach()
 
     def _on_response(self, event: ResponseEvent) -> None:
 
-        if self.skip_streamed and getattr(event, "streamed", False):
+        speaker = self._speaker
+        if (self.skip_streamed or speaker is not None) and event.streamed:
             return
 
+        if speaker is not None:
+            speaker.enqueue_reply(event.text)
+            return
         self.speak(event.text)
 
     def _on_mood(self, event: MoodChangedEvent) -> None:

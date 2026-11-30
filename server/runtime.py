@@ -274,6 +274,10 @@ class ServerRuntime:
         logger.info("%s server starting", name)
         logger.info(self.services.summary())
 
+        tts = getattr(self.services, "tts", None)
+        if getattr(tts, "streaming", False) is True:
+            tts.attach(self.services.bus)
+
         # Phase 5B: Startup Recovery for Durable Tasks
         try:
             from agent.task_runtime import TaskRuntime
@@ -355,6 +359,10 @@ class ServerRuntime:
         # Plugins first
         if self.services.plugins is not None:
             self.services.plugins.shutdown()
+
+        tts = getattr(self.services, "tts", None)
+        if getattr(tts, "streaming", False) is True:
+            tts.detach()
 
         if self.services.stt is not None:
             self.services.stt.stop()

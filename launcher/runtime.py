@@ -80,6 +80,10 @@ class AuraRuntime:
         logger.info("%s starting", name)
         logger.info(self.services.summary())
 
+        tts = getattr(self.services, "tts", None)
+        if getattr(tts, "streaming", False) is True:
+            tts.attach(self.services.bus)
+
         if self.services.avatar is not None:
             self.services.avatar.start()
 
@@ -95,6 +99,10 @@ class AuraRuntime:
         # nobody asked for.
         if self.services.plugins is not None:
             self.services.plugins.shutdown()
+
+        tts = getattr(self.services, "tts", None)
+        if getattr(tts, "streaming", False) is True:
+            tts.detach()
 
         if self.services.avatar is not None:
             self.services.avatar.stop()

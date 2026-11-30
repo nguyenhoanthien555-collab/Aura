@@ -425,6 +425,57 @@ def test_speech_queue_is_bounded_when_the_player_cannot_keep_up():
     assert engine.spoken[-1] == "Sequence sentence number 31 for speech."
 
 
+def test_service_wires_ordered_sentence_speech_before_stream_completion(monkeypatch):
+    from launcher.services import _build_tts
+
+    first_started = threading.Event()
+    finish_first = threading.Event()
+    all_spoken = threading.Event()
+    spoken = []
+
+    class Provider:
+        def speak(self, text):
+            spoken.append(text)
+            if len(spoken) == 1:
+                first_started.set()
+                assert finish_first.wait(3)
+            if len(spoken) == 3:
+                all_spoken.set()
+
+        def cancel(self):
+            finish_first.set()
+
+    monkeypatch.setattr("voice.factory.create_tts_provider", lambda *_: Provider())
+    bus = EventBus()
+    config = {"voice": {"tts": {"enabled": True, "streaming": True}}}
+    tts = _build_tts(config, bus)
+    try:
+        tts.attach(bus)  # Normal runtime start can reuse the attached service.
+        assert bus.handler_count(StreamChunkEvent) == 1
+        bus.publish(StreamStartedEvent(stream_id="turn"))
+        bus.publish(StreamChunkEvent(
+            text="This first sentence is ready to play. ", stream_id="turn",
+        ))
+        assert first_started.wait(2)
+        bus.publish(StreamChunkEvent(
+            text="Another sentence follows the first one.", stream_id="turn",
+        ))
+        bus.publish(StreamFinishedEvent(stream_id="turn"))
+        bus.publish(ResponseEvent(text="This terminal text must not repeat the stream.", streamed=True))
+        bus.publish(ResponseEvent(text="This is a separate non-streamed reply."))
+        finish_first.set()
+        assert all_spoken.wait(2)
+        assert spoken == [
+            "This first sentence is ready to play.",
+            "Another sentence follows the first one.",
+            "This is a separate non-streamed reply.",
+        ]
+    finally:
+        tts.detach()
+    assert bus.handler_count(StreamChunkEvent) == 0
+    assert bus.handler_count(ResponseEvent) == 0
+
+
 def test_cancelling_a_stream_stops_the_sentence_in_flight():
 
     engine = RecordingEngine()

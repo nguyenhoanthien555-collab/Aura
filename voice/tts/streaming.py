@@ -101,12 +101,6 @@ class StreamingSpeaker:
             bus.subscribe(StreamFinishedEvent, self._on_finished),
         ]
 
-        if self._threaded:
-            with self._stream_lock:
-                if self._worker is None or not self._worker.is_alive():
-                    self._discard_pending()
-                    self._ensure_worker()
-
         def detach() -> None:
             self.detach()
 
@@ -163,12 +157,16 @@ class StreamingSpeaker:
         the bus ignores it.
         """
 
-        sentences = self._aggregator.feed(fragment)
+        with self._stream_lock:
+            sentences = self._aggregator.feed(fragment)
+            for sentence in sentences:
+                self._enqueue(sentence)
+            return sentences
 
-        for sentence in sentences:
-            self._enqueue(sentence)
-
-        return sentences
+    def enqueue_reply(self, text: str) -> None:
+        """Queue a complete non-streamed response on the same output worker."""
+        with self._stream_lock:
+            self._enqueue(text)
 
     def drain(self) -> int:
         """
