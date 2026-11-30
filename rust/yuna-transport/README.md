@@ -222,6 +222,19 @@ REST and WebSocket responses. [llama.cpp multimodal setup](https://github.com/gg
 
 ## Native text context budget
 
+When the local llama.cpp build provides
+`/v1/chat/completions/input_tokens`, set
+`YUNA_LOCAL_PROVIDER_DIRECT_TOKEN_COUNT=1` alongside the context
+window. The model server renders the chat and counts tokens in one
+request per candidate. Upstreams that respond 404, 405 or 501 use
+the existing two-request path for the rest of that turn. Other
+errors propagate. The output reserve and truncation policy are
+the same in both paths.
+
+To compare both paths against the same model, run
+`python -m scripts.benchmark_native_token_budget` with the Rust
+binary, llama.cpp executable, GGUF and trusted system prompt file.
+
 Set `YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW` to the llama.cpp model
 server's per-slot context window in tokens. The native text preview
 uses the same server's chat template and tokenizer before inference,

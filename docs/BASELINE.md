@@ -123,6 +123,16 @@ matched. Median first chunk fell from 2,271.406 ms to 59.478 ms
 Median complete reply fell from 2,419.849 ms to 167.835 ms (14.42×).
 The earlier 129.14× p95 ratio did not repeat.
 
+An independent native text benchmark compared the context-budget route
+that counts tokens in one request with the existing template and
+tokenizer requests. On Qwen3 4B and llama.cpp b12774 Vulkan, 24 matched
+preflights returned identical counts (3,347–3,372 tokens). Preflight
+median fell from 8.318 ms to 6.448 ms and p95 from 9.940 ms to 8.723 ms.
+Warm native streams had matching reply digests across 24 pairs. Median
+first chunk moved from 35.742 ms to 33.948 ms and p95 from 47.533 ms
+to 49.983 ms. These figures measure the optional context check with
+prefix caching enabled in both modes.
+
 Five fresh Vulkan model processes per mode measured first native chat
 with the same 27,401-character system prompt and greeting. Startup
 prefill kept all reply digests equal. The median first chunk fell

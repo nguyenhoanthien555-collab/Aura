@@ -65,6 +65,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let context_window = optional_env("YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW")?
         .map(|value| value.parse::<u32>())
         .transpose()?;
+    let direct_token_count = match optional_env("YUNA_LOCAL_PROVIDER_DIRECT_TOKEN_COUNT")?
+        .as_deref()
+    {
+        None | Some("0") => false,
+        Some("1") if context_window.is_some() => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "direct token counting requires YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW and a value of 0 or 1",
+            )
+            .into());
+        }
+    };
     let vision = match optional_env("YUNA_LOCAL_PROVIDER_VISION")?.as_deref() {
         None | Some("0") => false,
         Some("1") => true,
@@ -195,6 +208,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let provider = match context_window {
                 Some(tokens) => provider.with_context_window(tokens)?,
                 None => provider,
+            };
+            let provider = if direct_token_count {
+                provider.with_direct_token_count()
+            } else {
+                provider
             };
             let provider = match system_prompt {
                 Some(path) => provider.with_system_prompt_file(&path)?,

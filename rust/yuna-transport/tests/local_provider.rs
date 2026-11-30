@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
     http::{Request, StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::post,
 };
 use futures_util::StreamExt;
@@ -274,6 +274,87 @@ async fn text_budget_retains_complete_recent_history_and_rejects_oversized_input
     ));
     assert!(stream.next().await.is_none());
     task.abort();
+}
+
+#[tokio::test]
+async fn direct_count_uses_one_endpoint_and_falls_back_only_when_unsupported() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for (question, expected_calls, expected) in [
+        ("supported", [1, 0, 0, 1], Ok("fits")),
+        ("unsupported", [1, 1, 1, 1], Ok("fits")),
+        (
+            "too large",
+            [1, 0, 0, 0],
+            Err(ProviderFailure::ContextLimit),
+        ),
+        (
+            "bad counter",
+            [1, 0, 0, 0],
+            Err(ProviderFailure::Unavailable),
+        ),
+    ] {
+        let count = Arc::new([const { AtomicUsize::new(0) }; 4]);
+        let app = Router::new()
+            .route("/v1/chat/completions/input_tokens", post({
+                let count = count.clone();
+                move |Json(body): Json<Value>| async move {
+                    count[0].fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(body["max_tokens"], 128);
+                    assert_eq!(body["messages"], json!([{"role": "user", "content": question}]));
+                    match question {
+                        "supported" => Json(json!({"input_tokens": 128})).into_response(),
+                        "unsupported" => StatusCode::NOT_FOUND.into_response(),
+                        "too large" => Json(json!({"input_tokens": 129})).into_response(),
+                        _ => Json(json!({"input_tokens": "invalid"})).into_response(),
+                    }
+                }
+            }))
+            .route("/apply-template", post({
+                let count = count.clone();
+                move || async move {
+                    count[1].fetch_add(1, Ordering::Relaxed);
+                    Json(json!({"prompt": "rendered"}))
+                }
+            }))
+            .route("/tokenize", post({
+                let count = count.clone();
+                move |Json(body): Json<Value>| async move {
+                    count[2].fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(body["content"], "rendered");
+                    Json(json!({"tokens": [1]}))
+                }
+            }))
+            .route("/v1/chat/completions", post({
+                let count = count.clone();
+                move || async move {
+                    count[3].fetch_add(1, Ordering::Relaxed);
+                    event_stream(vec![Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"fits\"}}]}\n\ndata: [DONE]\n\n")])
+                }
+            }));
+        let (provider, server) = provider_with(app, |provider| {
+            provider
+                .with_context_window(256)
+                .unwrap()
+                .with_direct_token_count()
+        })
+        .await;
+        let mut request = turn();
+        request.text = question.into();
+        let mut response = provider.stream(request);
+        match expected {
+            Ok(reply) => assert_eq!(response.next().await.unwrap().unwrap(), reply),
+            Err(error) => assert_eq!(
+                std::mem::discriminant(&response.next().await.unwrap().unwrap_err()),
+                std::mem::discriminant(&error),
+            ),
+        }
+        assert!(response.next().await.is_none());
+        for (calls, expected) in count.iter().zip(expected_calls) {
+            assert_eq!(calls.load(Ordering::Relaxed), expected);
+        }
+        server.abort();
+    }
 }
 
 #[tokio::test]

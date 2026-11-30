@@ -30,6 +30,7 @@ pub struct LocalProvider {
     vision: bool,
     cache_prompt: Option<bool>,
     context_window: Option<u32>,
+    direct_token_count: bool,
     system_prompt: Option<Arc<str>>,
 }
 
@@ -56,6 +57,7 @@ impl LocalProvider {
             vision: false,
             cache_prompt: None,
             context_window: None,
+            direct_token_count: false,
             system_prompt: None,
         })
     }
@@ -73,6 +75,7 @@ impl LocalProvider {
         secondary.vision = self.vision;
         secondary.cache_prompt = self.cache_prompt;
         secondary.context_window = self.context_window;
+        secondary.direct_token_count = self.direct_token_count;
         Ok(secondary)
     }
 
@@ -120,6 +123,11 @@ impl LocalProvider {
         }
         self.context_window = Some(tokens);
         Ok(self)
+    }
+
+    pub fn with_direct_token_count(mut self) -> Self {
+        self.direct_token_count = true;
+        self
     }
 }
 
@@ -201,9 +209,65 @@ struct Tokens {
     tokens: Vec<u32>,
 }
 
+#[derive(Deserialize)]
+struct InputTokenCount {
+    input_tokens: u32,
+}
+
+struct TokenCounter<'a> {
+    client: &'a reqwest::Client,
+    base: &'a str,
+    direct: bool,
+}
+
+impl TokenCounter<'_> {
+    async fn count(&mut self, request: &CompletionRequest<'_>) -> Result<usize, ProviderFailure> {
+        if self.direct {
+            let response = self
+                .client
+                .post(format!("{}/v1/chat/completions/input_tokens", self.base))
+                .json(request)
+                .send()
+                .await
+                .map_err(body_failure)?;
+            if !matches!(
+                response.status(),
+                reqwest::StatusCode::NOT_FOUND
+                    | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                    | reqwest::StatusCode::NOT_IMPLEMENTED
+            ) {
+                let count: InputTokenCount = bounded_json(response).await?;
+                return Ok(count.input_tokens as usize);
+            }
+            // Fall back for an older upstream and skip probing again for this turn.
+            self.direct = false;
+        }
+        let rendered: RenderedPrompt = bounded_json(
+            self.client
+                .post(format!("{}/apply-template", self.base))
+                .json(&serde_json::json!({"messages": request.messages}))
+                .send()
+                .await
+                .map_err(body_failure)?,
+        )
+        .await?;
+        let tokenized: Tokens = bounded_json(
+            self.client
+                .post(format!("{}/tokenize", self.base))
+                .json(&serde_json::json!({
+                    "content": rendered.prompt, "add_special": true, "parse_special": true,
+                }))
+                .send()
+                .await
+                .map_err(body_failure)?,
+        )
+        .await?;
+        Ok(tokenized.tokens.len())
+    }
+}
+
 async fn fit_history<'a>(
-    client: &reqwest::Client,
-    base: &str,
+    mut counter: TokenCounter<'_>,
     window: u32,
     model: &str,
     system: Option<&str>,
@@ -213,27 +277,7 @@ async fn fit_history<'a>(
     for dropped in 0..=history.len() {
         let retained = &history[dropped..];
         let request = CompletionRequest::new(model, system, retained, Content::Text(input));
-        let rendered: RenderedPrompt = bounded_json(
-            client
-                .post(format!("{base}/apply-template"))
-                .json(&serde_json::json!({"messages": request.messages}))
-                .send()
-                .await
-                .map_err(body_failure)?,
-        )
-        .await?;
-        let tokenized: Tokens = bounded_json(
-            client
-                .post(format!("{base}/tokenize"))
-                .json(&serde_json::json!({
-                    "content": rendered.prompt, "add_special": true, "parse_special": true,
-                }))
-                .send()
-                .await
-                .map_err(body_failure)?,
-        )
-        .await?;
-        let prompt_tokens = tokenized.tokens.len();
+        let prompt_tokens = counter.count(&request).await?;
         if prompt_tokens <= (window - MAX_TOKENS) as usize {
             tracing::debug!(prompt_tokens, window, dropped, "local text prompt fits");
             return Ok(retained);
@@ -439,11 +483,13 @@ impl Provider for LocalProvider {
         let vision = self.vision;
         let cache_prompt = self.cache_prompt;
         let context_window = self.context_window;
+        let direct = self.direct_token_count;
         Box::pin(async_stream::try_stream! {
             let content = user_content(&turn.text, &turn.context, vision)?;
             let history = match (&content, context_window) {
                 (Content::Text(input), Some(window)) =>
-                    fit_history(&client, &base, window, &model, system_prompt.as_deref(), &turn.history, input).await?,
+                    fit_history(TokenCounter { client: &client, base: &base, direct }, window,
+                        &model, system_prompt.as_deref(), &turn.history, input).await?,
                 _ => &turn.history,
             };
             let mut request = CompletionRequest::new(&model, system_prompt.as_deref(), history, content);
