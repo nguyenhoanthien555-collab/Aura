@@ -249,6 +249,15 @@ An omitted setting uses the inference server's default. Use `0` or
 `false` to disable reuse explicitly. Hosted providers retain their
 existing request format.
 
+For the native local provider, set `YUNA_LOCAL_PROVIDER_WARM_PREFIX=1`
+with `YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE` to prefill the static
+system prefix on startup. The primary model receives one synthetic
+turn with a one-token output cap. Startup waits up to 15 seconds for
+this request, then starts the preview even if prefill failed. The
+warm-up publishes no chat message and does not touch conversation
+history. First-request results depend on the model retaining the prefix
+until the first user turn.
+
 llama.cpp can reuse the model state for identical starting tokens and
 evaluate the remaining suffix. Prompt contents and sampling settings
 stay the same. Repeat responses can still vary by model and GPU backend.
@@ -261,3 +270,8 @@ python -m scripts.benchmark_local_chat_provider target/release/yuna-transport.ex
 The comparison uses Rust Bridge and the Python Brain for both modes.
 It reports initial warm-up separately from measured requests and checks
 reply digests, first-chunk latency and time to the complete reply.
+
+Use `python -m scripts.benchmark_native_prefix` with the Rust binary,
+llama.cpp binary, GGUF and one system prompt file to measure the first
+native WebSocket reply. Each sample uses a fresh local model server.
+The report includes Rust process startup and verifies reply digests.

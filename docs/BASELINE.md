@@ -79,6 +79,34 @@ timings are excluded from this comparison.
 | Prompt cache disabled, 6 turns per path | 2,390.325 ms | 2,360.231 ms | 2,432.131 ms | 2,463.426 ms |
 | Repeated prompt with cache enabled, 12 turns per path | 35.458 ms | 25.871 ms | 48.731 ms | 39.170 ms |
 
+The per-request cache A/B kept the Rust bridge, Python Brain, Qwen3 4B
+Q4_K_M, llama.cpp b12774, temperature 0 and output cap of 128 fixed.
+Each mode ran 24 turns across six prompts, with up to 6,425 tokens in
+the audited input and one initial request reported separately. Vulkan
+produced matching input and reply digests in both modes.
+
+| Vulkan WebSocket latency | Cache off median | Cache on median | Cache off p95 | Cache on p95 |
+| --- | ---: | ---: | ---: | ---: |
+| First chunk | 2,496.060 ms | 62.980 ms | 9,699.008 ms | 75.107 ms |
+| Complete reply | 2,600.014 ms | 171.080 ms | 9,768.506 ms | 866.338 ms |
+
+The measured speedups were 39.63× for median first chunk and 129.14×
+for p95 first chunk, with 15.20× for median complete reply. These
+comparisons apply to the measured warm cache and cache-disabled paths.
+CUDA reached 41.143 ms median first chunk with cache enabled. Its
+input digests matched across modes and its reply digests differed,
+so it did not pass the same parity check.
+
+Five fresh Vulkan model processes per mode measured first native chat
+with the same 27,401-character system prompt and greeting. Startup
+prefill kept all reply digests equal. The median first chunk fell
+from 2,318.658 ms to 52.053 ms (44.54× after the listener was ready).
+Median time to complete reply fell from 2,387.925 ms to 122.422 ms.
+Median Rust listener startup rose from 27.592 ms to 2,425.488 ms.
+The per-run startup-plus-first-chunk median was 2,346.687 ms without
+prefill and 2,475.379 ms with prefill. Warming moves the cost of the
+first prompt evaluation into startup.
+
 The memory rehearsal verified 1,052 row digests across 29 legacy tables,
 including repeat application of the additive index migration. With 400
 eligible synthetic vectors, hybrid retrieval p95 was 1.571 ms over 120

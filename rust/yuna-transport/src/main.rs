@@ -1,4 +1,4 @@
-use std::{env, error::Error, io, net::Ipv4Addr, path::PathBuf, sync::Arc};
+use std::{env, error::Error, io, net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::net::TcpListener;
 use yuna_transport::{
@@ -45,6 +45,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    let warm_prefix = match optional_env("YUNA_LOCAL_PROVIDER_WARM_PREFIX")?.as_deref() {
+        None | Some("0") => false,
+        Some("1") if system_prompt.is_some() && cache_prompt != Some(false) => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "local prefix warmup requires the system prompt file and prompt caching",
+            )
+            .into());
+        }
+    };
     let context_window = optional_env("YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW")?
         .map(|value| value.parse::<u32>())
         .transpose()?;
@@ -149,7 +160,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             let provider = LocalProvider::new(provider_port, model)?
                 .with_vision(vision)
-                .with_prompt_cache(cache_prompt);
+                .with_prompt_cache(if warm_prefix {
+                    Some(true)
+                } else {
+                    cache_prompt
+                });
             let provider = match context_window {
                 Some(tokens) => provider.with_context_window(tokens)?,
                 None => provider,
@@ -179,6 +194,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .into());
                 }
             };
+            if warm_prefix {
+                let started = std::time::Instant::now();
+                match tokio::time::timeout(Duration::from_secs(15), provider.warm_prefix()).await {
+                    Ok(Ok(())) => tracing::info!(
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "local prompt prefix warmed"
+                    ),
+                    _ => tracing::warn!("local prompt prefix warmup unavailable"),
+                }
+            }
             (Arc::new(provider), fallback)
         }
         _ => {

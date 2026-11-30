@@ -41,7 +41,7 @@ def serve_fastapi():
 
 
 @contextmanager
-def server(command, *, upstream_port=None, overrides=None, log_on_failure=False, on_ready=None):
+def server(command, *, upstream_port=None, overrides=None, log_on_failure=False, on_ready=None, startup_timeout=10):
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "listener.log"
         env = dict(os.environ, YUNA_TRANSPORT_PORT="0", YUNA_TRANSPORT_TOKEN=TOKEN)
@@ -55,6 +55,7 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
         env.pop("YUNA_LOCAL_PROVIDER_VISION", None)
         env.pop("YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW", None)
         env.pop("YUNA_LOCAL_PROVIDER_CACHE_PROMPT", None)
+        env.pop("YUNA_LOCAL_PROVIDER_WARM_PREFIX", None)
         env.pop("YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB", None)
         env.pop("YUNA_GROQ_MODEL", None)
         env.pop("YUNA_GROQ_SYSTEM_PROMPT_FILE", None)
@@ -68,7 +69,7 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
             command, stdout=output, stderr=subprocess.STDOUT, env=env, creationflags=flags
         ) as process:
             try:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + startup_timeout
                 while time.monotonic() < deadline:
                     if process.poll() is not None:
                         raise RuntimeError("fixture listener exited during startup")

@@ -42,6 +42,34 @@ async fn provider_with(
 }
 
 #[tokio::test]
+async fn warming_uses_static_identity_without_history_and_only_one_output_token() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["cache_prompt"], true);
+            assert_eq!(body["max_tokens"], 1);
+            assert_eq!(
+                body["messages"],
+                json!([
+                    {"role": "system", "content": "static identity"},
+                    {"role": "user", "content": "Reply with one word."}
+                ])
+            );
+            event_stream(vec![Bytes::from_static(b"data: [DONE]\n\n")])
+        }),
+    );
+    let prompt = std::env::temp_dir().join(format!("yuna-warm-prefix-{}.md", uuid::Uuid::new_v4()));
+    std::fs::write(&prompt, "static identity").unwrap();
+    let (provider, server) = provider_with(app, |provider| {
+        provider.with_system_prompt_file(&prompt).unwrap()
+    })
+    .await;
+    std::fs::remove_file(prompt).unwrap();
+    provider.warm_prefix().await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
 async fn explicit_prompt_cache_changes_only_the_local_request_flag() {
     let app = Router::new().route(
         "/v1/chat/completions",

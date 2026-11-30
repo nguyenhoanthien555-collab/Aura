@@ -86,6 +86,31 @@ impl LocalProvider {
         self
     }
 
+    /// Prefill the configured static prefix without publishing a chat turn.
+    pub async fn warm_prefix(&self) -> Result<(), ProviderFailure> {
+        let system = self
+            .system_prompt
+            .as_deref()
+            .ok_or(ProviderFailure::Unsupported)?;
+        let mut request = CompletionRequest::new(
+            &self.model,
+            Some(system),
+            &[],
+            Content::Text("Reply with one word."),
+        );
+        request.limit = CompletionLimit::MaxTokens(1);
+        request.cache_prompt = Some(true);
+        let request = self
+            .client
+            .post(format!("{}/v1/chat/completions", self.base_url))
+            .json(&request);
+        let mut completion = completion_stream(request);
+        while let Some(fragment) = completion.next().await {
+            fragment?;
+        }
+        Ok(())
+    }
+
     pub fn with_context_window(mut self, tokens: u32) -> io::Result<Self> {
         if !(256..=131_072).contains(&tokens) {
             return Err(io::Error::new(
