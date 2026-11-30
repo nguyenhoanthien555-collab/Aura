@@ -25,15 +25,49 @@ from scripts.verify_rust_chat_bridge import Memory
 
 PROMPT = "Return a short greeting in Vietnamese, one sentence only."
 ALIAS = "yuna-local-benchmark"
+CONTEXT_WINDOW = 8192
+MAX_TOKENS = 128
+
+
+class AuditedProvider(CustomProvider):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.payloads = {}
+        self.lock = Lock()
+
+    def _open(self, payload):
+        with self.lock:
+            self.payloads["ws" if payload.get("stream") else "rest"] = payload["messages"]
+        return super()._open(payload)
+
+
+def prompt_budget(client, messages):
+    rendered = client.post("/apply-template", json={"messages": messages})
+    rendered.raise_for_status()
+    formatted = rendered.json()["prompt"]
+    tokenized = client.post("/tokenize", json={
+        "content": formatted, "add_special": False, "parse_special": True,
+    })
+    tokenized.raise_for_status()
+    count = len(tokenized.json()["tokens"])
+    return {
+        "message_count": len(messages),
+        "system_chars": sum(len(msg["content"]) for msg in messages if msg["role"] == "system"),
+        "prompt_tokens": count,
+        "context_window": CONTEXT_WINDOW,
+        "reserved_output_tokens": MAX_TOKENS,
+        "headroom_tokens": CONTEXT_WINDOW - MAX_TOKENS - count,
+    }
 
 
 def serve_brain():
     import uvicorn
 
     port = int(os.environ["YUNA_BENCHMARK_MODEL_PORT"])
-    provider = CustomProvider(
-        model=ALIAS, timeout=30, max_tokens=128, temperature=0,
-        base_url=f"http://127.0.0.1:{port}/v1",
+    base_url = f"http://127.0.0.1:{port}"
+    provider = AuditedProvider(
+        model=ALIAS, timeout=30, max_tokens=MAX_TOKENS, temperature=0,
+        base_url=f"{base_url}/v1",
     )
     bus = EventBus()
     memory = Memory({"user": 0, "assistant": 0}, Lock())
@@ -45,6 +79,13 @@ def serve_brain():
         chat=conversation.chat, chat_stream=conversation.chat_stream,
     )
     with fixture_app(runtime) as app:
+        @app.get("/fixture-prompt-budget")
+        def audit_prompt():
+            with provider.lock:
+                payloads = dict(provider.payloads)
+            with httpx.Client(base_url=base_url, trust_env=False, timeout=10) as client:
+                return {kind: prompt_budget(client, messages) for kind, messages in payloads.items()}
+
         uvicorn.run(
             app, host="127.0.0.1", port=0, lifespan="off",
             access_log=False, ws_per_message_deflate=False,
@@ -122,24 +163,29 @@ def measure(routes, turns):
             ))
             for name, port in routes.items()
         }
-        for iteration in range(turns + 1):
-            names = list(routes)
-            if iteration % 2:
-                names.reverse()
-            for name in names:
-                for route, (times, reply) in (
-                    ("rest", rest(clients[name])),
-                    ("ws", stream(routes[name])),
-                ):
-                    if iteration:
-                        replies[name][route].append(hashlib.sha256(reply.encode()).hexdigest())
-                        for key, value in times.items():
-                            measurements[name][key].append(value)
+        # The short native prompt must not evict the Python Brain's prefix
+        # between paired iterations when the model server caches prompts.
+        for group in (("fastapi", "bridge"), ("native_text",)):
+            for iteration in range(turns + 1):
+                names = group[::-1] if iteration % 2 else group
+                for name in names:
+                    for route, (times, reply) in (
+                        ("rest", rest(clients[name])),
+                        ("ws", stream(routes[name])),
+                    ):
+                        if iteration:
+                            replies[name][route].append(hashlib.sha256(reply.encode()).hexdigest())
+                            for key, value in times.items():
+                                measurements[name][key].append(value)
     return {
         "turns_per_path": turns,
         "model": ALIAS,
-        "sampling": {"temperature": 0, "max_tokens": 128},
+        "sampling": {"temperature": 0, "max_tokens": MAX_TOKENS},
         "direct_bridge_replies_match": replies["fastapi"] == replies["bridge"],
+        "reply_hashes": {
+            name: {route: sorted(set(digests)) for route, digests in values.items()}
+            for name, values in replies.items()
+        },
         "measurements": {
             name: {key: summary(values) for key, values in metric.items()}
             for name, metric in measurements.items()
@@ -153,6 +199,7 @@ def main():
     parser.add_argument("llama_binary", type=Path)
     parser.add_argument("gguf", type=Path)
     parser.add_argument("--turns", type=int, default=8)
+    parser.add_argument("--cache-prompt", action="store_true")
     args = parser.parse_args()
     if args.turns < 1:
         parser.error("--turns must be positive")
@@ -160,8 +207,9 @@ def main():
     llama = [
         str(args.llama_binary.resolve(strict=True)), "-m", str(args.gguf.resolve(strict=True)),
         "--host", "127.0.0.1", "--port", str(model_port), "--alias", ALIAS,
-        "--ctx-size", "8192", "--parallel", "1", "--gpu-layers", "99",
-        "--reasoning", "off", "--no-cache-prompt", "--no-ui",
+        "--ctx-size", str(CONTEXT_WINDOW), "--parallel", "1", "--gpu-layers", "99",
+        "--reasoning", "off", "--no-ui",
+        "--cache-prompt" if args.cache_prompt else "--no-cache-prompt",
     ]
     rust = [str(args.rust_binary.resolve(strict=True))]
     fastapi = python_worker("scripts.benchmark_local_chat_provider", "serve_brain")
@@ -180,6 +228,13 @@ def main():
             raise RuntimeError("llama.cpp reported an unexpected port")
         wait_for_model(model_port)
         result = measure({"fastapi": python_port, "bridge": bridge_port, "native_text": native_port}, args.turns)
+        result["cache_prompt"] = args.cache_prompt
+        with httpx.Client(trust_env=False, timeout=15) as client:
+            audit = client.get(f"http://127.0.0.1:{python_port}/fixture-prompt-budget")
+            audit.raise_for_status()
+            result["prompt_budget"] = audit.json()
+            if set(result["prompt_budget"]) != {"rest", "ws"}:
+                raise ValueError("expected prompt counts for both chat routes")
     print(json.dumps(result, indent=2))
 
 

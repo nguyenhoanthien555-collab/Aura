@@ -205,3 +205,77 @@ async fn context_limit_has_a_stable_error_without_upstream_diagnostics() {
     assert!(!String::from_utf8_lossy(&body).contains("upstream internal diagnostic"));
     task.abort();
 }
+
+#[tokio::test]
+async fn interrupting_websocket_cancels_the_upstream_sse_body() {
+    use futures_util::SinkExt;
+    use tokio::sync::{Notify, oneshot};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+    struct BodyGuard(Arc<Notify>);
+    impl Drop for BodyGuard {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    let dropped = Arc::new(Notify::new());
+    let signal = dropped.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let guard = BodyGuard(signal.clone());
+            async move {
+                let stream = async_stream::stream! {
+                    let _guard = guard;
+                    yield Ok::<_, Infallible>(Bytes::from_static(
+                        b"data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n",
+                    ));
+                    std::future::pending::<()>().await;
+                };
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }
+        }),
+    );
+    let (provider, upstream_task) = provider(app).await;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = oneshot::channel();
+    let front_task = tokio::spawn(Transport::new(AppConfig::default(), provider).serve(
+        listener,
+        async {
+            stopped.await.ok();
+        },
+    ));
+
+    timeout(Duration::from_secs(3), async {
+        let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{port}/api/chat/stream"))
+            .await
+            .unwrap();
+        socket
+            .send(Message::Text(r#"{"message":"start"}"#.into()))
+            .await
+            .unwrap();
+        for expected in ["started", "chunk"] {
+            let message = socket.next().await.unwrap().unwrap();
+            let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            assert_eq!(frame["type"], expected);
+        }
+        socket
+            .send(Message::Text(r#"{"type":"interrupt"}"#.into()))
+            .await
+            .unwrap();
+        let message = socket.next().await.unwrap().unwrap();
+        let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        assert_eq!(frame["type"], "interrupted");
+        dropped.notified().await;
+        stop.send(()).unwrap();
+        front_task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+    upstream_task.abort();
+}

@@ -113,3 +113,7 @@ The benchmark compares direct FastAPI and the bridge using the same
 ConversationManager, Python provider, model, prompt and sampling settings.
 The native text route is a smoke check with a shorter request and has
 different prompt content. The harness writes timing and parity summaries.
+
+The report also counts the prompt sent by Brain with llama.cpp's own
+chat template and tokenizer. Use `--cache-prompt` to measure repeated
+requests with provider-side prompt caching. The default disables caching.
