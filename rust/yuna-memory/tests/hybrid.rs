@@ -53,6 +53,7 @@ const EMBEDDING: QueryEmbedding<'static> = QueryEmbedding {
 const PROJECTS: EpisodeScope<'static> = EpisodeScope {
     category: Some("project"),
     as_of: Some("2026-11-30T12:00:00"),
+    candidate_limit: None,
 };
 
 #[tokio::test]

@@ -2,6 +2,9 @@ pub mod episodes;
 pub mod hybrid;
 pub mod transcript;
 
+#[cfg(feature = "python")]
+mod python;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;

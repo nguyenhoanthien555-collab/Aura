@@ -37,6 +37,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo clippy --locked -p yuna-autonomy --features python --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked -p yuna-memory --features python --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo clippy --locked -p yuna-voice --features python --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace
@@ -56,7 +58,7 @@ jobs:
           python -m pip install "maturin>=1.9,<2"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $wheelhouse = Join-Path $PWD 'target/wheelhouse'
-          foreach ($crate in @('streaming-rs', 'sync-rs', 'temporal-rs', 'yuna-autonomy', 'yuna-voice')) {
+          foreach ($crate in @('streaming-rs', 'sync-rs', 'temporal-rs', 'yuna-autonomy', 'yuna-memory', 'yuna-voice')) {
             Push-Location "rust/$crate"
             try {
               maturin build --release --locked --out $wheelhouse
@@ -66,7 +68,7 @@ jobs:
             }
           }
           $wheels = @(Get-ChildItem $wheelhouse -Filter '*.whl' | Select-Object -ExpandProperty FullName)
-          if ($wheels.Count -ne 5) { throw "Expected exactly five wheels" }
+          if ($wheels.Count -ne 6) { throw "Expected exactly six wheels" }
           python -m pip install $wheels
       - name: Check Python contracts
         run: >
@@ -75,4 +77,5 @@ jobs:
           tests/test_p4_distributed_sync.py tests/test_phase2_android_sync.py
           tests/test_native_proactive_schedule.py
           tests/test_native_notification_delivery.py
+          tests/test_native_hybrid_memory.py
           tests/test_native_voice_capture.py

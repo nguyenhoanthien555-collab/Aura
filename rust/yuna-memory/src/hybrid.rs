@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
 
-use sqlx::{Connection, Row, SqliteConnection};
+use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
 
 use crate::episodes::{self, EPISODE_COLUMNS, EPISODE_SCOPE, Episode, EpisodeScope};
+use crate::read_only_options;
 
 const RRF_K: f64 = 60.0;
 const VECTOR_SCOPE: u32 = 400;
@@ -21,6 +25,7 @@ pub struct QueryEmbedding<'a> {
 pub struct HybridMatch {
     pub episode: Episode,
     pub bm25: Option<f64>,
+    pub lexical_rrf: Option<f64>,
     pub cosine: Option<f64>,
     pub fusion_score: f64,
 }
@@ -30,6 +35,7 @@ impl HybridMatch {
         Self {
             episode,
             bm25: None,
+            lexical_rrf: None,
             cosine: None,
             fusion_score: 0.0,
         }
@@ -37,6 +43,55 @@ impl HybridMatch {
 
     fn confidence_importance(&self) -> f64 {
         (self.episode.confidence + self.episode.importance) / 2.0
+    }
+}
+
+pub struct HybridReader {
+    db: SqlitePool,
+}
+
+impl HybridReader {
+    /// Open a migrated episode database without creating or changing it.
+    pub async fn open(path: &Path) -> Result<Self, sqlx::Error> {
+        let db = SqlitePoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_with(read_only_options(path))
+            .await?;
+        let mut connection = db.acquire().await?;
+        episodes::search(
+            &mut connection,
+            "yuna_index_probe",
+            EpisodeScope::default(),
+            1,
+        )
+        .await?;
+        drop(connection);
+        Ok(Self { db })
+    }
+
+    pub async fn search(
+        &self,
+        query: &str,
+        embedding: Option<QueryEmbedding<'_>>,
+        scope: EpisodeScope<'_>,
+        semantic_weight: f64,
+        limit: u32,
+    ) -> Result<Vec<HybridMatch>, sqlx::Error> {
+        let mut connection = self.db.acquire().await?;
+        search(
+            &mut connection,
+            query,
+            embedding,
+            scope,
+            semantic_weight,
+            limit,
+        )
+        .await
+    }
+
+    pub async fn close(&self) {
+        self.db.close().await;
     }
 }
 
@@ -77,7 +132,9 @@ pub async fn search(
     for (index, hit) in lexical.into_iter().enumerate() {
         let mut result = HybridMatch::new(hit.episode);
         result.bm25 = Some(hit.bm25);
-        result.fusion_score = lexical_weight / (RRF_K + index as f64 + 1.0);
+        let lexical_rrf = 1.0 / (RRF_K + index as f64 + 1.0);
+        result.lexical_rrf = Some(lexical_rrf);
+        result.fusion_score = lexical_weight * lexical_rrf;
         fused.insert(result.episode.id, result);
     }
     for (index, (episode, cosine)) in semantic.into_iter().enumerate() {
@@ -145,7 +202,7 @@ async fn rank_vectors(
         .bind(scope.category)
         .bind(scope.as_of)
         .bind(scope.as_of)
-        .bind(VECTOR_SCOPE)
+        .bind(scope.candidate_limit.unwrap_or(VECTOR_SCOPE))
         .fetch_all(db)
         .await?;
 

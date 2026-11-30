@@ -58,6 +58,8 @@ pub struct EpisodeScope<'a> {
     pub category: Option<&'a str>,
     /// ISO timestamp in the database's application time zone.
     pub as_of: Option<&'a str>,
+    /// Optional bound inherited from the active Python retrieval configuration.
+    pub candidate_limit: Option<u32>,
 }
 
 pub(crate) const EPISODE_COLUMNS: &str = "e.id, e.content, e.category, e.source, e.importance, e.confidence, e.occurred_at, e.created_at";
@@ -92,6 +94,10 @@ pub async fn search(
          FROM main.yuna_episode_search
          JOIN main.episodic_memories AS e ON e.id = yuna_episode_search.rowid
          WHERE yuna_episode_search MATCH ? AND {EPISODE_SCOPE}
+           AND (? IS NULL OR e.id IN (
+               SELECT id FROM main.episodic_memories
+               ORDER BY occurred_at DESC, id DESC LIMIT coalesce(?, -1)
+           ))
          ORDER BY relevance, e.occurred_at DESC, e.id DESC
          LIMIT ?",
     );
@@ -101,6 +107,8 @@ pub async fn search(
         .bind(scope.category)
         .bind(scope.as_of)
         .bind(scope.as_of)
+        .bind(scope.candidate_limit)
+        .bind(scope.candidate_limit)
         .bind(limit.min(100))
         .try_map(|row: SqliteRow| {
             Ok(EpisodeMatch {

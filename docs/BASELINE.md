@@ -88,6 +88,16 @@ Audio conversion p95 was 0.429 ms for one second of synthetic stereo PCM.
 WASAPI directly played a local fixture and the ephemeral UDP receiver
 observed the mouth close 25.68 ms after the interruption request in one run.
 
+The optional hybrid Memory pipeline ran the existing ten-query semantic
+fixture through both retrievers on the same migrated SQLite copy. Each
+backend handled 200 timed calls using the same local hashing provider and
+clock. Both returned Recall@3 of 0.708, Precision@3 of 0.562 and mean
+noise@3 of 1.0. Python hybrid p95 was 1.325 ms and Rust hybrid p95 was
+0.392 ms. These figures include query embedding and ranking on the
+ten-memory fixture. A separate runtime read on a migrated legacy copy
+preserved all 1,052 original rows across 29 tables, and both the source
+file and the migrated copy remained byte-identical during that read.
+
 ## Reproduce
 
 The existing scripts and crate READMEs identify the runnable benchmarks.

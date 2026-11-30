@@ -617,9 +617,12 @@ class HybridRetriever:
         lexical: RankedRetriever,
         semantic: SemanticRetriever,
         weight: float = DEFAULT_SEMANTIC_WEIGHT,
+        *,
+        native_reader=None,
     ):
         self.lexical = lexical
         self.semantic = semantic
+        self.native_reader = native_reader
 
         # `weight` is semantic's share of the fused score; lexical
         # takes the remaining (1 - weight). Clamped rather than
@@ -682,8 +685,18 @@ class HybridRetriever:
 
         now = self._now()
 
+        native_attempted = (
+            self.native_reader is not None and isinstance(limit, int) and 0 < limit <= 50
+        )
+        if native_attempted:
+            native = self._rank_native(query, limit, now, started)
+            if native is not None:
+                return native
+
         lexical_ranked = self._safe_lexical(query, limit * 2)
-        semantic_ranked = self._safe_semantic(query, limit * 2)
+        # If SQLite failed after embedding, reuse the lexical fallback
+        # without issuing another request to the embedding provider.
+        semantic_ranked = [] if native_attempted else self._safe_semantic(query, limit * 2)
 
         # Degradation bookkeeping. The order of these checks IS the
         # policy: hybrid when both contributed, the working half when
@@ -721,6 +734,61 @@ class HybridRetriever:
             semantic_reason=self.semantic.last_reason or None,
         )
 
+        return results
+
+    def _rank_native(self, query, limit, now, started) -> list[MemoryResult] | None:
+        semantic_reason = ""
+        embedding = None
+        try:
+            meta = self.semantic.metadata()
+            vector = self.semantic.indexer.provider.embed(str(query or ""))
+            if len(vector) != meta.dimensions:
+                raise ValueError("embedding dimensions differ from configured metadata")
+            embedding = {
+                "provider": meta.provider,
+                "model": meta.model,
+                "version": meta.version,
+                "vector": vector,
+                "min_similarity": self.semantic.min_similarity,
+            }
+        except Exception as error:  # Same degradation as _safe_semantic.
+            semantic_reason = type(error).__name__
+
+        try:
+            records = self.native_reader.search(
+                " ".join(sorted(tokenize(query))), now.isoformat(), limit,
+                embedding=embedding, weight=self.weight,
+            )
+            results = [MemoryResult(**record) for record in records]
+            results = [result for result in results if RankedRetriever._valid_now(result, now)]
+        except (RuntimeError, TypeError, ValueError, OverflowError) as error:
+            self.semantic.last_reason = "native episodic query failed"
+            logger.warning("Native episodic retrieval failed (%s)", type(error).__name__)
+            return None
+
+        lexical = sum(result.lexical_score is not None for result in results)
+        semantic = sum(result.semantic_score is not None for result in results)
+        if lexical and semantic:
+            mode = "hybrid"
+        elif semantic:
+            mode = "semantic"
+        elif lexical:
+            mode = "lexical_fallback" if semantic_reason else "lexical"
+        else:
+            mode = "empty"
+        for result in results:
+            result.retrieval_mode = mode
+        self.last_mode = mode
+        self.semantic.last_reason = semantic_reason
+        emit_trace(
+            "hybrid_query",
+            mode=mode,
+            backend="rust",
+            returned=len(results),
+            query_chars=len(query or ""),
+            latency_ms=round((time.monotonic() - started) * 1000, 2),
+            semantic_reason=semantic_reason or None,
+        )
         return results
 
     # ------------------------------------------------------------------

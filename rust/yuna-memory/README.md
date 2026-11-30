@@ -69,3 +69,26 @@ without embedding generation, provider HTTP calls or prompt assembly.
 ```powershell
 cargo test --release --locked -p yuna-memory --test hybrid benchmark_hybrid_snapshot -- --ignored --nocapture
 ```
+
+## Use the hybrid reader in the existing Memory pipeline
+
+Install the optional Maturin wheel and use a migrated SQLite copy with
+the existing Memory configuration.
+
+```yaml
+memory:
+  recall: true
+  native_hybrid: true
+  semantic:
+    enabled: true
+    provider: hashing
+```
+
+The Python pipeline opens the database already bound to its SQLAlchemy
+session using a two-connection, read-only SQLx pool. The native path
+uses the configured retrieval scope and existing embedding provider.
+The Python tokenizer supplies the same meaningful query terms to FTS5.
+Python still owns memory writes, embedding policy and prompt rendering.
+An absent wheel or index leaves the current Python retriever active.
+An unavailable embedding uses FTS5 alone. An SQLx query failure uses
+the existing Python lexical ranker for that query.

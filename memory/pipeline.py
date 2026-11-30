@@ -394,6 +394,12 @@ def build_memory_pipeline(
             SemanticRetriever,
         )
 
+        native_reader = None
+        if settings.get("native_hybrid", False):
+            from memory.native_retrieval import open_reader
+
+            native_reader = open_reader(pipeline.episodic.session, pipeline.retriever.scope)
+
         indexer = SemanticIndexer(
             provider,
             session=pipeline.episodic.session,
@@ -417,6 +423,7 @@ def build_memory_pipeline(
             weight=float(
                 semantic_settings.get("weight", DEFAULT_SEMANTIC_WEIGHT)
             ),
+            native_reader=native_reader,
         )
 
         pipeline.retriever = hybrid

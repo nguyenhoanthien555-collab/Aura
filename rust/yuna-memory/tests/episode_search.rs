@@ -49,7 +49,7 @@ async fn migration_preserves_episodes_and_search_tracks_legacy_writes() {
         "\"hoc\"\0 viết",
         EpisodeScope {
             category: Some("project"),
-            as_of: None,
+            ..EpisodeScope::default()
         },
         1,
     )
