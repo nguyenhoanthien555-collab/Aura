@@ -4,9 +4,17 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+python = ["dep:pyo3", "dep:tokio"]
+
 [dependencies]
+pyo3 = { workspace = true, optional = true }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

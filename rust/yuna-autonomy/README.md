@@ -48,3 +48,24 @@ uses the current time to set its deadline.
 Version 2 adds the schedule table and index to the existing dedicated
 outbox database. The server policy and Android transport still use
 their current production entry points.
+
+## Use the durable schedule with FastAPI
+
+Build and install the optional Maturin wheel for `yuna-autonomy`.
+Then configure the existing daemon with a dedicated SQLite path.
+A relative path is resolved under the server data directory.
+
+```yaml
+server:
+  daemon:
+    enabled: true
+    proactive_schedule_db: proactive-schedule.db
+```
+
+The daemon uses the persisted deadline and lease before evaluating
+the existing `ProactiveEngine` policy. The configured proactive interval,
+quiet hours, cooldowns and send ledger remain authoritative. A missing
+or unavailable wheel leaves the existing daemon cadence active.
+The FastAPI event bus and Android polling continue using their existing
+notification contract. Durable notification claim and acknowledgement
+are available separately through the Rust library.

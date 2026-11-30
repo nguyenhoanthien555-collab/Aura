@@ -35,6 +35,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo clippy --locked --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked -p yuna-autonomy --features python --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace
       - name: Verify the loopback Brain bridge
         if: matrix.mode == 'native'
@@ -48,7 +50,7 @@ jobs:
           python -m pip install "maturin>=1.9,<2"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $wheelhouse = Join-Path $PWD 'target/wheelhouse'
-          foreach ($crate in @('streaming-rs', 'sync-rs', 'temporal-rs')) {
+          foreach ($crate in @('streaming-rs', 'sync-rs', 'temporal-rs', 'yuna-autonomy')) {
             Push-Location "rust/$crate"
             try {
               maturin build --release --locked --out $wheelhouse
@@ -58,10 +60,11 @@ jobs:
             }
           }
           $wheels = @(Get-ChildItem $wheelhouse -Filter '*.whl' | Select-Object -ExpandProperty FullName)
-          if ($wheels.Count -ne 3) { throw "Expected exactly three wheels" }
+          if ($wheels.Count -ne 4) { throw "Expected exactly four wheels" }
           python -m pip install $wheels
       - name: Check Python contracts
         run: >
           python -m pytest -q tests/test_native_foundation.py tests/test_structured_chat_prompt.py
           tests/test_temporal.py tests/test_observations.py
           tests/test_p4_distributed_sync.py tests/test_phase2_android_sync.py
+          tests/test_native_proactive_schedule.py

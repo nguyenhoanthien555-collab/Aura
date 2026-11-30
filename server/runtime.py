@@ -306,7 +306,7 @@ class ServerRuntime:
         try:
             daemon_cfg = (self.config.get("server") or {}).get("daemon") or self.config.get("daemon") or {}
             if daemon_cfg.get("enabled", False):
-                from daemon.supervisor import AuraDaemon
+                from daemon.supervisor import AuraDaemon, build_proactive_schedule
                 poll_interval = float(daemon_cfg.get("poll_interval", 1.0))
                 proactive_cfg = self.config.get("proactive") or {}
                 proactive_interval = float(proactive_cfg.get("check_interval_seconds", 60.0))
@@ -315,6 +315,11 @@ class ServerRuntime:
                 pruning_cfg = (self.config.get("server") or {}).get("pruning") or self.config.get("pruning") or {}
                 prune_interval = float(pruning_cfg.get("interval_seconds", 3600.0))
 
+                schedule_path = daemon_cfg.get("proactive_schedule_db")
+                proactive_schedule = (
+                    build_proactive_schedule(schedule_path, proactive_interval)
+                    if schedule_path else None
+                )
                 self.daemon = AuraDaemon(
                     task_runtime=task_runtime if "task_runtime" in locals() else None,
                     tool_registry=registry if "registry" in locals() else None,
@@ -324,6 +329,7 @@ class ServerRuntime:
                     offline=False,
                     poll_interval=poll_interval,
                     proactive_interval=proactive_interval,
+                    proactive_schedule=proactive_schedule,
                     backup_interval=backup_interval,
                     prune_interval=prune_interval,
                 )
