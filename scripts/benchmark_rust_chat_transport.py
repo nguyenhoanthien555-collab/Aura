@@ -41,7 +41,7 @@ def serve_fastapi():
 
 
 @contextmanager
-def server(command, *, upstream_port=None, overrides=None, log_on_failure=False):
+def server(command, *, upstream_port=None, overrides=None, log_on_failure=False, on_ready=None):
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "listener.log"
         env = dict(os.environ, YUNA_TRANSPORT_PORT="0", YUNA_TRANSPORT_TOKEN=TOKEN)
@@ -56,18 +56,22 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False)
             env["YUNA_TRANSPORT_UPSTREAM_PORT"] = str(upstream_port)
         env.update(overrides or {})
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        started = time.perf_counter()
         with log.open("wb") as output, subprocess.Popen(
             command, stdout=output, stderr=subprocess.STDOUT, env=env, creationflags=flags
         ) as process:
             try:
-                for _ in range(200):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
                     if process.poll() is not None:
                         raise RuntimeError("fixture listener exited during startup")
                     address = LOCAL_ADDRESS.search(ANSI.sub("", log.read_text(encoding="utf-8", errors="replace")))
                     if address:
+                        if on_ready is not None:
+                            on_ready(process.pid, (time.perf_counter() - started) * 1000)
                         yield int(address[1])
                         break
-                    time.sleep(0.05)
+                    time.sleep(0.01 if on_ready is not None else 0.05)
                 else:
                     raise TimeoutError("fixture listener did not report its loopback port")
             except Exception:

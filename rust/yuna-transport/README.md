@@ -51,6 +51,16 @@ a request and full body on a reused connection. WebSocket timings begin
 after the upgrade, at the first client message. These are measurements of
 fixture transport latency.
 
+Measure startup, process working set, CPU time and concurrent REST with
+the same text fixture:
+
+```powershell
+python -m scripts.benchmark_rust_runtime_resources target/release/yuna-transport.exe
+```
+
+The resource probe uses 1, 8 and 16 clients with distinct session IDs.
+Its results describe the stand-alone fixture servers.
+
 ## Connect to the existing Brain
 
 Set `YUNA_TRANSPORT_UPSTREAM_PORT` to the port of your FastAPI instance

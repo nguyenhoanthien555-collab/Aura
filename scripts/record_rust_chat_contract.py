@@ -18,25 +18,27 @@ from server.session import SessionManager
 
 TOKEN = "fixture-token"
 SESSION = "fixture-session"
+MESSAGE = "Chào Yuna"
 FRAGMENTS = ("Tớ nghe", "", " cậu đây 👋.")
 REPLY = "".join(FRAGMENTS)
 
 
 class FixtureRuntime:
-    def __init__(self):
+    def __init__(self, *, single_session=True):
+        self.single_session = single_session
         self.bus = EventBus()
         self.engine = SimpleNamespace(
             conversation=SimpleNamespace(llm=SimpleNamespace(provider_name="fixture", model_name="fixture-v1"))
         )
 
     def chat(self, message, **kwargs):
-        assert message == "Chào Yuna"
-        assert kwargs["session_id"] == SESSION
+        assert message == MESSAGE
+        assert not self.single_session or kwargs["session_id"] == SESSION
         return SimpleNamespace(text=REPLY)
 
     def chat_stream(self, message, *, session_id, **_):
-        assert message == "Chào Yuna"
-        assert session_id == SESSION
+        assert message == MESSAGE
+        assert not self.single_session or session_id == SESSION
         yield from FRAGMENTS
         self.bus.publish(StreamFinishedEvent(text=REPLY, session_id=session_id, chunks=2))
 

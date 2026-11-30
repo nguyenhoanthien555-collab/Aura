@@ -34,6 +34,25 @@ latency starts after the upgrade, at the first chat frame sent.
 | WebSocket first chunk | 0.339 ms | 0.163 ms | 0.514 ms | 0.302 ms |
 | WebSocket complete | 0.738 ms | 0.213 ms | 0.915 ms | 0.334 ms |
 
+One separate run measured process working set, startup through the first
+listener log, and concurrent REST. The load generated distinct sessions
+and 25 requests per client. It ran the fixture on Windows while a
+Python regression suite was active on the host.
+
+| Process or load metric | FastAPI fixture | Rust fixture |
+| --- | ---: | ---: |
+| Listener startup | 906.91 ms | 32.14 ms |
+| Idle working set | 64.74 MiB | 5.70 MiB |
+| Peak working set at 16 clients | 67.97 MiB | 7.15 MiB |
+| Server CPU time at 16 clients | 187.50 ms | 31.25 ms |
+| Successful response p95 at 8 clients | 7.087 ms | 6.409 ms |
+| Successful response p95 at 16 clients | 18.133 ms | 22.080 ms |
+
+Both servers returned 400 successful replies at 16 clients. This
+fast fixture did not exhaust Rust's eight-turn capacity. The Rust
+transport tests separately hold active slots open to verify admission
+rejection. Windows CPU accounting is coarse in short intervals.
+
 A separate inference comparison used the same Qwen3 4B GGUF, llama.cpp
 b12774 Vulkan backend, sampling settings and Python Brain prompt through
 both direct FastAPI and the Rust bridge. Reply digests matched in every
