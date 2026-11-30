@@ -109,9 +109,11 @@ async fn handle(socket: WebSocket, state: Transport, session_id: String, message
             return;
         }
     };
+    let lease = state.sessions.start(&session_id);
     tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => return,
+        _ = lease.superseded() => {}
         control = receive_control(&mut reader) => {
             if matches!(control, Control::Disconnect) {
                 return;

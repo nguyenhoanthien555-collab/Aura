@@ -33,6 +33,10 @@ input at 1 MiB and accumulated reply text at 128 KiB. A socket awaiting
 its first message uses a slot until it receives the request or times
 out. Provider fragments are pulled directly as the socket becomes
 writable. Disconnect, interruption and shutdown drop the active stream.
+A newer admitted turn with the same session ID also cancels the older
+native turn. The older REST turn returns HTTP 409 with
+`turn_interrupted`; the older WebSocket emits `interrupted`.
+FastAPI remains responsible for turn lifecycle in bridge mode.
 
 ## Compare loopback latency
 

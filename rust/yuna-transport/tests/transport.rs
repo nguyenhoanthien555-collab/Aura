@@ -334,6 +334,99 @@ async fn websocket_accepts_legacy_query_auth_and_rejects_wrong_headers() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn new_rest_turn_interrupts_only_the_matching_websocket_session() {
+    let dropped = Arc::new(Notify::new());
+    let old_turn = pending_provider(dropped.clone());
+    let provider = Stub(move |turn: Turn| -> ChunkStream {
+        if turn.text == "replacement" {
+            return Box::pin(futures_util::stream::iter([Ok("new reply".into())]));
+        }
+        old_turn.stream(turn)
+    });
+    let transport = Transport::new(config(), Arc::new(provider));
+    let server = Server::start(transport.clone()).await;
+    let mut old = server.socket().await;
+    start_stream(&mut old).await;
+    let mut independent = server
+        .connect("?session_id=other", Some("Bearer fixture-token"))
+        .await
+        .unwrap();
+    start_stream(&mut independent).await;
+    let response = rest(
+        transport.router(),
+        r#"{"session_id":"fixture-session","message":""}"#.into(),
+        Some("Bearer fixture-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        timeout(Duration::from_millis(30), dropped.notified())
+            .await
+            .is_err()
+    );
+
+    let response = rest(
+        transport.router(),
+        r#"{"session_id":"fixture-session","message":"replacement"}"#.into(),
+        Some("Bearer fixture-token"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["reply"], "new reply");
+    assert_eq!(frame(&mut old).await["type"], "interrupted");
+    closes(&mut old).await;
+    timeout(TEST_DEADLINE, dropped.notified()).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(30), dropped.notified())
+            .await
+            .is_err()
+    );
+    send(&mut independent, r#"{"type":"interrupt"}"#).await;
+    assert_eq!(frame(&mut independent).await["type"], "interrupted");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn new_websocket_turn_supersedes_the_matching_pending_rest_turn() {
+    let started = Arc::new(Notify::new());
+    let dropped = Arc::new(Notify::new());
+    let provider = {
+        let started = started.clone();
+        let pending = pending_provider(dropped.clone());
+        Stub(move |turn: Turn| -> ChunkStream {
+            if turn.text == "old" {
+                started.notify_one();
+                return pending.stream(turn);
+            }
+            Box::pin(futures_util::stream::iter([Ok("new reply".into())]))
+        })
+    };
+    let transport = Transport::new(config(), Arc::new(provider));
+    let router = transport.router();
+    let server = Server::start(transport).await;
+    let old = tokio::spawn(rest(
+        router,
+        r#"{"session_id":"fixture-session","message":"old"}"#.into(),
+        Some("Bearer fixture-token"),
+    ));
+    timeout(TEST_DEADLINE, started.notified()).await.unwrap();
+    let mut ws = server.socket().await;
+    send(&mut ws, r#"{"message":"new"}"#).await;
+    assert_eq!(frame(&mut ws).await["type"], "started");
+    assert_eq!(frame(&mut ws).await["chunk"], "new reply");
+    assert_eq!(frame(&mut ws).await["type"], "complete");
+    closes(&mut ws).await;
+    let response = timeout(TEST_DEADLINE, old).await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["detail"]["error"],
+        "turn_interrupted"
+    );
+    timeout(TEST_DEADLINE, dropped.notified()).await.unwrap();
+    server.shutdown().await;
+}
+
 struct PendingReply {
     first: Option<String>,
     dropped: Arc<Notify>,

@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod fixture;
 pub mod local_provider;
 mod protocol;
+mod session_turns;
 mod websocket;
 
 use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
@@ -19,6 +20,7 @@ use futures_util::{Stream, StreamExt};
 pub use protocol::Turn;
 use protocol::{ChatInput, MAX_INPUT_BYTES, MAX_REPLY_BYTES, new_id};
 use serde_json::json;
+use session_turns::SessionTurns;
 use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
@@ -99,6 +101,7 @@ pub struct Transport {
     provider: Arc<dyn Provider>,
     slots: Arc<Semaphore>,
     shutdown: CancellationToken,
+    sessions: Arc<SessionTurns>,
 }
 
 impl Transport {
@@ -112,6 +115,7 @@ impl Transport {
             config: Arc::new(config),
             provider,
             shutdown: CancellationToken::new(),
+            sessions: Arc::default(),
         }
     }
 
@@ -207,6 +211,7 @@ enum TurnFailure {
     Stopping,
     Unsupported,
     ContextLimit,
+    Interrupted,
 }
 
 impl From<ProviderFailure> for TurnFailure {
@@ -242,6 +247,11 @@ impl TurnFailure {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "context_length_exceeded",
                 "The input exceeds the model's context window.",
+            ),
+            Self::Interrupted => (
+                StatusCode::CONFLICT,
+                "turn_interrupted",
+                "A newer turn replaced this request.",
             ),
             Self::OutputLimit => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -305,6 +315,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
             Err(error) => return invalid_input(error.code()),
         };
         let started = Instant::now();
+        let lease = state.sessions.start(&turn.session_id);
         let message_id = turn.message_id.clone();
         let session_id = turn.session_id.clone();
         let request_id = turn.request_id.clone();
@@ -314,6 +325,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
         let reply = tokio::select! {
             biased;
             _ = state.shutdown.cancelled() => Err(TurnFailure::Stopping),
+            _ = lease.superseded() => Err(TurnFailure::Interrupted),
             result = timeout_at(started + state.config.turn_timeout, async {
                 let mut reply = Reply::default();
                 let mut fragments = state.provider.stream(turn);
