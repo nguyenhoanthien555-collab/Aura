@@ -689,6 +689,93 @@ async fn unavailable_provider_keeps_the_error_vocabulary_after_a_partial_reply()
 }
 
 #[tokio::test]
+async fn fallback_keeps_history_and_provider_metadata_without_replaying_visible_chunks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Secondary<P>(P);
+
+    impl<P: Provider> Provider for Secondary<P> {
+        fn identity(&self) -> ProviderIdentity<'_> {
+            ProviderIdentity {
+                id: "secondary",
+                model: "second-model",
+            }
+        }
+
+        fn stream(&self, turn: Turn) -> ChunkStream {
+            self.0.stream(turn)
+        }
+    }
+
+    let primary = Stub(|turn: Turn| -> ChunkStream {
+        let items = match turn.text.as_str() {
+            "seed" => vec![Ok("first answer".into())],
+            "reject" => vec![Err(ProviderFailure::ContextLimit)],
+            "partial" => vec![
+                Ok("already visible".into()),
+                Err(ProviderFailure::Unavailable),
+            ],
+            "hang" => return Box::pin(futures_util::stream::pending()),
+            _ => vec![Err(ProviderFailure::Unavailable)],
+        };
+        Box::pin(futures_util::stream::iter(items))
+    });
+    let fallback_calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&fallback_calls);
+    let fallback = Stub(move |turn: Turn| -> ChunkStream {
+        calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(turn.history[0].user, "seed");
+        assert_eq!(turn.history[0].assistant, "first answer");
+        if turn.text == "hang" {
+            assert_eq!(turn.history[1].assistant, "fixture response");
+        }
+        Box::pin(futures_util::stream::once(async {
+            Ok("fixture response".into())
+        }))
+    });
+    let server_config = AppConfig {
+        retain_history: true,
+        turn_timeout: Duration::from_millis(400),
+        ..config()
+    };
+    let transport = Transport::new(server_config, Arc::new(primary))
+        .with_fallback(Arc::new(Secondary(fallback)));
+    let request = |message| {
+        rest(
+            transport.router(),
+            json!({"message": message, "session_id": "fixture-session"}).to_string(),
+            Some("Bearer fixture-token"),
+        )
+    };
+    assert_eq!(request("seed").await.status(), StatusCode::OK);
+    assert_eq!(
+        request("reject").await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        request("partial").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(fallback_calls.load(Ordering::Relaxed), 0);
+    let recovered = json_body(request("recover").await).await;
+    assert_eq!(recovered["reply"], "fixture response");
+    assert_eq!(recovered["provider_id"], "secondary");
+    assert_eq!(recovered["model_id"], "second-model");
+
+    let server = Server::start(transport).await;
+    let mut socket = server.socket().await;
+    send(&mut socket, r#"{"message":"hang"}"#).await;
+    assert_eq!(frame(&mut socket).await["type"], "started");
+    assert_eq!(frame(&mut socket).await["chunk"], "fixture response");
+    let complete = frame(&mut socket).await;
+    assert_eq!(complete["type"], "complete");
+    assert_eq!(complete["provider"], "secondary");
+    assert_eq!(fallback_calls.load(Ordering::Relaxed), 2);
+    closes(&mut socket).await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn oversized_provider_output_yields_a_single_safe_terminal_error() {
     let provider = Stub(|_: Turn| -> ChunkStream {
         Box::pin(futures_util::stream::iter([

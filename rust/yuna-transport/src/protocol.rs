@@ -38,6 +38,7 @@ pub(crate) struct SocketQuery {
     pub token: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Turn {
     pub text: String,
     pub session_id: String,

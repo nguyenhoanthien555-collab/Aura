@@ -125,17 +125,20 @@ def wait_for_model(port):
     raise TimeoutError("the local benchmark model did not load")
 
 
-def rest(client, prompt, session=SESSION):
+def rest(client, prompt, session=SESSION, *, expected_provider=None):
     start = time.perf_counter()
     response = client.post("/api/chat", json={"session_id": session, "message": prompt})
     response.raise_for_status()
-    text = response.json()["reply"]
+    body = response.json()
+    if expected_provider is not None and body["provider_id"] != expected_provider:
+        raise AssertionError("unexpected REST provider")
+    text = body["reply"]
     if not text.strip():
         raise ValueError("empty REST reply")
     return {"rest": (time.perf_counter() - start) * 1000}, text
 
 
-def stream(port, prompt, session=SESSION):
+def stream(port, prompt, session=SESSION, *, expected_provider=None):
     path = f"/api/chat/stream?session_id={session}&token={TOKEN}"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as tcp:
         with connect(f"ws://127.0.0.1:{port}{path}", sock=tcp, compression=None, close_timeout=2) as ws:
@@ -146,6 +149,8 @@ def stream(port, prompt, session=SESSION):
             while True:
                 frame = json.loads(ws.recv(timeout=30))
                 if frame["type"] == "complete":
+                    if expected_provider is not None and frame["provider"] != expected_provider:
+                        raise AssertionError("unexpected WebSocket provider")
                     if first is None or not frame["text"].strip():
                         raise ValueError("empty WebSocket reply")
                     final = time.perf_counter()

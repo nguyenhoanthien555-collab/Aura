@@ -23,6 +23,7 @@ pub struct LocalProvider {
     client: reqwest::Client,
     endpoint: String,
     model: String,
+    id: &'static str,
     system_prompt: Option<Arc<str>>,
 }
 
@@ -45,6 +46,7 @@ impl LocalProvider {
             client,
             endpoint: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             model,
+            id: "local-openai",
             system_prompt: None,
         })
     }
@@ -53,6 +55,13 @@ impl LocalProvider {
     pub fn with_system_prompt_file(mut self, path: &Path) -> io::Result<Self> {
         self.system_prompt = Some(read_system_prompt(File::open(path)?)?);
         Ok(self)
+    }
+
+    pub fn secondary(&self, port: u16, model: String) -> io::Result<Self> {
+        let mut secondary = Self::new(port, model)?;
+        secondary.id = "local-openai-fallback";
+        secondary.system_prompt.clone_from(&self.system_prompt);
+        Ok(secondary)
     }
 }
 
@@ -192,7 +201,7 @@ fn body_failure(error: reqwest::Error) -> ProviderFailure {
 impl Provider for LocalProvider {
     fn identity(&self) -> ProviderIdentity<'_> {
         ProviderIdentity {
-            id: "local-openai",
+            id: self.id,
             model: &self.model,
         }
     }

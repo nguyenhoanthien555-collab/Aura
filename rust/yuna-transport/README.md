@@ -146,3 +146,18 @@ Use `--structured-python-prompt` to compare the opt-in structured Python
 Brain prompt. The existing text rendering is preserved for callers that
 consume a string. Compatible providers use explicit roles and the harness
 reports reply hashes and the tokenizer audit for comparison.
+
+## Optional local model failover
+
+Set both `YUNA_LOCAL_PROVIDER_FALLBACK_PORT` and
+`YUNA_LOCAL_PROVIDER_FALLBACK_MODEL` to select a second loopback model
+server. When enabled, the primary has half of the turn timeout to
+produce its first text. Before that text, provider unavailability or
+timeout can select the fallback with the same system prompt and complete
+session history. Context overflow and unsupported requests return their
+normal errors. After any text is accepted, the chosen stream owns the
+turn through completion or failure. Both attempts share one deadline.
+The final response identifies the serving provider.
+
+Add `--failover` to `scripts.verify_native_chat_history` to exercise
+the fallback with a real local model and an unavailable primary port.

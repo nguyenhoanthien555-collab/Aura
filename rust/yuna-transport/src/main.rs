@@ -6,6 +6,8 @@ use yuna_transport::{
     local_provider::LocalProvider,
 };
 
+type SharedProvider = Arc<dyn Provider>;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().with_target(false).try_init().ok();
@@ -19,6 +21,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let bridge_port = optional_env("YUNA_TRANSPORT_UPSTREAM_PORT")?;
     let model_port = optional_env("YUNA_LOCAL_PROVIDER_PORT")?;
     let model = optional_env("YUNA_LOCAL_PROVIDER_MODEL")?;
+    let fallback_port = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_PORT")?;
+    let fallback_model = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_MODEL")?;
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
     let retain_history = match optional_env("YUNA_LOCAL_PROVIDER_HISTORY")?.as_deref() {
         None | Some("0") => false,
@@ -32,7 +36,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     if bridge_port.is_some()
-        && (model_port.is_some() || model.is_some() || system_prompt.is_some() || retain_history)
+        && (model_port.is_some()
+            || model.is_some()
+            || fallback_port.is_some()
+            || fallback_model.is_some()
+            || system_prompt.is_some()
+            || retain_history)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -62,8 +71,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         retain_history,
         ..AppConfig::default()
     };
-    let provider: Arc<dyn Provider> = match (model_port, model) {
-        (None, None) if system_prompt.is_none() && !retain_history => Arc::new(FixtureProvider),
+    let (provider, fallback): (SharedProvider, Option<SharedProvider>) = match (model_port, model) {
+        (None, None)
+            if system_prompt.is_none()
+                && !retain_history
+                && fallback_port.is_none()
+                && fallback_model.is_none() =>
+        {
+            (Arc::new(FixtureProvider), None)
+        }
         (Some(value), Some(model)) => {
             let provider_port = value.parse::<u16>()?;
             if address.port() == provider_port {
@@ -78,7 +94,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 Some(path) => provider.with_system_prompt_file(&path)?,
                 None => provider,
             };
-            Arc::new(provider)
+            let fallback: Option<SharedProvider> = match (fallback_port, fallback_model) {
+                (None, None) => None,
+                (Some(value), Some(model)) => {
+                    let port = value.parse::<u16>()?;
+                    if port == address.port() || port == provider_port {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "transport and local provider ports must be distinct",
+                        )
+                        .into());
+                    }
+                    Some(Arc::new(provider.secondary(port, model)?))
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "configure both local fallback port and model",
+                    )
+                    .into());
+                }
+            };
+            (Arc::new(provider), fallback)
         }
         _ => {
             return Err(io::Error::new(
@@ -89,9 +126,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     tracing::info!(%address, provider = provider.identity().id, "chat transport listening");
-    Transport::new(config, provider)
-        .serve(listener, stop())
-        .await?;
+    let mut transport = Transport::new(config, provider);
+    if let Some(fallback) = fallback {
+        transport = transport.with_fallback(fallback);
+    }
+    transport.serve(listener, stop()).await?;
     Ok(())
 }
 

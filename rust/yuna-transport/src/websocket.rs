@@ -191,11 +191,10 @@ async fn stream(
     if !send(writer, &started, write_deadline(state, deadline)).await {
         return false;
     }
-    let provider = state.provider.identity();
     let mut reply = Reply::default();
-    let mut fragments = state.provider.stream(turn);
+    let mut fragments = state.routed_stream(turn, deadline);
     let failure = loop {
-        let fragment = match timeout_at(deadline, fragments.next()).await {
+        let (provider, fragment) = match timeout_at(deadline, fragments.next()).await {
             Ok(Some(Ok(fragment))) => fragment,
             Ok(Some(Err(error))) => break Some(error.into()),
             Ok(None) => break None,
@@ -203,6 +202,7 @@ async fn stream(
         };
         match reply.record(&fragment, received) {
             Ok(Some(index)) => {
+                reply.provider = provider;
                 let frame = Frame::new(
                     session_id,
                     message_id,
@@ -242,7 +242,7 @@ async fn stream(
             first_chunk_seconds: reply.first_chunk_seconds,
             total_chunks: reply.chunks,
             text: &reply.text,
-            provider: provider.id,
+            provider: state.provider_identity(reply.provider).id,
         }
     } else {
         Event::Interrupted {

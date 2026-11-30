@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod fixture;
 pub mod local_provider;
 mod protocol;
+mod provider_routing;
 mod session_turns;
 mod websocket;
 
@@ -19,6 +20,7 @@ use axum::{
 use futures_util::{Stream, StreamExt};
 pub use protocol::{ChatExchange, Turn};
 use protocol::{ChatInput, MAX_INPUT_BYTES, MAX_REPLY_BYTES, new_id};
+use provider_routing::ProviderSlot;
 use serde_json::json;
 use session_turns::{SessionTurns, TurnLease};
 use subtle::ConstantTimeEq;
@@ -101,6 +103,7 @@ impl Default for AppConfig {
 pub struct Transport {
     config: Arc<AppConfig>,
     provider: Arc<dyn Provider>,
+    fallback: Option<Arc<dyn Provider>>,
     slots: Arc<Semaphore>,
     shutdown: CancellationToken,
     sessions: Arc<SessionTurns>,
@@ -117,8 +120,14 @@ impl Transport {
             sessions: Arc::new(SessionTurns::new(config.retain_history)),
             config: Arc::new(config),
             provider,
+            fallback: None,
             shutdown: CancellationToken::new(),
         }
+    }
+
+    pub fn with_fallback(mut self, fallback: Arc<dyn Provider>) -> Self {
+        self.fallback = Some(fallback);
+        self
     }
 
     fn begin_turn(&self, mut turn: Turn) -> (Turn, TurnLease) {
@@ -187,6 +196,7 @@ impl Transport {
 
 #[derive(Default)]
 struct Reply {
+    provider: ProviderSlot,
     text: String,
     chunks: usize,
     items: usize,
@@ -329,16 +339,19 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
         let request_id = turn.request_id.clone();
         let conversation_id = turn.conversation_id.clone();
         let persona_version = turn.persona_version.clone();
-        let provider = state.provider.identity();
+        let deadline = started + state.config.turn_timeout;
         let reply = tokio::select! {
             biased;
             _ = state.shutdown.cancelled() => Err(TurnFailure::Stopping),
             _ = lease.superseded() => Err(TurnFailure::Interrupted),
-            result = timeout_at(started + state.config.turn_timeout, async {
+            result = timeout_at(deadline, async {
                 let mut reply = Reply::default();
-                let mut fragments = state.provider.stream(turn);
+                let mut fragments = state.routed_stream(turn, deadline);
                 while let Some(fragment) = fragments.next().await {
-                    reply.record(&fragment.map_err(TurnFailure::from)?, started)?;
+                    let (provider, fragment) = fragment.map_err(TurnFailure::from)?;
+                    if reply.record(&fragment, started)?.is_some() {
+                        reply.provider = provider;
+                    }
                 }
                 Ok(reply)
             }) => result.unwrap_or(Err(TurnFailure::Timeout)),
@@ -347,6 +360,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
             if lease.finish(&reply.text) { Ok(reply) } else { Err(TurnFailure::Interrupted) }
         }) {
             Ok(reply) => {
+                let provider = state.provider_identity(reply.provider);
                 tracing::info!(chunks = reply.chunks, elapsed_ms = started.elapsed().as_millis(), "chat complete");
                 Json(json!({
                     "session_id": session_id, "reply": reply.text, "message_id": message_id,
