@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
     extract::{
-        Request, State, WebSocketUpgrade,
+        MatchedPath, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, HeaderName, StatusCode, header},
@@ -33,6 +33,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 const TURN_TIMEOUT: Duration = Duration::from_secs(120);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const AUTH_HEADERS: &[HeaderName] = &[header::AUTHORIZATION, header::ORIGIN];
 const REST_RESPONSE_HEADERS: &[HeaderName] = &[
     header::CONTENT_TYPE,
@@ -49,6 +50,7 @@ pub struct ChatBridge {
     client: reqwest::Client,
     port: u16,
     slots: Arc<Semaphore>,
+    probe_slots: Arc<Semaphore>,
     shutdown: CancellationToken,
 }
 
@@ -71,6 +73,7 @@ impl ChatBridge {
             client,
             port,
             slots: Arc::new(Semaphore::new(CAPACITY as usize)),
+            probe_slots: Arc::new(Semaphore::new(2)),
             shutdown: CancellationToken::new(),
         })
     }
@@ -79,6 +82,8 @@ impl ChatBridge {
         Router::new()
             .route("/api/chat", post(rest))
             .route("/api/chat/stream", get(websocket))
+            .route("/api/health", get(probe))
+            .route("/api/ready", get(probe))
             .with_state(self.clone())
     }
 
@@ -130,10 +135,27 @@ fn upstream_failure(status: StatusCode) -> Response {
         status,
         Json(json!({"detail": {
             "error": code,
-            "message": "The FastAPI chat upstream did not complete the request."
+            "message": "The FastAPI upstream did not complete the request."
         }})),
     )
         .into_response()
+}
+
+async fn probe(State(state): State<ChatBridge>, route: MatchedPath, request: Request) -> Response {
+    let Ok(_permit) = state.probe_slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    let mut headers = HeaderMap::new();
+    headers_from(request.headers(), &mut headers, AUTH_HEADERS);
+    let url = format!("http://127.0.0.1:{}{}", state.port, route.as_str());
+    let method = request.method().clone();
+    tokio::select! {
+        biased;
+        _ = state.shutdown.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        response = timeout(PROBE_TIMEOUT, async {
+            relay_response(state.client.request(method, url).headers(headers).send().await).await
+        }) => response.unwrap_or_else(|_| upstream_failure(StatusCode::GATEWAY_TIMEOUT)),
+    }
 }
 
 async fn rest(State(state): State<ChatBridge>, request: Request) -> Response {
@@ -171,14 +193,18 @@ async fn forward_rest(state: &ChatBridge, request: Request) -> Response {
     headers_from(&parts.headers, &mut headers, AUTH_HEADERS);
     headers_from(&parts.headers, &mut headers, &[header::CONTENT_TYPE]);
     let url = format!("http://127.0.0.1:{}/api/chat", state.port);
-    let Ok(mut reply) = state
+    let reply = state
         .client
         .post(url)
         .headers(headers)
         .body(body)
         .send()
-        .await
-    else {
+        .await;
+    relay_response(reply).await
+}
+
+async fn relay_response(reply: Result<reqwest::Response, reqwest::Error>) -> Response {
+    let Ok(mut reply) = reply else {
         return upstream_failure(StatusCode::BAD_GATEWAY);
     };
     let mut headers = HeaderMap::new();

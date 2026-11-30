@@ -120,6 +120,72 @@ async fn rest_does_not_follow_an_upstream_redirect() {
 }
 
 #[tokio::test]
+async fn bridge_preserves_known_probe_status_and_keeps_other_paths_closed() {
+    let app = Router::new()
+        .route(
+            "/api/health",
+            get(|headers: HeaderMap| async move {
+                if headers
+                    .get(header::AUTHORIZATION)
+                    .is_some_and(|value| value == "Bearer fixture")
+                {
+                    return (StatusCode::OK, "fixture health").into_response();
+                }
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Bearer")],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/api/ready",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "fixture warming") }),
+        )
+        .route("/api/other", get(|| async { StatusCode::OK }));
+    let (address, task) = upstream(app).await;
+    let bridge = ChatBridge::new(address.port()).unwrap().router();
+    for (path, token, status, body) in [
+        (
+            "/api/health",
+            Some("Bearer fixture"),
+            StatusCode::OK,
+            "fixture health",
+        ),
+        ("/api/health", None, StatusCode::UNAUTHORIZED, ""),
+        (
+            "/api/ready",
+            None,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "fixture warming",
+        ),
+    ] {
+        let mut request = Request::get(path);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, token);
+        }
+        let response = timeout(
+            TEST_TIMEOUT,
+            bridge.clone().oneshot(request.body(Body::empty()).unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::UNAUTHORIZED {
+            assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        }
+        assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), body);
+    }
+    let ignored = Request::get("/api/other").body(Body::empty()).unwrap();
+    assert_eq!(
+        bridge.oneshot(ignored).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn websocket_relays_bidirectional_control_and_upstream_close() {
     let app = Router::new().route(
         "/api/chat/stream",

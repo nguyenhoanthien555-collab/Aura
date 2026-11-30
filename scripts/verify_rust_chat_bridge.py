@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 from threading import Lock
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 from websockets.exceptions import ConnectionClosedOK, InvalidStatus
@@ -17,6 +18,7 @@ from events.bus import EventBus
 from scripts.benchmark_rust_chat_transport import python_worker, server
 from scripts.record_rust_chat_contract import FRAGMENTS, REPLY, SESSION, TOKEN, fixture_app
 from server.errors import ProviderUnavailableError
+from server.routes import health
 
 
 class CountingProvider:
@@ -69,8 +71,14 @@ def serve_brain():
         engine=SimpleNamespace(conversation=conversation),
         chat=conversation.chat,
         chat_stream=conversation.chat_stream,
+        health_status=lambda: {"status": "healthy", "version": "fixture", "uptime_seconds": 0, "runtime": {}},
+        readiness=lambda: {
+            "ready": False, "llm_provider": "fixture",
+            "problems": ["runtime has not finished starting"],
+        },
     )
-    with fixture_app(runtime) as app:
+    with fixture_app(runtime) as app, patch.object(health, "get_runtime", return_value=runtime):
+        app.include_router(health.router)
         @app.get("/fixture-counts")
         def snapshot():
             with lock:
@@ -91,6 +99,21 @@ def verify(port, upstream):
     }
     base = f"http://127.0.0.1:{port}"
     with httpx.Client(base_url=base, trust_env=False) as client:
+        unauthenticated = client.get("/api/health")
+        assert unauthenticated.status_code == 401
+        assert unauthenticated.headers["WWW-Authenticate"] == "Bearer"
+        health_response = client.get("/api/health", headers=headers)
+        health_response.raise_for_status()
+        assert health_response.json() == {
+            "status": "healthy", "version": "fixture", "uptime_seconds": 0, "runtime": {},
+        }
+        readiness = client.get("/api/ready")
+        assert readiness.status_code == 503
+        assert readiness.json() == {
+            "ready": False, "llm_provider": "fixture",
+            "problems": ["runtime has not finished starting"],
+        }
+
         rejected = client.post("/api/chat", json=payload)
         assert rejected.status_code == 401 and rejected.headers["WWW-Authenticate"] == "Bearer"
         invalid = client.post("/api/chat", json={"message": ""}, headers=headers)

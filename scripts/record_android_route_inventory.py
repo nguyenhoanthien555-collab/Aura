@@ -1,0 +1,45 @@
+"""Compare Android's declared HTTP routes with the FastAPI OpenAPI inventory."""
+
+import json
+import re
+from collections import Counter
+
+from core.paths import PROJECT_ROOT
+from server.main import app
+
+REMOTE = PROJECT_ROOT / "android/app/src/main/java/com/aura/companion/data/remote"
+METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
+BRIDGED_ANDROID_HTTP = {("GET", "/api/health"), ("POST", "/api/chat")}
+
+
+def normalize(path):
+    return re.sub(r"\{[^}]+\}", "{}", path)
+
+
+def inventory():
+    source = (REMOTE / "AuraApi.kt").read_text(encoding="utf-8")
+    client = {
+        (method, normalize("/" + path))
+        for method, path in re.findall(r'@(GET|POST|PUT|PATCH|DELETE)\("([^"]+)"\)', source)
+    }
+    upstream = {
+        (method.upper(), normalize(path))
+        for path, operations in app.openapi()["paths"].items()
+        for method in operations
+        if method.upper() in METHODS
+    }
+    stream = (REMOTE / "AuraStreamClient.kt").read_text(encoding="utf-8")
+    return {
+        "retrofit_methods": len(client),
+        "fastapi_openapi_operations": len(upstream),
+        "retrofit_operations_matched": len(client & upstream),
+        "unmatched_client_operations": sorted(client - upstream),
+        "remaining_retrofit_groups": dict(Counter(
+            path.split("/")[2] for _, path in client - BRIDGED_ANDROID_HTTP
+        )),
+        "ws_chat_declared": "/api/chat/stream" in stream,
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(inventory(), sort_keys=True))

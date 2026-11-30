@@ -8,7 +8,7 @@ use the local development baseline and the stacked migration branches.
 
 | Boundary | Contract at baseline | Migration evidence |
 | --- | --- | --- |
-| HTTP and WebSocket chat | FastAPI response and error fields, session and request IDs, ordered text chunks, complete and interrupt frames | FastAPI fixture replay, Android JVM suite, loopback bridge |
+| HTTP and WebSocket chat | FastAPI response and error fields, session and request IDs, ordered text chunks, complete and interrupt frames | FastAPI fixture replay, Android JVM suite, loopback chat, health and readiness bridge |
 | Brain | ConversationManager, editable personality files, provider routing, optional vision and tools, current model prompts | Explicit role tests, six-prompt Python oracle, native local text and session lifecycle |
 | SQLite | Python owns the transcript, memory, task and sync tables | Read-only SQLx inventory and online-backup migration rehearsal |
 | Autonomy | Python policy, send ledger, task and recovery logic, notification polling | Existing daemon cadence parity and optional Rust scheduler, durable outbox lease tests |
@@ -21,6 +21,15 @@ The Android JVM baseline passed 493 tests. The broad Python base run had
 prompt comparison had 4,105 passes and the same 22 failing test IDs.
 Both runs excluded two modules with pre-existing collection errors,
 `test_cognitive_phase16_omni_mesh.py` and `test_mesh_relay_stress.py`.
+
+`python -m scripts.record_android_route_inventory` matched all 36 Retrofit
+HTTP operations against 80 FastAPI OpenAPI operations after normalizing path
+parameter names. The bridge covers health and chat from that inventory, plus
+the separate Android chat WebSocket and the server readiness probe. The
+remaining 34 Retrofit operations group into agent (1), device (2), memory
+(12), notifications (1), providers (5), screen (2), settings (3), sync (7),
+and system (1). This count verifies route declarations. The loopback bridge
+smoke separately verifies chat, health, and readiness status and bodies.
 
 ## Latency references
 
@@ -86,8 +95,8 @@ Local run reports are stored under the ignored `test_tmp/` directory.
 - [Audio conversion and device probes](../rust/yuna-voice/README.md)
 - [Warudo packet contracts](../rust/yuna-world/README.md)
 
-Production startup still uses FastAPI. Acceptance work includes a full
-client route inventory, cloud-provider and vision parity, durable mobile
+Production startup still uses FastAPI. Acceptance work includes Android
+operations beyond the bridge, cloud-provider and vision parity, durable mobile
 acknowledgements, continuous microphone barge-in and synchronized rendering
 on the selected Warudo scene. Measurements at idle and under sustained
 concurrency, and time from sentence readiness to audible TTS, need their

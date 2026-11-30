@@ -65,7 +65,8 @@ Its results describe the stand-alone fixture servers.
 
 Set `YUNA_TRANSPORT_UPSTREAM_PORT` to the port of your FastAPI instance
 on `127.0.0.1`, then start the Rust executable on a different loopback
-port. This opt-in mode relays only the two chat routes. FastAPI continues
+port. This opt-in mode relays the two chat routes and the
+`/api/health` and `/api/ready` probes. FastAPI continues
 to own authentication, sessions, prompts, provider selection, tool consent
 and persistence. Use the same credentials you use for FastAPI.
 
@@ -78,6 +79,8 @@ The relay preserves REST status and chat error headers and carries WebSocket
 frames in both directions. It makes one upstream attempt per request, with
 no automatic retries or redirects. The default capacity is eight concurrent
 turns. Request bodies and individual WebSocket messages are capped at 1 MiB.
+Health and readiness use a separate two-request capacity and a three-second
+deadline so chat saturation leaves space for status checks.
 The bridge has a 120-second total relay deadline. A disconnected client can
 close the upstream socket, but Python may finish a synchronous provider call
 that already started. The bridge never certifies whether a timed-out turn
