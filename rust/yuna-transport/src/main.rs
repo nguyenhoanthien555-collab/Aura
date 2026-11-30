@@ -24,6 +24,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let fallback_port = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_PORT")?;
     let fallback_model = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_MODEL")?;
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    let legacy_transcript = env::var_os("YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB").map(PathBuf::from);
     let retain_history = match optional_env("YUNA_LOCAL_PROVIDER_HISTORY")?.as_deref() {
         None | Some("0") => false,
         Some("1") => true,
@@ -41,6 +42,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             || fallback_port.is_some()
             || fallback_model.is_some()
             || system_prompt.is_some()
+            || legacy_transcript.is_some()
             || retain_history)
     {
         return Err(io::Error::new(
@@ -75,6 +77,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         (None, None)
             if system_prompt.is_none()
                 && !retain_history
+                && legacy_transcript.is_none()
                 && fallback_port.is_none()
                 && fallback_model.is_none() =>
         {
@@ -129,6 +132,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut transport = Transport::new(config, provider);
     if let Some(fallback) = fallback {
         transport = transport.with_fallback(fallback);
+    }
+    if let Some(path) = legacy_transcript {
+        transport = transport.with_legacy_transcript(&path).await?;
     }
     transport.serve(listener, stop()).await?;
     Ok(())

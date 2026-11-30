@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod fixture;
+mod legacy_context;
 pub mod local_provider;
 mod protocol;
 mod provider_routing;
@@ -31,6 +32,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
+use yuna_memory::transcript::LegacyTranscript;
 
 const MAX_PROVIDER_ITEMS: usize = 8_192;
 
@@ -104,6 +106,7 @@ pub struct Transport {
     config: Arc<AppConfig>,
     provider: Arc<dyn Provider>,
     fallback: Option<Arc<dyn Provider>>,
+    legacy_transcript: Option<Arc<LegacyTranscript>>,
     slots: Arc<Semaphore>,
     shutdown: CancellationToken,
     sessions: Arc<SessionTurns>,
@@ -121,6 +124,7 @@ impl Transport {
             config: Arc::new(config),
             provider,
             fallback: None,
+            legacy_transcript: None,
             shutdown: CancellationToken::new(),
         }
     }
@@ -128,6 +132,21 @@ impl Transport {
     pub fn with_fallback(mut self, fallback: Arc<dyn Provider>) -> Self {
         self.fallback = Some(fallback);
         self
+    }
+
+    /// Bind legacy conversation context to authenticated local chat only.
+    pub async fn with_legacy_transcript(mut self, path: &std::path::Path) -> io::Result<Self> {
+        if self.config.auth_token.as_ref().is_none_or(String::is_empty) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "legacy transcript requires transport authentication",
+            ));
+        }
+        let transcript = LegacyTranscript::open(path)
+            .await
+            .map_err(io::Error::other)?;
+        self.legacy_transcript = Some(Arc::new(transcript));
+        Ok(self)
     }
 
     fn begin_turn(&self, mut turn: Turn) -> (Turn, TurnLease) {

@@ -171,3 +171,15 @@ The final response identifies the serving provider.
 
 Add `--failover` to `scripts.verify_native_chat_history` to exercise
 the fallback with a real local model and an unavailable primary port.
+
+Set `YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB` to read completed conversation
+pairs from the existing SQLite transcript. This requires a nonempty
+`YUNA_TRANSPORT_TOKEN` and runs only in native local inference mode.
+The reader uses the authenticated turn's session ID and prepends legacy
+pairs within the same 8-pair and 16 KiB prompt history limits. Native turns
+still use the separate in-process history when enabled and leave the
+legacy database read-only. An unavailable read after startup leaves the
+other native context available.
+
+Add `--legacy-fixture` to the local history verifier to create and check
+a disposable SQLite transcript. It can also exercise the fallback.

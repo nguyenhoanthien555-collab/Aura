@@ -3,6 +3,8 @@
 import argparse
 import json
 import socket
+import sqlite3
+import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -13,7 +15,7 @@ from scripts.benchmark_rust_chat_transport import server
 from scripts.record_rust_chat_contract import TOKEN
 
 
-def verify(port, provider):
+def verify(port, provider, legacy_fixture=False):
     headers = {"Authorization": f"Bearer {TOKEN}"}
     prompt = "Which fruit did I ask you to remember? If I did not ask, reply unknown."
     with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=headers, trust_env=False, timeout=35) as client:
@@ -22,12 +24,16 @@ def verify(port, provider):
         stream(port, "Remember our fruit is papaya. Reply with OK.", "ws-seeded", expected_provider=provider)
         _, via_rest = rest(client, prompt, "ws-seeded", expected_provider=provider)
         _, independent = rest(client, prompt, "independent", expected_provider=provider)
+        if legacy_fixture:
+            _, legacy = rest(client, prompt, "legacy-seeded", expected_provider=provider)
 
     checks = {
         "rest_to_websocket": "mango" in via_ws.casefold() and "papaya" not in via_ws.casefold(),
         "websocket_to_rest": "papaya" in via_rest.casefold() and "mango" not in via_rest.casefold(),
         "independent_session": independent.strip().rstrip(".").casefold() == "unknown",
     }
+    if legacy_fixture:
+        checks["legacy_session"] = "peach" in legacy.casefold()
     if not all(checks.values()):
         raise AssertionError(checks)
     return checks
@@ -39,6 +45,7 @@ def main():
     parser.add_argument("llama_binary", type=Path)
     parser.add_argument("gguf", type=Path)
     parser.add_argument("--failover", action="store_true")
+    parser.add_argument("--legacy-fixture", action="store_true")
     args = parser.parse_args()
     port = choose_port()
     with ExitStack() as stack:
@@ -51,6 +58,22 @@ def main():
             "YUNA_LOCAL_PROVIDER_HISTORY": "1",
         }
         provider = "local-openai"
+        if args.legacy_fixture:
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="yuna-history-"))
+            path = Path(directory) / "memory.db"
+            database = sqlite3.connect(path)
+            try:
+                database.executescript(
+                    "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, "
+                    "role TEXT, content TEXT, timestamp TEXT); "
+                    "INSERT INTO messages VALUES "
+                    "(1, 'legacy-seeded', 'user', 'Remember our fruit is peach. Reply with OK.', '2026-11-30'), "
+                    "(2, 'legacy-seeded', 'assistant', 'OK', '2026-11-30');"
+                )
+            finally:
+                database.close()
+            original = path.read_bytes()
+            settings["YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB"] = str(path)
         if args.failover:
             # Reserve an unused TCP port without listening so the primary
             # fails locally while the fallback must serve every turn.
@@ -68,7 +91,10 @@ def main():
         if model_port != port:
             raise RuntimeError("llama.cpp reported an unexpected port")
         wait_for_model(port)
-        checks = verify(rust_port, provider)
+        checks = verify(rust_port, provider, args.legacy_fixture)
+        if args.legacy_fixture:
+            checks["legacy_file_bytes_preserved"] = path.read_bytes() == original
+            assert checks["legacy_file_bytes_preserved"]
         checks["provider"] = provider
     print(json.dumps(checks, sort_keys=True))
 

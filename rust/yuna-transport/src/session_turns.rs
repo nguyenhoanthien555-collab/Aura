@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use crate::ChatExchange;
 
 const MAX_SESSIONS: usize = 64;
-const MAX_EXCHANGES: usize = 8;
-const MAX_HISTORY_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_EXCHANGES: usize = 8;
+pub(crate) const MAX_HISTORY_BYTES: usize = 16 * 1024;
 
 #[derive(Default)]
 struct State {
@@ -120,7 +120,7 @@ impl State {
 }
 
 impl ChatExchange {
-    fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.user.len() + self.assistant.len()
     }
 }
