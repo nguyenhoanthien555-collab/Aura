@@ -16,9 +16,9 @@ cargo test --locked -p yuna-world
 ```
 
 The fixture uses an ephemeral loopback receiver and leaves Warudo and
-the saved scene alone. Expression and motion control require a separate
-scene mapping and use case. The existing Python and Android startup
-paths have no dependency on this preview.
+the saved scene alone. The optional desktop VMC expression adapter below
+requires its own scene mapping. The default startup paths have no
+dependency on either adapter.
 
 ## Model expressions over VMC
 
@@ -35,3 +35,26 @@ stale revision rejection and clearing.
 [Warudo VMC setup](https://docs.warudo.app/docs/mocap/vmc) and the
 [VMC protocol](https://protocol.vmc.info/english.html) define the receiver
 and message formats.
+
+## Select the Windows desktop adapter
+
+Install the optional `yuna-voice` Maturin wheel and add a VMC receiver to the
+selected local Warudo scene. Use the receiver port and the names of the
+model's actual expressions. This mapping is illustrative.
+
+```yaml
+avatar:
+  enabled: true
+  backend: warudo_vmc
+  vmc_port: 39539
+  vmc_expressions:
+    happy: JoyPreset
+    surprised: SurprisePreset
+```
+
+The desktop avatar keeps using its expression director for moods,
+temporary expressions and state changes. One worker samples the latest
+expression and Rust coalesces updates, periodically refreshes the current
+values, and sends a neutral bundle on shutdown. The worker never opens
+a microphone or Warudo. Keep mouth animation on the existing iFacialMocap
+path and reserve a distinct set of model blendshapes for VMC expressions.

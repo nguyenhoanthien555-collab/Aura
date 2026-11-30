@@ -87,6 +87,10 @@ enqueue, claim and acknowledgement p95 was 4.708 ms over 100 calls.
 Audio conversion p95 was 0.429 ms for one second of synthetic stereo PCM.
 WASAPI directly played a local fixture and the ephemeral UDP receiver
 observed the mouth close 25.68 ms after the interruption request in one run.
+The desktop VMC expression path delivered 40 alternating mood changes to
+a local UDP receiver with 31.248 ms median and 32.187 ms p95. Its shutdown
+neutral frame reached that receiver in 0.106 ms in one run. These timings
+end at UDP reception.
 
 The optional hybrid Memory pipeline ran the existing ten-query semantic
 fixture through both retrievers on the same migrated SQLite copy. Each

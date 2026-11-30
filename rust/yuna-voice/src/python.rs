@@ -1,5 +1,6 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -9,6 +10,7 @@ use pyo3::types::PyBytes;
 use crate::pcm::pcm16_le;
 use crate::playback::PlaybackCancel;
 use crate::{mp3, wasapi, wasapi_output, world_playback};
+use yuna_world::vmc::VmcExpressions;
 
 #[pyfunction]
 fn input_available(py: Python<'_>) -> bool {
@@ -104,6 +106,44 @@ impl Mp3Playback {
     }
 }
 
+#[pyclass(frozen, module = "yuna_voice_rs._native")]
+struct VmcExpressionOutput(Mutex<VmcExpressions>);
+
+#[pymethods]
+impl VmcExpressionOutput {
+    #[new]
+    fn new(port: u16, mapping: BTreeMap<String, String>) -> PyResult<Self> {
+        VmcExpressions::connect(port, mapping)
+            .map(|output| Self(Mutex::new(output)))
+            .map_err(|error| PyValueError::new_err(error.to_string()))
+    }
+
+    fn frame(&self, py: Python<'_>, revision: u64, expression: &str) -> PyResult<()> {
+        py.detach(|| {
+            let mut output = self.0.lock().map_err(|_| vmc_error())?;
+            output
+                .submit(revision, Some(expression), 1.0)
+                .map_err(|_| vmc_error())?;
+            output.tick(Instant::now()).map_err(|_| vmc_error())?;
+            Ok(())
+        })
+    }
+
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| {
+            let mut output = self.0.lock().map_err(|_| vmc_error())?;
+            if !output.clear().map_err(|_| vmc_error())? {
+                return Err(vmc_error());
+            }
+            Ok(())
+        })
+    }
+}
+
+fn vmc_error() -> PyErr {
+    PyRuntimeError::new_err("local VMC output unavailable")
+}
+
 #[pymodule]
 #[pyo3(name = "_native")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -111,5 +151,6 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(capture_pcm16, module)?)?;
     module.add_function(wrap_pyfunction!(capture_pcm16_on_activity, module)?)?;
     module.add_function(wrap_pyfunction!(output_available, module)?)?;
-    module.add_class::<Mp3Playback>()
+    module.add_class::<Mp3Playback>()?;
+    module.add_class::<VmcExpressionOutput>()
 }

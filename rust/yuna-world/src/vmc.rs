@@ -40,7 +40,8 @@ impl VmcExpressions {
     pub fn connect(port: u16, mapping: BTreeMap<String, String>) -> Result<Self, ExpressionError> {
         let valid_name =
             |name: &str| !name.trim().is_empty() && name.len() <= 64 && !name.contains('\0');
-        if mapping.is_empty()
+        if port == 0
+            || mapping.is_empty()
             || mapping.len() > 16
             || mapping
                 .iter()
@@ -108,6 +109,14 @@ impl VmcExpressions {
         self.last_sent = Some(now);
         self.dirty = false;
         Ok(true)
+    }
+
+    /// Send a neutral frame immediately during renderer shutdown.
+    pub fn clear(&mut self) -> Result<bool, ExpressionError> {
+        self.selected = None;
+        self.dirty = true;
+        self.last_sent = None;
+        self.tick(Instant::now())
     }
 
     fn packet(&self) -> Result<Vec<u8>, rosc::OscError> {

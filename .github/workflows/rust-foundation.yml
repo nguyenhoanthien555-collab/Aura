@@ -79,3 +79,4 @@ jobs:
           tests/test_native_notification_delivery.py
           tests/test_native_hybrid_memory.py
           tests/test_native_voice_capture.py
+          tests/test_native_warudo_renderer.py
