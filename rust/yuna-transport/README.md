@@ -124,3 +124,8 @@ The report also counts the prompt sent by Brain with llama.cpp's own
 chat template and tokenizer. Use `--cache-prompt` to measure repeated
 requests with provider-side prompt caching. Add `--varied-prompts` to
 rotate six user messages while keeping the same Brain prefix.
+
+Use `--structured-python-prompt` to compare the opt-in structured Python
+Brain prompt. The existing text rendering is preserved for callers that
+consume a string. Compatible providers use explicit roles and the harness
+reports reply hashes and the tokenizer audit for comparison.

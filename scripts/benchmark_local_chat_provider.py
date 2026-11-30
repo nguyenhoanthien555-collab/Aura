@@ -81,7 +81,9 @@ def serve_brain():
     bus = EventBus()
     memory = Memory({"user": 0, "assistant": 0}, Lock())
     conversation = ConversationManager(
-        memory=memory, builder=PromptBuilder(), llm=provider, events=bus,
+        memory=memory,
+        builder=PromptBuilder(structured_chat=os.environ.get("YUNA_BENCHMARK_STRUCTURED_CHAT") == "1"),
+        llm=provider, events=bus,
     )
     runtime = SimpleNamespace(
         bus=bus, engine=SimpleNamespace(conversation=conversation),
@@ -218,6 +220,7 @@ def main():
     parser.add_argument("--native-system-prompt", type=Path)
     parser.add_argument("--varied-prompts", action="store_true")
     parser.add_argument("--expect-native-name")
+    parser.add_argument("--structured-python-prompt", action="store_true")
     args = parser.parse_args()
     if args.turns < 1:
         parser.error("--turns must be positive")
@@ -241,7 +244,11 @@ def main():
         )
     with (
         server(llama, log_on_failure=True) as llama_port,
-        server(fastapi, overrides={"YUNA_BENCHMARK_MODEL_PORT": port, "CUSTOM_API_KEY": "local"},
+        server(fastapi, overrides={
+            "YUNA_BENCHMARK_MODEL_PORT": port,
+            "YUNA_BENCHMARK_STRUCTURED_CHAT": "1" if args.structured_python_prompt else "0",
+            "CUSTOM_API_KEY": "local",
+        },
                log_on_failure=True) as python_port,
         server(rust, upstream_port=python_port) as bridge_port,
         server(rust, overrides=native_settings) as native_port,
@@ -255,6 +262,7 @@ def main():
             args.turns, prompts, args.expect_native_name,
         )
         result["cache_prompt"] = args.cache_prompt
+        result["structured_python_prompt"] = args.structured_python_prompt
         result["native_system_prompt"] = args.native_system_prompt is not None
         if args.native_system_prompt is not None:
             result["native_system_prompt_sha256"] = hashlib.sha256(

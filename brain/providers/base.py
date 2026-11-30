@@ -84,7 +84,11 @@ def split_prompt_to_messages(prompt: str):
     tool results, and the current user message into discrete Message(role, content)
     objects. The current user message is always the final user turn.
     """
-    from brain.message import Message
+    from brain.message import Message, StructuredChatPrompt
+
+    if isinstance(prompt, StructuredChatPrompt):
+        return prompt.model_input()
+
 
     pattern = re.compile(r"^(===== [A-Z_ ]+ =====)\s*$", re.MULTILINE)
     parts = pattern.split(prompt)
