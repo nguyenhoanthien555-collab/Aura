@@ -37,3 +37,18 @@ If the wheel or default device is unavailable at startup, Yuna uses its
 existing microphone selection. A failed native recording returns an
 empty audio chunk so the same turn does not reopen another microphone.
 Enabling the backend does not enable STT or start background listening.
+
+## Playback and acoustic activity
+
+The WASAPI PCM output API plays a bounded mono clip and accepts a
+per-clip cancellation signal. The default probe plays silence, measures
+completion and interruption, and leaves microphone input closed.
+
+```powershell
+cargo run --locked -p yuna-voice --features wasapi --example playback_probe
+```
+
+The library's acoustic gate emits activity edges for 16 kHz PCM.
+Two loud 20 ms frames start activity and eight quiet frames end it.
+This energy signal can also react to music or noise. It has no
+application barge-in consumer yet.

@@ -1,0 +1,121 @@
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
+use thiserror::Error;
+
+use crate::playback::{PcmPlayback, PlaybackCancel, PlaybackFormatError};
+
+const POLL: Duration = Duration::from_millis(10);
+
+#[derive(Debug, Error)]
+pub enum PlaybackError {
+    #[error("no default Windows output device")]
+    NoDevice,
+    #[error("default Windows output sample format is unsupported")]
+    Unsupported,
+    #[error("audio device stopped before playback completed")]
+    Incomplete,
+    #[error("audio device error: {0}")]
+    Backend(#[from] cpal::Error),
+    #[error(transparent)]
+    Format(#[from] PlaybackFormatError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackOutcome {
+    Finished,
+    Interrupted,
+}
+
+/// Play one bounded mono PCM clip on the default Windows device.
+pub fn play_pcm16(
+    source: Vec<i16>,
+    source_rate: u32,
+    cancel: Arc<PlaybackCancel>,
+) -> Result<PlaybackOutcome, PlaybackError> {
+    if cancel.stopped() {
+        return Ok(PlaybackOutcome::Interrupted);
+    }
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or(PlaybackError::NoDevice)?;
+    let supported = device.default_output_config()?;
+    let config = supported.config();
+    let samples = source.len();
+    let playback = PcmPlayback::new(source, source_rate, config.sample_rate, config.channels)?;
+    let (signal, done) = mpsc::sync_channel(2);
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => output_stream::<f32>(&device, config, playback, signal, &cancel),
+        SampleFormat::I16 => output_stream::<i16>(&device, config, playback, signal, &cancel),
+        SampleFormat::I24 => output_stream::<cpal::I24>(&device, config, playback, signal, &cancel),
+        SampleFormat::I32 => output_stream::<i32>(&device, config, playback, signal, &cancel),
+        SampleFormat::U16 => output_stream::<u16>(&device, config, playback, signal, &cancel),
+        _ => return Err(PlaybackError::Unsupported),
+    }?;
+    if cancel.stopped() {
+        return Ok(PlaybackOutcome::Interrupted);
+    }
+    stream.play()?;
+    let hard_deadline = Instant::now()
+        + Duration::from_secs_f64(samples as f64 / f64::from(source_rate))
+        + Duration::from_secs(4);
+    let mut drain_until = None;
+    loop {
+        if cancel.stopped() {
+            stream.pause()?;
+            return Ok(PlaybackOutcome::Interrupted);
+        }
+        let now = Instant::now();
+        if drain_until.is_some_and(|deadline| now >= deadline) {
+            return Ok(PlaybackOutcome::Finished);
+        }
+        if now >= hard_deadline {
+            return Err(PlaybackError::Incomplete);
+        }
+        match done.recv_timeout(POLL) {
+            Ok(Ok(drain)) => drain_until = Some(drain),
+            Ok(Err(error)) => return Err(error.into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(PlaybackError::Incomplete),
+        }
+    }
+}
+
+fn output_stream<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    mut playback: PcmPlayback,
+    signal: mpsc::SyncSender<Result<Instant, cpal::Error>>,
+    cancel: &Arc<PlaybackCancel>,
+) -> Result<Stream, cpal::Error>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let cancel = Arc::clone(cancel);
+    let frames_per_second = f64::from(config.sample_rate);
+    let output_signal = signal.clone();
+    let mut reported = false;
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], info| {
+            if cancel.stopped() || reported {
+                data.fill(T::EQUILIBRIUM);
+                return;
+            }
+            let emitted = playback.fill(data, T::from_sample);
+            if playback.finished() {
+                let timestamp = info.timestamp();
+                let buffered = timestamp.playback.duration_since(timestamp.callback);
+                let last_frame = Duration::from_secs_f64(emitted as f64 / frames_per_second);
+                let _ = output_signal.try_send(Ok(Instant::now() + buffered + last_frame));
+                reported = true;
+            }
+        },
+        move |error| {
+            let _ = signal.try_send(Err(error));
+        },
+        Some(Duration::from_secs(2)),
+    )
+}
