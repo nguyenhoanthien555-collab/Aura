@@ -32,6 +32,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let model = optional_env("YUNA_LOCAL_PROVIDER_MODEL")?;
     let fallback_port = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_PORT")?;
     let fallback_model = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_MODEL")?;
+    let cache_prompt = match optional_env("YUNA_LOCAL_PROVIDER_CACHE_PROMPT")?.as_deref() {
+        None => None,
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "YUNA_LOCAL_PROVIDER_CACHE_PROMPT must be 0 or 1",
+            )
+            .into());
+        }
+    };
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
     let context_window = optional_env("YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW")?
         .map(|value| value.parse::<u32>())
@@ -63,6 +75,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         || model.is_some()
         || fallback_port.is_some()
         || fallback_model.is_some()
+        || cache_prompt.is_some()
         || system_prompt.is_some()
         || context_window.is_some()
         || vision
@@ -120,6 +133,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 && !vision
                 && legacy_transcript.is_none()
                 && fallback_port.is_none()
+                && cache_prompt.is_none()
                 && fallback_model.is_none() =>
         {
             (Arc::new(FixtureProvider), None)
@@ -133,7 +147,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 )
                 .into());
             }
-            let provider = LocalProvider::new(provider_port, model)?.with_vision(vision);
+            let provider = LocalProvider::new(provider_port, model)?
+                .with_vision(vision)
+                .with_prompt_cache(cache_prompt);
             let provider = match context_window {
                 Some(tokens) => provider.with_context_window(tokens)?,
                 None => provider,

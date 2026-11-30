@@ -49,6 +49,9 @@ compatibility claims suggest - it needs no code at all: the owner sets
 model. The one external input still required is that base URL.
 """
 
+from ipaddress import ip_address
+from urllib.parse import urlsplit
+
 from brain.providers.openai_compatible import OpenAICompatibleProvider
 
 
@@ -65,3 +68,25 @@ class CustomProvider(OpenAICompatibleProvider):
     default_model = ""
 
     requires_base_url = True
+
+    def __init__(self, *args, prompt_cache: bool | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._prompt_cache = (
+            prompt_cache if isinstance(prompt_cache, bool) and _loopback(self.url) else None
+        )
+
+    def _payload(self, system_instruction: str, user_content) -> dict:
+        payload = super()._payload(system_instruction, user_content)
+        if self._prompt_cache is not None:
+            payload["cache_prompt"] = self._prompt_cache
+        return payload
+
+
+def _loopback(url: str) -> bool:
+    host = urlsplit(url).hostname
+    if host == "localhost":
+        return True
+    try:
+        return bool(host and ip_address(host).is_loopback)
+    except ValueError:
+        return False

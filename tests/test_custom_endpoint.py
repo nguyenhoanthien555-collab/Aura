@@ -489,3 +489,27 @@ class TestOwnerConfiguration:
         # UI must ask rather than present a choice that may not exist.
         assert row["api_base"] == ""
         assert row["models"] == []
+
+
+def test_local_custom_chat_can_request_prompt_prefix_reuse(monkeypatch):
+    monkeypatch.setenv("CUSTOM_API_KEY", "test-only")
+    prompt = ("fixture identity", "fixture user text")
+    for base in ("http://127.0.0.1:8092/v1", "http://[::1]:8092/v1", "http://localhost:8092/v1"):
+        expected = CustomProvider(model="fixture", base_url=base)._payload(*prompt)
+        assert "cache_prompt" not in expected
+        for cache in (True, False):
+            provider = CustomProvider(model="fixture", base_url=base, prompt_cache=cache)
+            assert provider._payload(*prompt) == {**expected, "cache_prompt": cache}
+
+    remote = CustomProvider(model="fixture", base_url="https://127.0.0.1.example.test/v1", prompt_cache=True)
+    assert "cache_prompt" not in remote._payload(*prompt)
+
+
+def test_router_passes_the_local_cache_setting_only_to_custom(monkeypatch):
+    monkeypatch.setenv("CUSTOM_API_KEY", "test-only")
+    provider = BrainRouter._instantiate_provider("custom", {
+        "custom_base_url": "http://127.0.0.1:8092/v1",
+        "custom_model": "fixture",
+        "custom_prompt_cache": True,
+    })
+    assert provider._payload("identity", "hello")["cache_prompt"] is True

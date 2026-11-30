@@ -28,6 +28,7 @@ pub struct LocalProvider {
     model: String,
     id: &'static str,
     vision: bool,
+    cache_prompt: Option<bool>,
     context_window: Option<u32>,
     system_prompt: Option<Arc<str>>,
 }
@@ -53,6 +54,7 @@ impl LocalProvider {
             model,
             id: "local-openai",
             vision: false,
+            cache_prompt: None,
             context_window: None,
             system_prompt: None,
         })
@@ -69,12 +71,18 @@ impl LocalProvider {
         secondary.id = "local-openai-fallback";
         secondary.system_prompt.clone_from(&self.system_prompt);
         secondary.vision = self.vision;
+        secondary.cache_prompt = self.cache_prompt;
         secondary.context_window = self.context_window;
         Ok(secondary)
     }
 
     pub fn with_vision(mut self, enabled: bool) -> Self {
         self.vision = enabled;
+        self
+    }
+
+    pub fn with_prompt_cache(mut self, cache: Option<bool>) -> Self {
+        self.cache_prompt = cache;
         self
     }
 
@@ -217,6 +225,8 @@ struct CompletionRequest<'a> {
     #[serde(flatten)]
     limit: CompletionLimit,
     temperature: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_prompt: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -261,6 +271,7 @@ impl<'a> CompletionRequest<'a> {
             stream: true,
             limit: CompletionLimit::MaxTokens(MAX_TOKENS),
             temperature: 0,
+            cache_prompt: None,
         }
     }
 }
@@ -387,6 +398,7 @@ impl Provider for LocalProvider {
         let model = self.model.clone();
         let system_prompt = self.system_prompt.clone();
         let vision = self.vision;
+        let cache_prompt = self.cache_prompt;
         let context_window = self.context_window;
         Box::pin(async_stream::try_stream! {
             let content = user_content(&turn.text, &turn.context, vision)?;
@@ -395,8 +407,9 @@ impl Provider for LocalProvider {
                     fit_history(&client, &base, window, &model, system_prompt.as_deref(), &turn.history, input).await?,
                 _ => &turn.history,
             };
-            let request = client.post(format!("{base}/v1/chat/completions"))
-                .json(&CompletionRequest::new(&model, system_prompt.as_deref(), history, content));
+            let mut request = CompletionRequest::new(&model, system_prompt.as_deref(), history, content);
+            request.cache_prompt = cache_prompt;
+            let request = client.post(format!("{base}/v1/chat/completions")).json(&request);
             for await fragment in completion_stream(request) {
                 yield fragment?;
             }

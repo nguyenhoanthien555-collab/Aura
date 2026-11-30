@@ -42,6 +42,43 @@ async fn provider_with(
 }
 
 #[tokio::test]
+async fn explicit_prompt_cache_changes_only_the_local_request_flag() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            let marker = match body.get("cache_prompt").and_then(Value::as_bool) {
+                Some(true) => "enabled",
+                Some(false) => "disabled",
+                None => "default",
+            };
+            assert_eq!(
+                body["messages"][0],
+                json!({"role": "user", "content": "hello"})
+            );
+            let frame = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices": [{"delta": {"content": marker}}]})
+            );
+            event_stream(vec![Bytes::from(frame)])
+        }),
+    );
+    for (flag, expected) in [
+        (Some(true), "enabled"),
+        (Some(false), "disabled"),
+        (None, "default"),
+    ] {
+        let (provider, server) =
+            provider_with(app.clone(), |provider| provider.with_prompt_cache(flag)).await;
+        let mut request = turn();
+        request.text = "hello".into();
+        let mut response = provider.stream(request);
+        assert_eq!(response.next().await.unwrap().unwrap(), expected);
+        assert!(response.next().await.is_none());
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn text_budget_retains_complete_recent_history_and_rejects_oversized_input() {
     use yuna_transport::ChatExchange;
 

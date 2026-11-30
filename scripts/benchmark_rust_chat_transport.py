@@ -54,6 +54,7 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
         env.pop("YUNA_LOCAL_PROVIDER_HISTORY", None)
         env.pop("YUNA_LOCAL_PROVIDER_VISION", None)
         env.pop("YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW", None)
+        env.pop("YUNA_LOCAL_PROVIDER_CACHE_PROMPT", None)
         env.pop("YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB", None)
         env.pop("YUNA_GROQ_MODEL", None)
         env.pop("YUNA_GROQ_SYSTEM_PROMPT_FILE", None)

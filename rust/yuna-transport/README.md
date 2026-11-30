@@ -239,3 +239,25 @@ inference. The default build and production provider routing are unchanged.
 
 The cloud feature tests use a synthetic key and an SSE fixture on
 loopback. They require no Groq account or network calls to the provider.
+
+## Reuse a local model's prompt prefix
+
+For llama.cpp, set `YUNA_LOCAL_PROVIDER_CACHE_PROMPT=1` for the native
+local provider. With the FastAPI Brain, configure
+`llm.custom_prompt_cache: true` for a Custom provider on loopback.
+An omitted setting uses the inference server's default. Use `0` or
+`false` to disable reuse explicitly. Hosted providers retain their
+existing request format.
+
+llama.cpp can reuse the model state for identical starting tokens and
+evaluate the remaining suffix. Prompt contents and sampling settings
+stay the same. Repeat responses can still vary by model and GPU backend.
+[llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/b12774/tools/server/README.md)
+
+```powershell
+python -m scripts.benchmark_local_chat_provider target/release/yuna-transport.exe path/to/llama-server.exe path/to/model.gguf --compare-request-cache --varied-prompts --turns 24
+```
+
+The comparison uses Rust Bridge and the Python Brain for both modes.
+It reports initial warm-up separately from measured requests and checks
+reply digests, first-chunk latency and time to the complete reply.

@@ -43,10 +43,14 @@ class AuditedProvider(CustomProvider):
         super().__init__(*args, **kwargs)
         self.payloads = {}
         self.lock = Lock()
+        self.stream_digest = hashlib.sha256()
 
     def _open(self, payload):
         with self.lock:
             self.payloads["ws" if payload.get("stream") else "rest"] = payload["messages"]
+            if payload.get("stream"):
+                messages = json.dumps(payload["messages"], ensure_ascii=True, separators=(",", ":"))
+                self.stream_digest.update(messages.encode("ascii") + b"\n")
         return super()._open(payload)
 
 
@@ -74,9 +78,11 @@ def serve_brain():
 
     port = int(os.environ["YUNA_BENCHMARK_MODEL_PORT"])
     base_url = f"http://127.0.0.1:{port}"
+    cache_mode = {"0": False, "1": True}.get(os.environ.get("YUNA_BENCHMARK_REQUEST_CACHE"))
     provider = AuditedProvider(
         model=ALIAS, timeout=30, max_tokens=MAX_TOKENS, temperature=0,
         base_url=f"{base_url}/v1",
+        prompt_cache=cache_mode,
     )
     bus = EventBus()
     memory = Memory({"user": 0, "assistant": 0}, Lock())
@@ -96,6 +102,11 @@ def serve_brain():
                 payloads = dict(provider.payloads)
             with httpx.Client(base_url=base_url, trust_env=False, timeout=10) as client:
                 return {kind: prompt_budget(client, messages) for kind, messages in payloads.items()}
+
+        @app.get("/fixture-prompt-digest")
+        def audit_prompt_digest():
+            with provider.lock:
+                return {"digest": provider.stream_digest.hexdigest()}
 
         uvicorn.run(
             app, host="127.0.0.1", port=0, lifespan="off",
@@ -215,6 +226,53 @@ def measure(routes, turns, prompts, expected_name):
     }
 
 
+def compare_request_cache(binary, model_port, turns, prompts):
+    metrics = {}
+    hashes = {}
+    inputs = {}
+    worker = python_worker("scripts.benchmark_local_chat_provider", "serve_brain")
+    for mode in ("off", "on"):
+        settings = {
+            "YUNA_BENCHMARK_MODEL_PORT": str(model_port),
+            "YUNA_BENCHMARK_STRUCTURED_CHAT": "0",
+            "YUNA_BENCHMARK_REQUEST_CACHE": "1" if mode == "on" else "0",
+            "CUSTOM_API_KEY": "local",
+        }
+        values = defaultdict(list)
+        hashes[mode] = []
+        with server(worker, overrides=settings) as upstream, server([binary], upstream_port=upstream) as port:
+            warmup, _ = stream(port, prompts[0])
+            for index in range(turns):
+                timing, reply = stream(port, prompts[index % len(prompts)])
+                for key, value in timing.items():
+                    values[key].append(value)
+                hashes[mode].append(hashlib.sha256(reply.encode("utf-8")).hexdigest())
+            with httpx.Client(base_url=f"http://127.0.0.1:{upstream}", trust_env=False, timeout=10) as client:
+                audit = client.get("/fixture-prompt-budget")
+                audit.raise_for_status()
+                budget = audit.json()["ws"]
+                audit = client.get("/fixture-prompt-digest")
+                audit.raise_for_status()
+                inputs[mode] = audit.json()["digest"]
+        metrics[mode] = {
+            "warmup_ms": {key: round(value, 3) for key, value in warmup.items()},
+            "prompt_budget": budget,
+            **{key: summary(samples) for key, samples in values.items()},
+        }
+    ratios = {
+        key: {aggregation: round(metrics["off"][key][aggregation] / on_value, 2)
+              for aggregation, on_value in metrics["on"][key].items()}
+        for key in ("ws_first_chunk", "ws_complete")
+    }
+    return {
+        "model": ALIAS, "turns_per_mode": turns, "prompt_count": len(prompts),
+        "sampling": {"temperature": 0, "max_tokens": MAX_TOKENS},
+        "input_message_digests_match": inputs["off"] == inputs["on"],
+        "reply_digests_match": hashes["off"] == hashes["on"],
+        "measurements": metrics, "speedup_off_over_on": ratios,
+    }
+
+
 def llama_command(binary, gguf, port, cache_prompt):
     return [
         str(binary.resolve(strict=True)), "-m", str(gguf.resolve(strict=True)),
@@ -232,6 +290,14 @@ def main():
     parser.add_argument("gguf", type=Path)
     parser.add_argument("--turns", type=int, default=8)
     parser.add_argument("--cache-prompt", action="store_true")
+    parser.add_argument(
+        "--request-cache", choices=("on", "off"),
+        help="Override llama.cpp prompt caching on Python Brain requests",
+    )
+    parser.add_argument(
+        "--compare-request-cache", action="store_true",
+        help="Compare the same prompts through Rust bridge and Python Brain, cache off versus on",
+    )
     parser.add_argument("--native-system-prompt", type=Path)
     parser.add_argument("--varied-prompts", action="store_true")
     parser.add_argument("--expect-native-name")
@@ -239,11 +305,26 @@ def main():
     args = parser.parse_args()
     if args.turns < 1:
         parser.error("--turns must be positive")
+    if args.compare_request_cache and any((
+        args.request_cache, args.native_system_prompt, args.expect_native_name, args.structured_python_prompt,
+    )):
+        parser.error("--compare-request-cache measures the default Python Brain through the bridge")
     if args.expect_native_name and (args.native_system_prompt is None or not args.varied_prompts):
         parser.error("--expect-native-name requires --native-system-prompt and --varied-prompts")
     model_port = choose_port()
-    llama = llama_command(args.llama_binary, args.gguf, model_port, args.cache_prompt)
+    llama = llama_command(args.llama_binary, args.gguf, model_port, args.cache_prompt or args.compare_request_cache)
     rust = [str(args.rust_binary.resolve(strict=True))]
+    prompts = VARIED_PROMPTS if args.varied_prompts else (PROMPT,)
+    if args.compare_request_cache:
+        with server(llama, log_on_failure=True) as llama_port:
+            if llama_port != model_port:
+                raise RuntimeError("llama.cpp reported an unexpected port")
+            wait_for_model(model_port)
+            result = compare_request_cache(rust[0], model_port, args.turns, prompts)
+        print(json.dumps(result, indent=2))
+        if not result["input_message_digests_match"] or not result["reply_digests_match"]:
+            parser.exit(1, "input messages or model replies differed on this benchmark\n")
+        return
     fastapi = python_worker("scripts.benchmark_local_chat_provider", "serve_brain")
     port = str(model_port)
     native_settings = {"YUNA_LOCAL_PROVIDER_PORT": port, "YUNA_LOCAL_PROVIDER_MODEL": ALIAS}
@@ -257,6 +338,7 @@ def main():
             "YUNA_BENCHMARK_MODEL_PORT": port,
             "YUNA_BENCHMARK_STRUCTURED_CHAT": "1" if args.structured_python_prompt else "0",
             "CUSTOM_API_KEY": "local",
+            "YUNA_BENCHMARK_REQUEST_CACHE": {None: "", "on": "1", "off": "0"}[args.request_cache],
         },
                log_on_failure=True) as python_port,
         server(rust, upstream_port=python_port) as bridge_port,
@@ -265,12 +347,12 @@ def main():
         if llama_port != model_port:
             raise RuntimeError("llama.cpp reported an unexpected port")
         wait_for_model(model_port)
-        prompts = VARIED_PROMPTS if args.varied_prompts else (PROMPT,)
         result = measure(
             {"fastapi": python_port, "bridge": bridge_port, "native_text": native_port},
             args.turns, prompts, args.expect_native_name,
         )
         result["cache_prompt"] = args.cache_prompt
+        result["request_cache"] = args.request_cache
         result["structured_python_prompt"] = args.structured_python_prompt
         result["native_system_prompt"] = args.native_system_prompt is not None
         if args.native_system_prompt is not None:
