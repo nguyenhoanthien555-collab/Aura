@@ -42,3 +42,22 @@ the example only against a disposable copy, as in the verifier above.
 The Rust search returns episode provenance with a bounded BM25 result
 set. It quotes query terms and binds the query and category parameters.
 The lexical index is a preview for the hybrid retrieval migration.
+
+## Preview hybrid retrieval
+
+`yuna_memory::hybrid::search` combines the BM25 ranking and the existing
+`semantic_vectors` table using weighted reciprocal rank fusion in one
+read transaction. The caller supplies a query vector and its embedding
+provider, model and version. Cosine search only compares compatible
+float32 vectors joined to live episodes. If no compatible query vector
+is available, lexical ranking still works. Category and optional date
+scope apply to both paths. A future-dated event is visible only when
+its category is a plan. Results retain existing episode provenance,
+and confidence, importance and recency break fusion ties.
+
+Run the release-mode fixture benchmark to measure SQLite retrieval
+without embedding generation, provider HTTP calls or prompt assembly.
+
+```powershell
+cargo test --release --locked -p yuna-memory --test hybrid benchmark_hybrid_snapshot -- --ignored --nocapture
+```

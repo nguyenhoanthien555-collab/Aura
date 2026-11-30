@@ -1,4 +1,5 @@
 pub mod episodes;
+pub mod hybrid;
 
 use std::collections::BTreeMap;
 use std::path::Path;

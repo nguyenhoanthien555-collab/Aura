@@ -1,5 +1,5 @@
 use sqlx::{Connection, SqliteConnection};
-use yuna_memory::episodes::{migrate_search, search};
+use yuna_memory::episodes::{EpisodeScope, migrate_search, search};
 
 #[tokio::test]
 async fn migration_preserves_episodes_and_search_tracks_legacy_writes() {
@@ -37,23 +37,41 @@ async fn migration_preserves_episodes_and_search_tracks_legacy_writes() {
         .unwrap();
     assert_eq!(version, 114);
 
-    let all = search(&mut db, "hoc", None, 100).await.unwrap();
-    assert_eq!(all.iter().map(|row| row.id).collect::<Vec<_>>(), [11, 2]);
-    let project = search(&mut db, "\"hoc\"\0 viết", Some("project"), 1)
+    let all = search(&mut db, "hoc", EpisodeScope::default(), 100)
         .await
         .unwrap();
-    assert_eq!(project[0].id, 2);
-    assert_eq!(project[0].source, "user");
-    assert_eq!(project[0].importance, 0.8);
-    assert_eq!(project[0].confidence, 0.9);
-    assert_eq!(project[0].occurred_at, "2026-11-28");
+    assert_eq!(
+        all.iter().map(|row| row.episode.id).collect::<Vec<_>>(),
+        [11, 2]
+    );
+    let project = search(
+        &mut db,
+        "\"hoc\"\0 viết",
+        EpisodeScope {
+            category: Some("project"),
+            as_of: None,
+        },
+        1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(project[0].episode.id, 2);
+    assert_eq!(project[0].episode.source, "user");
+    assert_eq!(project[0].episode.importance, 0.8);
+    assert_eq!(project[0].episode.confidence, 0.9);
+    assert_eq!(project[0].episode.occurred_at, "2026-11-28");
     assert!(
-        search(&mut db, "\" - *", None, 10)
+        search(&mut db, "\" - *", EpisodeScope::default(), 10)
             .await
             .unwrap()
             .is_empty()
     );
-    assert!(search(&mut db, "Rust", None, 0).await.unwrap().is_empty());
+    assert!(
+        search(&mut db, "Rust", EpisodeScope::default(), 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     sqlx::raw_sql(
         "INSERT INTO episodic_memories VALUES
@@ -65,10 +83,26 @@ async fn migration_preserves_episodes_and_search_tracks_legacy_writes() {
     .await
     .unwrap();
 
-    assert!(search(&mut db, "Rust", None, 10).await.unwrap().is_empty());
-    assert_eq!(search(&mut db, "kayak", None, 10).await.unwrap()[0].id, 12);
+    assert!(
+        search(&mut db, "Rust", EpisodeScope::default(), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
-        search(&mut db, "hiking", None, 10).await.unwrap()[0].source,
+        search(&mut db, "kayak", EpisodeScope::default(), 10)
+            .await
+            .unwrap()[0]
+            .episode
+            .id,
+        12
+    );
+    assert_eq!(
+        search(&mut db, "hiking", EpisodeScope::default(), 10)
+            .await
+            .unwrap()[0]
+            .episode
+            .source,
         "machine"
     );
     sqlx::query(
