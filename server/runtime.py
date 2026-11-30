@@ -285,16 +285,16 @@ class ServerRuntime:
             from tools.base import ToolRisk
             from tools.executor import ToolExecutor, ToolPolicy
 
-            task_runtime = TaskRuntime(bus=self.services.bus)
+            task_runtime = TaskRuntime(
+                bus=self.services.bus, interactive_confirmation=True,
+            )
             registry = get_device_registry()
             executor = ToolExecutor(
                 registry=registry,
                 policy=ToolPolicy(
                     enabled=True,
                     allowed=frozenset(registry.names()),
-                    auto_approve=frozenset({
-                        ToolRisk.SAFE, ToolRisk.SENSITIVE, ToolRisk.DANGEROUS,
-                    }),
+                    auto_approve=frozenset({ToolRisk.SAFE}),
                 ),
             )
             resumed = task_runtime.resume_all_active(executor)

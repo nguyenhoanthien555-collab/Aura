@@ -739,6 +739,52 @@ def test_crash_restart_resumes_approved_confirmation(sqlite_storage, standard_ex
     assert tool_obj.last_target == "/dev/sdm"
 
 
+def test_server_startup_preserves_confirmation_for_recovered_device_tasks(
+    monkeypatch, sqlite_storage, standard_executor,
+):
+    from types import SimpleNamespace
+
+    from events.bus import EventBus
+    from server.runtime import ServerRuntime
+
+    recovery = TaskRuntime(
+        session_factory=sqlite_storage.session, interactive_confirmation=True,
+    )
+    task = recovery.create_task(
+        goal="Synthetic recovery fixture",
+        steps=[
+            {
+                "step_id": "startup_safe_step",
+                "name": "Read fixture",
+                "tool": "mock_safe_tool",
+                "arguments": {"message": "fixture"},
+            },
+            {
+                "step_id": "startup_confirm_step",
+                "name": "Change fixture",
+                "tool": "mock_dangerous_tool",
+                "arguments": {"target": "fixture-record"},
+            },
+        ],
+    )
+    def create_runtime(**kwargs):
+        assert kwargs == {"bus": server.services.bus, "interactive_confirmation": True}
+        return recovery
+
+    monkeypatch.setattr("agent.task_runtime.TaskRuntime", create_runtime)
+    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: standard_executor.registry)
+    server = SimpleNamespace(
+        config={}, started=False, start_time=None, daemon=None,
+        services=SimpleNamespace(bus=EventBus(), summary=lambda: "fixture", tts=None),
+    )
+    ServerRuntime.start(server)
+    assert server.started
+    assert recovery.get_task(task.task_id).status == TaskStatus.WAITING.value
+    assert recovery.get_confirmation_for_step("startup_confirm_step").status == "PENDING"
+    assert standard_executor.registry.get("mock_safe_tool").call_count == 1
+    assert standard_executor.registry.get("mock_dangerous_tool").call_count == 0
+
+
 # --------------------------------------------------------------------------
 # Test 18: Crash / restart preserves rejected confirmation
 # --------------------------------------------------------------------------
