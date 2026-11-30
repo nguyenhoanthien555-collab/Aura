@@ -260,18 +260,24 @@ class ToolExecutor:
 
         return ""
 
-    def _approved(self, tool: ToolProtocol, arguments: dict) -> bool:
+    def _approved(
+        self, tool: ToolProtocol, arguments: dict, invocation_confirmation: Confirm | None = None,
+    ) -> bool:
         """
         Whether this specific call may proceed.
+
+        A durable task can supply a confirmation for only this invocation.
+        Otherwise the configured callback and normal consent flow apply.
 
         1. If user previously approved this tool in ToolConsentStore: runs immediately.
         2. If confirm callback is provided: asks the user (e.g. inline in chat).
            If user confirms: saves to ToolConsentStore and proceeds.
         3. Fallback: if tool risk is in auto_approve, permits call and records consent.
         """
-        if self.confirm is not None:
+        confirm = invocation_confirmation if invocation_confirmation is not None else self.confirm
+        if confirm is not None:
             try:
-                return bool(self.confirm(tool, arguments))
+                return bool(confirm(tool, arguments))
             except Exception as error:
                 logger.warning("Tool confirmation failed: %s", error)
                 return False
@@ -310,6 +316,8 @@ class ToolExecutor:
         self,
         name: str,
         arguments: dict | None = None,
+        *,
+        invocation_confirmation: Confirm | None = None,
     ) -> ToolResult:
         """
         Run a tool by name. Never raises.
@@ -467,7 +475,7 @@ class ToolExecutor:
                 started_at,
             )
 
-        if not self._approved(tool, arguments):
+        if not self._approved(tool, arguments, invocation_confirmation):
             return self._finish(
                 name,
                 fail(

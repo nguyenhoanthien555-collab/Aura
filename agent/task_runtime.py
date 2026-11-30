@@ -3271,13 +3271,10 @@ class TaskRuntime:
                 )
             )
             existing_conf = self.get_confirmation_for_step(step.step_id)
-            requires_confirmation = False
-            if tool_risk is not None and tool_risk not in executor.policy.auto_approve:
-                if is_interactive:
-                    requires_confirmation = True
-            elif existing_conf is not None:
-                # If a confirmation was already issued for this step, it must be validated/consumed
-                requires_confirmation = True
+            requires_confirmation = existing_conf is not None or (
+                is_interactive and tool_risk is not None and tool_risk not in executor.policy.auto_approve
+            )
+            approved_fingerprint = None
 
             if requires_confirmation:
                 conf = existing_conf if existing_conf is not None else self.get_confirmation_for_step(step.step_id)
@@ -3368,8 +3365,9 @@ class TaskRuntime:
                             current_step_id=step.step_id,
                         )
                         return self.get_task(task_id)  # type: ignore
+                    approved_fingerprint = expected_fp
 
-                elif conf.status in ("CONSUMED", "INVALIDATED", "EXPIRED", "CANCELLED"):
+                else:
                     res_dict = {
                         "ok": False,
                         "status": ToolStatus.DENIED.value,
@@ -3404,13 +3402,15 @@ class TaskRuntime:
                     return current_task
 
                 try:
-                    if requires_confirmation:
-                        orig_confirm = executor.confirm
-                        executor.confirm = lambda t, a: True
-                        try:
-                            res = executor.execute(step.tool, resolved_args)
-                        finally:
-                            executor.confirm = orig_confirm
+                    if approved_fingerprint is not None:
+                        def confirm_invocation(tool, arguments):
+                            return compute_invocation_fingerprint(
+                                task_id, step.step_id, tool.name, arguments,
+                            ) == approved_fingerprint
+
+                        res = executor.execute(
+                            step.tool, resolved_args, invocation_confirmation=confirm_invocation,
+                        )
                     else:
                         res = executor.execute(step.tool, resolved_args)
                 except Exception as ex:

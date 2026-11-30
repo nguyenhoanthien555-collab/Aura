@@ -365,6 +365,43 @@ def test_confirmation_approval_resumes_and_executes(sqlite_storage, standard_exe
     assert tool_obj.last_target == "/dev/sde"
 
 
+def test_recovered_confirmation_is_scoped_without_mutating_the_executor(
+    sqlite_storage, standard_executor,
+):
+    from events.bus import EventBus
+    from events.types import ToolInvokedEvent
+
+    original = lambda tool, arguments: False
+    standard_executor.confirm = original
+    bus = EventBus()
+    standard_executor.events = bus
+    observed = []
+    bus.subscribe(ToolInvokedEvent, lambda event: observed.append(standard_executor.confirm))
+
+    original_runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    task = original_runtime.create_task(
+        goal="Synthetic confirmation fixture",
+        steps=[{
+            "step_id": "one_scoped_approval",
+            "name": "synthetic fixture step",
+            "tool": "mock_dangerous_tool",
+            "arguments": {"target": "fixture-record"},
+        }],
+    )
+    waiting = original_runtime.execute_compound_task(
+        task.task_id, standard_executor, interactive=True,
+    )
+    assert waiting.status == TaskStatus.WAITING.value
+    original_runtime.resolve_confirmation(task_id=task.task_id, decision="APPROVED")
+
+    restarted = TaskRuntime(session_factory=sqlite_storage.session)
+    completed = restarted.execute_compound_task(task.task_id, standard_executor, interactive=False)
+    assert completed.status == TaskStatus.COMPLETED.value
+    assert observed == [original]
+    assert standard_executor.confirm is original
+    assert restarted.get_confirmation_for_step("one_scoped_approval").status == "CONSUMED"
+
+
 # --------------------------------------------------------------------------
 # Test 6: Confirmation rejection marks step and task failed without tool execution
 # --------------------------------------------------------------------------
