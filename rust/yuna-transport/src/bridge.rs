@@ -40,6 +40,7 @@ const MAX_QUERY_BYTES: usize = 8192;
 const MAX_NOTIFICATION_REQUEST_BYTES: usize = 8192;
 const MAX_SYNC_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MEMORY_REQUEST_BYTES: usize = 128 * 1024;
+const MAX_SETTINGS_REQUEST_BYTES: usize = 128 * 1024;
 const ANDROID_SYNC_WRITES: &[&str] = &[
     "/api/sync/register",
     "/api/sync/events/push",
@@ -57,6 +58,12 @@ const ANDROID_MEMORY_DELETES: &[&str] = &[
     "/api/memory/entities/{name}",
     "/api/memory/episodes/{episode_id}",
 ];
+const ANDROID_SETTINGS_WRITES: &[(&str, MethodFilter)] = &[
+    ("/api/settings", MethodFilter::PATCH),
+    ("/api/settings/reset", MethodFilter::POST),
+    ("/api/providers/test", MethodFilter::POST),
+];
+const ANDROID_PROVIDER_KEY: &str = "/api/providers/{provider}/key";
 const ANDROID_READ_PATHS: &[&str] = &[
     "/api/settings",
     "/api/providers",
@@ -92,6 +99,7 @@ pub struct ChatBridge {
     notification_slots: Option<Arc<Semaphore>>,
     sync_slots: Option<Arc<Semaphore>>,
     memory_slots: Option<Arc<Semaphore>>,
+    settings_slots: Option<Arc<Semaphore>>,
     shutdown: CancellationToken,
 }
 
@@ -120,6 +128,7 @@ impl ChatBridge {
             notification_slots: None,
             sync_slots: None,
             memory_slots: None,
+            settings_slots: None,
             shutdown: CancellationToken::new(),
         })
     }
@@ -141,6 +150,11 @@ impl ChatBridge {
 
     pub fn with_android_memory_writes(mut self) -> Self {
         self.memory_slots = Some(Arc::new(Semaphore::new(2)));
+        self
+    }
+
+    pub fn with_android_settings_writes(mut self) -> Self {
+        self.settings_slots = Some(Arc::new(Semaphore::new(2)));
         self
     }
 
@@ -180,6 +194,18 @@ impl ChatBridge {
             router = router.route(
                 "/api/memory/relations",
                 on(MethodFilter::DELETE, android_memory_write),
+            );
+        }
+        if self.settings_slots.is_some() {
+            for (path, method) in ANDROID_SETTINGS_WRITES {
+                router = router.route(path, on(*method, android_settings_write));
+            }
+            router = router.route(
+                ANDROID_PROVIDER_KEY,
+                on(
+                    MethodFilter::PUT.or(MethodFilter::DELETE),
+                    android_provider_key,
+                ),
             );
         }
         router.with_state(self.clone())
@@ -300,12 +326,7 @@ async fn android_sync_resolve(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    if id.len() > 128
-        || id.is_empty()
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
+    if !is_ascii_identifier(&id) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let path = format!("/api/sync/conflicts/{id}/resolve");
@@ -363,6 +384,44 @@ async fn relay_memory_write(state: &ChatBridge, path: &str, request: Request) ->
     relay_android_http(state, path, request, MAX_MEMORY_REQUEST_BYTES).await
 }
 
+async fn android_settings_write(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    request: Request,
+) -> Response {
+    relay_settings_write(&state, route.as_str(), request).await
+}
+
+async fn android_provider_key(
+    State(state): State<ChatBridge>,
+    Path(provider): Path<String>,
+    request: Request,
+) -> Response {
+    if !is_ascii_identifier(&provider) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = format!("/api/providers/{provider}/key");
+    relay_settings_write(&state, &path, request).await
+}
+
+async fn relay_settings_write(state: &ChatBridge, path: &str, request: Request) -> Response {
+    let Some(slots) = &state.settings_slots else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(_permit) = slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    relay_android_http(state, path, request, MAX_SETTINGS_REQUEST_BYTES).await
+}
+
+fn is_ascii_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 async fn relay_android_http(
     state: &ChatBridge,
     path: &str,
@@ -385,7 +444,7 @@ async fn relay_android_http(
         biased;
         _ = state.shutdown.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         response = timeout(READ_TIMEOUT, async {
-            let has_body = parts.method == Method::POST;
+            let has_body = matches!(parts.method, Method::POST | Method::PATCH | Method::PUT);
             let mut upstream_request = state.client.request(parts.method, url);
             if has_body {
                 headers_from(&parts.headers, &mut headers, &[header::CONTENT_TYPE]);

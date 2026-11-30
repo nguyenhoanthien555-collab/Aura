@@ -47,7 +47,14 @@ def inventory():
     for name, method in (("POSTS", "POST"), ("DELETES", "DELETE")):
         paths = bridge.split(f"const ANDROID_MEMORY_{name}:", 1)[1].split("];", 1)[0]
         memory_writes.update((method, normalize(path)) for path in re.findall(r'"(/api/[^"]+)"', paths))
-    opt_in = reads | notifications | sync_writes | memory_writes
+    settings_paths = bridge.split("const ANDROID_SETTINGS_WRITES:", 1)[1].split("];", 1)[0]
+    settings_writes = {
+        (method, path) for path, method in re.findall(r'"(/api/[^"]+)"\s*,\s*MethodFilter::(\w+)', settings_paths)
+    }
+    key_declaration = bridge.split("const ANDROID_PROVIDER_KEY:", 1)[1].split(";", 1)[0]
+    key_path = normalize(re.search(r'"(/api/[^"]+)"', key_declaration)[1])
+    settings_writes.update((method, key_path) for method in ("PUT", "DELETE"))
+    opt_in = reads | notifications | sync_writes | memory_writes | settings_writes
     return {
         "retrofit_methods": len(client),
         "fastapi_openapi_operations": len(upstream),
@@ -60,6 +67,7 @@ def inventory():
         "optional_bridged_notifications_matched": len(client & upstream & notifications),
         "optional_bridged_sync_writes_matched": len(client & upstream & sync_writes),
         "optional_bridged_memory_writes_matched": len(client & upstream & memory_writes),
+        "optional_bridged_settings_writes_matched": len(client & upstream & settings_writes),
         "optional_bridge_operation_mismatches": sorted(opt_in - (client & upstream)),
         "remaining_with_optional_reads": len(client - BRIDGED_ANDROID_HTTP - reads),
         "remaining_with_all_bridge_options": len(client - BRIDGED_ANDROID_HTTP - opt_in),

@@ -48,8 +48,9 @@ cover 16 of 38 Android HTTP operations and route the remaining 22
 directly to FastAPI. The sync-write option adds four more operations.
 Those three options cover 20 Android operations, including all seven
 sync routes. Enabling the fourth option for memory writes brings total
-coverage to 28 of 38 Android HTTP operations. The chat WebSocket is
-verified separately.
+coverage to 28 of 38 Android HTTP operations. The settings and provider
+option adds five operations, bringing the combined coverage to 33 of 38.
+The chat WebSocket is verified separately.
 
 ## Latency references
 

@@ -372,3 +372,16 @@ request cap and an 8 MiB response cap.
 Run `python -m scripts.verify_rust_memory_bridge target/debug/yuna-transport.exe`
 to exercise these operations on an isolated database, including UTF-8
 entity names, encoded query filters and a category-scoped purge.
+
+## Optional Android settings and provider writes
+
+Set `YUNA_TRANSPORT_ANDROID_SETTINGS_WRITES=1` in bridge mode
+for settings patch and reset, the provider test and provider key
+management. The bridge forwards the existing bearer authentication
+and JSON body to FastAPI over loopback. It admits two concurrent
+requests, caps incoming bodies at 128 KiB and responses at 8 MiB,
+and applies a ten-second deadline.
+
+Run `python -m scripts.verify_rust_settings_bridge target/debug/yuna-transport.exe`
+to exercise these operations with disposable configuration, an
+offline provider probe and a synthetic key.
