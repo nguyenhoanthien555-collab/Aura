@@ -160,7 +160,12 @@ async fn handle(socket: WebSocket, state: Transport, session_id: String, message
             }
         }
         None => {
-            tracing::info!(chunks = reply.chunks, elapsed_seconds, "chat complete");
+            tracing::info!(
+                chunks = reply.chunks,
+                first_chunk_seconds = reply.first_chunk_seconds,
+                elapsed_seconds,
+                "chat complete",
+            );
             Event::Complete {
                 elapsed_seconds,
                 first_chunk_seconds: reply.first_chunk_seconds,

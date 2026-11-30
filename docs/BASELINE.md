@@ -153,6 +153,32 @@ The per-run startup-plus-first-chunk median was 2,346.687 ms without
 prefill and 2,475.379 ms with prefill. Warming moves the cost of the
 first prompt evaluation into startup.
 
+The static slot recovery rehearsal used five fresh Qwen3 processes
+per mode on Vulkan. The model-ready-to-first-chunk aggregate
+was 1,851.856 ms cold and 362.987 ms with slot restore (5.10×).
+The restoration took 272.228 ms median and the first chat chunk
+arrived in 49.332 ms after the Rust listener was ready. Reply digests
+matched both the cold and startup prefill variants. The disposable
+slot file contained 5,598 synthetic prefill tokens and used
+825,549,172 bytes. Model load time was measured outside this interval.
+
+The release binary also reported llama.cpp prefill and generation
+times while the WebSocket client measured delivery. With the same
+Qwen3 4B model, static system prompt and 24 turns per mode across six
+questions, reply digests matched.
+
+| Native Vulkan latency | Cache off median | Cache on median | Cache off p95 | Cache on p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Model prefill | 1,899.153 ms | 37.205 ms | 2,063.120 ms | 38.805 ms |
+| Client first chunk | 1,906.017 ms | 43.261 ms | 2,070.250 ms | 44.824 ms |
+| Client complete reply | 2,063.955 ms | 156.764 ms | 2,632.498 ms | 636.445 ms |
+
+The model reused 5,584–5,603 tokens with the cache enabled. Median
+generation time was 114.274 ms with cache disabled and 111.858 ms
+with cache enabled. An immediate repeat of one prompt recorded
+109.17× prefill speedup. The varied workload measured 51.05×
+median prefill and 44.06× median time to the first chunk.
+
 The memory rehearsal verified 1,052 row digests across 29 legacy tables,
 including repeat application of the additive index migration. With 400
 eligible synthetic vectors, hybrid retrieval p95 was 1.571 ms over 120
@@ -215,3 +241,11 @@ dedicated SQLx outbox, plus an Android API 35 instrumentation run.
 WorkManager posted one active notification, and the server recorded the
 delivery receipt in SQLite. An installed app on a physical device still
 needs to be checked.
+
+The full-lifespan bridge smoke started FastAPI with a temporary
+configuration and offline provider. It verified the 38 authorization
+responses, readiness, an authenticated Vietnamese chat and byte-for-byte
+reads for settings, memory and sync. The same release's transcript write
+rehearsal retained all 1,052 original rows in a database copy, and a
+separate additive index migration checked 29 tables and 106 schema
+objects and passed its repeat run.

@@ -152,7 +152,11 @@ def rest(client, prompt, session=SESSION, *, expected_provider=None):
 def stream(port, prompt, session=SESSION, *, expected_provider=None):
     path = f"/api/chat/stream?session_id={session}&token={TOKEN}"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as tcp:
-        with connect(f"ws://127.0.0.1:{port}{path}", sock=tcp, compression=None, close_timeout=2) as ws:
+        tcp.settimeout(None)
+        with connect(
+            f"ws://127.0.0.1:{port}{path}", sock=tcp, compression=None,
+            open_timeout=5, close_timeout=2,
+        ) as ws:
             started = time.perf_counter()
             ws.send(json.dumps({"message": prompt}))
             first = None

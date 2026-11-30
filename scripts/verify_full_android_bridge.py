@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,12 +14,16 @@ from scripts.record_android_route_inventory import android_http_operations
 from scripts.record_rust_chat_contract import TOKEN
 
 
+FIXTURE_CHAT = "Xin chào Yuna"
+
+
 def serve_fastapi():
     import uvicorn
 
     from server.main import app
 
-    uvicorn.run(app, host="127.0.0.1", port=0, lifespan="off", access_log=False)
+    lifespan = "on" if os.environ.get("YUNA_REHEARSE_FASTAPI") == "1" else "off"
+    uvicorn.run(app, host="127.0.0.1", port=0, lifespan=lifespan, access_log=False)
 
 
 def check_access(method, path, direct, relay):
@@ -35,9 +40,54 @@ def check_access(method, path, direct, relay):
     assert origin.headers["WWW-Authenticate"] == bridged.headers["WWW-Authenticate"] == "Bearer"
 
 
+def verify_live_runtime(direct, relay):
+    ready = relay.get("/api/ready")
+    assert ready.status_code == 200 and ready.json()["ready"], ready.status_code
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert relay.get("/api/health", headers=headers).json()["status"] == "healthy"
+    for path in (
+        "/api/settings",
+        "/api/memory/overview",
+        "/api/memory/episodes",
+        "/api/sync/conflicts",
+    ):
+        origin = direct.get(path, headers=headers)
+        bridged = relay.get(path, headers=headers)
+        assert origin.status_code == bridged.status_code == 200, (path, origin.status_code, bridged.status_code)
+        assert origin.content == bridged.content, path
+    response = relay.post("/api/chat", headers=headers, json={
+        "session_id": "android-release-rehearsal", "message": FIXTURE_CHAT,
+    })
+    assert response.is_success and response.json()["reply"].strip(), response.status_code
+
+
+def rehearsal_settings(directory):
+    root = Path(directory)
+    config = root / "config.yaml"
+    config.write_text(json.dumps({
+        "llm": {"provider": "mock"},
+        "memory": {"profile": False, "recall": False, "companion": False},
+        "voice": {"tts": {"enabled": False}, "stt": {"enabled": False}},
+        "vision": {"enabled": False},
+        "avatar": {"enabled": False},
+        "tools": {"enabled": False},
+        "plugins": {"enabled": False},
+        "proactive": {"enabled": False},
+        "server": {"daemon": {"enabled": False}, "screen": {"enabled": False},
+                   "companion": {"enabled": False}},
+    }), encoding="utf-8")
+    return {
+        "AURA_CONFIG_PATH": str(config), "AURA_LOGS_DIR": str(root / "logs"),
+        "AURA_BRAINS_DIR": str(root / "brains"),
+        "AURA_SERVER_HOST": "127.0.0.1", "AURA_SERVER_PORT": "0", "PORT": "0",
+        "YUNA_REHEARSE_FASTAPI": "1",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust_binary", type=Path)
+    parser.add_argument("--lifespan", action="store_true", help="Exercise a complete offline FastAPI startup")
     args = parser.parse_args()
     upstream = python_worker("scripts.verify_full_android_bridge", "serve_fastapi")
     binary = [str(args.rust_binary.resolve(strict=True))]
@@ -48,9 +98,13 @@ def main():
                      "SETTINGS_WRITES", "SCREEN", "DEVICE")
     }
     with TemporaryDirectory() as directory:
+        upstream_logs = []
         overrides = {"AURA_DATA_DIR": directory, "AURA_SERVER_AUTH_TOKEN": TOKEN}
+        if args.lifespan:
+            overrides.update(rehearsal_settings(directory))
         with (
-            server(upstream, overrides=overrides, log_on_failure=True) as origin_port,
+            server(upstream, overrides=overrides, log_on_failure=True,
+                   collect_log=upstream_logs.append if args.lifespan else None) as origin_port,
             server(binary, upstream_port=origin_port, overrides=options, log_on_failure=True) as bridge_port,
             httpx.Client(base_url=f"http://127.0.0.1:{origin_port}", trust_env=False) as direct,
             httpx.Client(base_url=f"http://127.0.0.1:{bridge_port}", trust_env=False) as relay,
@@ -61,7 +115,13 @@ def main():
                 result.result()
             assert relay.post("/api/device/invoke").status_code == 404
             assert relay.get("/api/memory/export").status_code == 404
-    print(json.dumps({"android_routes_matching_auth": len(routes), "unlisted_routes_closed": True}))
+            if args.lifespan:
+                verify_live_runtime(direct, relay)
+        if args.lifespan:
+            assert all(FIXTURE_CHAT not in log and "========== PROMPT ==========" not in log
+                       for log in upstream_logs)
+    print(json.dumps({"android_routes_matching_auth": len(routes), "unlisted_routes_closed": True,
+                      "full_fastapi_startup": args.lifespan}))
 
 
 if __name__ == "__main__":

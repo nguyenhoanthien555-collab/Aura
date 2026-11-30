@@ -446,7 +446,8 @@ async fn reads_fragmented_crlf_events_and_utf8() {
                 "data: {\"choices\":[{\"delta\":{\"content\":\"Chào 👋\"}}]}\r\n\r\n",
                 "data: {\"choices\":[\r\n",
                 "data: {\"delta\":{\"content\":\" cậu.\"},\"finish_reason\":\"stop\"}]}\r\n\r\n",
-                "data: {\"choices\":[]}\r\n\r\n",
+                "data: {\"choices\":[],\"timings\":{\"cache_n\":12,\"prompt_n\":4,\"prompt_ms\":0.5,\"predicted_n\":2,\"predicted_ms\":1.5}}\r\n\r\n",
+                "data: {\"choices\":[],\"timings\":{\"unsupported_format\":true}}\r\n\r\n",
                 "data: [DONE]\r\n\r\n",
             );
             event_stream(

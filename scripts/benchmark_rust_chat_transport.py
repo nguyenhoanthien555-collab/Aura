@@ -41,7 +41,8 @@ def serve_fastapi():
 
 
 @contextmanager
-def server(command, *, upstream_port=None, overrides=None, log_on_failure=False, on_ready=None, startup_timeout=10):
+def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
+           on_ready=None, startup_timeout=10, collect_log=None):
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "listener.log"
         env = dict(os.environ, YUNA_TRANSPORT_PORT="0", YUNA_TRANSPORT_TOKEN=TOKEN)
@@ -82,7 +83,8 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
                 while time.monotonic() < deadline:
                     if process.poll() is not None:
                         raise RuntimeError("fixture listener exited during startup")
-                    address = LOCAL_ADDRESS.search(ANSI.sub("", log.read_text(encoding="utf-8", errors="replace")))
+                    output_text = ANSI.sub("", log.read_text(encoding="utf-8", errors="replace"))
+                    address = next((match for match in LOCAL_ADDRESS.finditer(output_text) if int(match[1])), None)
                     if address:
                         if on_ready is not None:
                             on_ready(process.pid, (time.perf_counter() - started) * 1000)
@@ -104,6 +106,8 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=5)
+                if collect_log is not None:
+                    collect_log(ANSI.sub("", log.read_text(encoding="utf-8", errors="replace")))
 
 
 def summary(samples):

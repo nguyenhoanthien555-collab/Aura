@@ -305,6 +305,25 @@ llama.cpp binary, GGUF and one system prompt file to measure the first
 native WebSocket reply. Each sample uses a fresh local model server.
 The report includes Rust process startup and verifies reply digests.
 
+Add `--slot-restore` to rehearse restoring the static prompt from a
+llama.cpp slot file. The benchmark saves a freshly started model
+before sending any chat request, restores into new model processes
+and removes its scratch directory at the end. The report measures
+restore time and compares reply digests. This experiment requires
+the llama.cpp slot-saving API.
+
+Native REST and WebSocket completion logs report the first-chunk
+duration. When the local model includes timing metadata in the
+SSE stream, the provider logs cached and evaluated prompt tokens,
+prefill and generation times after receiving the stream terminator.
+The fields contain numeric timings and counts.
+
+Use `python -m scripts.benchmark_native_model_stages` with the Rust
+binary, llama.cpp binary, GGUF and a trusted system prompt to compare
+prefill, generation and client-visible latency with cache off and on.
+It requires matching reply digests and reports aggregate times and
+token counts.
+
 ## Standalone health and readiness
 
 `GET /api/health` uses the same bearer authentication as chat and
@@ -427,6 +446,7 @@ target/release/yuna-transport.exe
 The default listener is `127.0.0.1:8012`. Android running on the
 standard local emulator can reach it at `http://10.0.2.2:8012`.
 The app continues using the bearer token configured on FastAPI.
-Run `python -m scripts.verify_full_android_bridge target/release/yuna-transport.exe`
-to verify that every Android HTTP route reaches FastAPI's authentication
-with all bridge options enabled in the same process.
+Run `python -m scripts.verify_full_android_bridge target/release/yuna-transport.exe --lifespan`
+to start FastAPI with a disposable configuration and an offline provider.
+The rehearsal checks every Android authorization response, readiness,
+authenticated chat and authenticated reads with all route options enabled.

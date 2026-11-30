@@ -468,7 +468,12 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
         match reply {
             Ok(reply) => {
                 let provider = state.provider_identity(reply.provider);
-                tracing::info!(chunks = reply.chunks, elapsed_ms = started.elapsed().as_millis(), "chat complete");
+                tracing::info!(
+                    chunks = reply.chunks,
+                    first_chunk_seconds = reply.first_chunk_seconds,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "chat complete",
+                );
                 Json(json!({
                     "session_id": session_id, "reply": reply.text, "message_id": message_id,
                     "request_id": request_id, "conversation_id": conversation_id,

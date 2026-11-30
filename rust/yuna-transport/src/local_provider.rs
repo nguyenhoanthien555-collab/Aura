@@ -107,7 +107,7 @@ impl LocalProvider {
             .client
             .post(format!("{}/v1/chat/completions", self.base_url))
             .json(&request);
-        let mut completion = completion_stream(request);
+        let mut completion = completion_stream(request, true);
         while let Some(fragment) = completion.next().await {
             fragment?;
         }
@@ -397,6 +397,29 @@ fn user_content<'a>(
 #[derive(Deserialize)]
 struct Completion {
     choices: Vec<Choice>,
+    timings: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct LocalTiming {
+    cache_n: u64,
+    prompt_n: u64,
+    prompt_ms: f64,
+    predicted_n: u64,
+    predicted_ms: f64,
+}
+
+impl LocalTiming {
+    fn log(self) {
+        tracing::info!(
+            cached_tokens = self.cache_n,
+            evaluated_prompt_tokens = self.prompt_n,
+            prefill_ms = self.prompt_ms,
+            generated_tokens = self.predicted_n,
+            generation_ms = self.predicted_ms,
+            "local model timing",
+        );
+    }
 }
 
 #[derive(Deserialize)]
@@ -495,14 +518,14 @@ impl Provider for LocalProvider {
             let mut request = CompletionRequest::new(&model, system_prompt.as_deref(), history, content);
             request.cache_prompt = cache_prompt;
             let request = client.post(format!("{base}/v1/chat/completions")).json(&request);
-            for await fragment in completion_stream(request) {
+            for await fragment in completion_stream(request, true) {
                 yield fragment?;
             }
         })
     }
 }
 
-fn completion_stream(request: reqwest::RequestBuilder) -> ChunkStream {
+fn completion_stream(request: reqwest::RequestBuilder, local_timing: bool) -> ChunkStream {
     Box::pin(async_stream::try_stream! {
             let mut response = request
                 .header(reqwest::header::ACCEPT, "text/event-stream")
@@ -531,16 +554,26 @@ fn completion_stream(request: reqwest::RequestBuilder) -> ChunkStream {
                 Ok(chunk)
             });
             let mut events = source.eventsource();
+            let mut timing: Option<LocalTiming> = None;
             while let Some(event) = events.next().await {
                 let event = event.map_err(|error| match error {
                     eventsource_stream::EventStreamError::Transport(error) => error,
                     _ => ProviderFailure::Unavailable,
                 })?;
                 if event.data.trim() == "[DONE]" {
+                    if let Some(timing) = timing {
+                        timing.log();
+                    }
                     return;
                 }
                 let completion: Completion = serde_json::from_str(&event.data)
                     .map_err(|_| ProviderFailure::Unavailable)?;
+                if local_timing
+                    && let Some(value) = completion.timings
+                    && let Ok(sample) = serde_json::from_value(value)
+                {
+                    timing = Some(sample);
+                }
                 if let Some(choice) = completion.choices.into_iter().next() {
                     if choice.delta.tool_calls.is_some_and(|calls| !calls.is_empty())
                         || choice.delta.function_call.is_some()
@@ -640,7 +673,7 @@ impl Provider for GroqProvider {
 
     fn stream(&self, turn: Turn) -> ChunkStream {
         match self.request(&turn, GROQ_COMPLETIONS) {
-            Ok(request) => completion_stream(request),
+            Ok(request) => completion_stream(request, false),
             Err(error) => Box::pin(futures_util::stream::once(async move { Err(error) })),
         }
     }
@@ -773,7 +806,8 @@ mod tests {
 
         // The fixture exercises the wire protocol while keeping the public client HTTPS-only.
         provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let mut stream = completion_stream(provider.request(&cloud_turn(), &endpoint).unwrap());
+        let mut stream =
+            completion_stream(provider.request(&cloud_turn(), &endpoint).unwrap(), false);
         assert_eq!(stream.next().await.unwrap().unwrap(), "hello");
         assert_eq!(stream.next().await.unwrap().unwrap(), " Yuna");
         assert!(stream.next().await.is_none());
