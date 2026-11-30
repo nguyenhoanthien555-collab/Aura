@@ -1,9 +1,11 @@
 use std::fmt::Write as _;
 use std::io;
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
+
+use crate::local_udp;
 
 pub const DEFAULT_IFACIAL_PORT: u16 = 49_983;
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(20);
@@ -110,11 +112,8 @@ pub struct WarudoMouth {
 impl WarudoMouth {
     /// Destination is restricted to IPv4 loopback for the local render scene.
     pub fn connect(port: u16) -> Result<Self, WarudoError> {
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
-        socket.connect((Ipv4Addr::LOCALHOST, port))?;
-        socket.set_nonblocking(true)?;
         Ok(Self {
-            socket,
+            socket: local_udp::connect(port)?,
             generation: 0,
             active: None,
             last_sequence: None,
@@ -173,17 +172,11 @@ impl WarudoMouth {
                 return Ok(false);
             }
         }
-        let packet = encode(level);
-        let sent = self.socket.send(packet.as_bytes());
-        match sent {
-            Ok(bytes) if bytes == packet.len() => {
-                self.last_sent = Some((now, level));
-                self.pending = None;
-                Ok(true)
-            }
-            Ok(_) => Err(io::Error::new(io::ErrorKind::WriteZero, "truncated datagram").into()),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
-            Err(error) => Err(error.into()),
+        if !local_udp::send(&self.socket, encode(level).as_bytes())? {
+            return Ok(false);
         }
+        self.last_sent = Some((now, level));
+        self.pending = None;
+        Ok(true)
     }
 }
