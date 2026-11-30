@@ -37,6 +37,11 @@ from dataclasses import dataclass, field, replace
 
 from core.ids import is_valid_id, new_observation_id
 
+try:
+    import sync_rs as _rust_sync
+except ImportError:
+    _rust_sync = None
+
 
 class ObservationKind:
     """
@@ -75,6 +80,12 @@ def hash_payload(data) -> str:
     content, different hash; identical content proves nothing changed,
     which is itself evidence a capture did not actually happen.
     """
+
+    if _rust_sync is not None and hasattr(_rust_sync, "compute_payload_hash"):
+        try:
+            return "sha256:" + _rust_sync.compute_payload_hash(data, ensure_ascii=True)
+        except Exception:
+            pass
 
     canonical = json.dumps(
         data, sort_keys=True, separators=(",", ":"), default=str

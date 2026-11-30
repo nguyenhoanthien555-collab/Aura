@@ -15,15 +15,31 @@ from memory.models import ToolInvocationRecord, timestamp_now
 from memory.sqlite import SessionLocal, db_lock, init_tool_invocation_tables
 
 
-def canonical_request_hash(tool: str, arguments: dict[str, Any]) -> str:
-    """Computes a deterministic SHA-256 hash of tool arguments."""
-    serialized = json.dumps(
-        {"tool": tool, "arguments": arguments},
-        sort_keys=True,
-        ensure_ascii=False,
-        default=str,
-    )
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+try:
+    from sync_rs import canonical_request_hash as _rust_canonical_request_hash
+
+    def canonical_request_hash(tool: str, arguments: dict[str, Any]) -> str:
+        """Computes a deterministic SHA-256 hash of tool arguments (Rust accelerated)."""
+        try:
+            return _rust_canonical_request_hash(tool, arguments)
+        except Exception:
+            serialized = json.dumps(
+                {"tool": tool, "arguments": arguments},
+                sort_keys=True,
+                ensure_ascii=False,
+                default=str,
+            )
+            return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+except ImportError:
+    def canonical_request_hash(tool: str, arguments: dict[str, Any]) -> str:
+        """Computes a deterministic SHA-256 hash of tool arguments."""
+        serialized = json.dumps(
+            {"tool": tool, "arguments": arguments},
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 class DurableInvocationLedger:

@@ -92,6 +92,19 @@ shot.png
 # indexing tool from the working copy; nothing reads it from a checkout.
 .codegraph/
 
+# Local Rust builds and extension wheels. Cargo.lock at the root is source.
+/target/
+/rust/*/target/
+/rust/*/.rust-anything/
+/rust/*/cases.jsonl
+/rust/*/recorded-from.json
+/rust/*/rust-anything.json
+/rust/streaming-rs/Cargo.lock
+/rust/sync-rs/Cargo.lock
+/rust/temporal-rs/Cargo.lock
+*.pyd
+*.whl
+
 # Scratch space for live-verification captures and throwaway harnesses.
 test_tmp/
 

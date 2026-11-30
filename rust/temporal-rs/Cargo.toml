@@ -1,0 +1,15 @@
+[package]
+name = "temporal-rs"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "High-performance temporal calculations and timestamp parsing for YUNA"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

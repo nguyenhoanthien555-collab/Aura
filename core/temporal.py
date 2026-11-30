@@ -33,6 +33,11 @@ from datetime import date, datetime, timedelta, timezone as dt_timezone
 
 from core.logger import logger
 
+try:
+    import temporal_rs as _rust_temporal
+except ImportError:
+    _rust_temporal = None
+
 
 # Part-of-day boundaries, in local hours. Night wraps midnight, so it is
 # defined as "none of the others" rather than as a range.
@@ -72,6 +77,8 @@ def canonical_timezone_name(name: str | None) -> str:
     what the prompt's TIME section prints, and "(utc, UTC+00:00)" reads as
     some zone other than the one the owner picked.
     """
+    if _rust_temporal is not None:
+        return _rust_temporal.canonical_timezone_name(name)
 
     text = str(name or "").strip()
 
@@ -220,6 +227,9 @@ def part_of_day(moment: datetime) -> str:
 
     hour = _strip(moment).hour
 
+    if _rust_temporal is not None:
+        return _rust_temporal.part_of_day_for_hour(hour)
+
     if MORNING_START <= hour < AFTERNOON_START:
         return MORNING
 
@@ -255,6 +265,11 @@ def parse_timestamp(value) -> datetime | None:
         return _strip(datetime.fromisoformat(text))
     except ValueError:
         pass
+
+    if _rust_temporal is not None:
+        parts = _rust_temporal.parse_timestamp_parts(text)
+        if parts is not None:
+            return datetime(*parts)
 
     for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
         try:
