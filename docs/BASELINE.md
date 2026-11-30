@@ -212,6 +212,14 @@ ten-memory fixture. A separate runtime read on a migrated legacy copy
 preserved all 1,052 original rows across 29 tables, and both the source
 file and the migrated copy remained byte-identical during that read.
 
+Two controlled before-and-after runs used the same 120 measured queries
+per build on a local fixture with 393 synthetic episodes of 8 KiB each.
+Fetching full episodes after semantic ranking lowered the median query
+time from 19.925 to 2.805 ms and from 20.425 to 2.190 ms. Both builds
+returned the same ordered top ten, including the full content. This test
+measures SQLite retrieval. It uses two-dimensional vectors and excludes
+provider embeddings and prompt assembly.
+
 ## Reproduce
 
 The existing scripts and crate READMEs identify the runnable benchmarks.

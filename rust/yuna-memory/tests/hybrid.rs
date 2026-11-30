@@ -181,3 +181,48 @@ async fn benchmark_hybrid_snapshot() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "manual release benchmark for hybrid retrieval with long episodes"]
+async fn benchmark_hybrid_long_episodes() {
+    use std::time::Instant;
+
+    let mut db = fixture().await;
+    sqlx::raw_sql(
+        "WITH RECURSIVE fixture(id) AS (VALUES(100) UNION ALL SELECT id + 1 FROM fixture WHERE id < 492)
+         INSERT INTO episodic_memories
+         SELECT id, replace(hex(zeroblob(4096)), '0', 'x'), 'project', 'machine',
+                0.1, 0.1, '2026-11-01', '2026-11-02'
+         FROM fixture;
+         INSERT INTO semantic_vectors
+         SELECT id, 'fixture', 'two', '1', 2, x'0000803f00000000'
+         FROM episodic_memories WHERE id >= 100;",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+
+    let mut samples = Vec::new();
+    for iteration in 0..130 {
+        let start = Instant::now();
+        let hits = search(&mut db, "absent", Some(EMBEDDING), PROJECTS, 0.5, 10)
+            .await
+            .unwrap();
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(
+            hits.iter().map(|hit| hit.episode.id).collect::<Vec<_>>(),
+            (483..=492).rev().collect::<Vec<_>>()
+        );
+        assert!(hits.iter().all(|hit| hit.episode.content.len() == 8192));
+        if iteration >= 10 {
+            samples.push(elapsed);
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "{{\"samples\":{},\"median_ms\":{:.3},\"p95_ms\":{:.3}}}",
+        samples.len(),
+        (samples[59] + samples[60]) / 2.0,
+        samples[113],
+    );
+}

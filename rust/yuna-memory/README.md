@@ -64,7 +64,9 @@ repository continues to own writes for FastAPI and desktop callers.
 `semantic_vectors` table using weighted reciprocal rank fusion in one
 read transaction. The caller supplies a query vector and its embedding
 provider, model and version. Cosine search only compares compatible
-float32 vectors joined to live episodes. If no compatible query vector
+float32 vectors joined to live episodes. It fetches the text and provenance
+of ranked semantic hits after scoring, reusing the lexical rows already
+loaded from the same snapshot. If no compatible query vector
 is available, lexical ranking still works. Category and optional date
 scope apply to both paths. A future-dated event is visible only when
 its category is a plan. Results retain existing episode provenance,
@@ -75,6 +77,7 @@ without embedding generation, provider HTTP calls or prompt assembly.
 
 ```powershell
 cargo test --release --locked -p yuna-memory --test hybrid benchmark_hybrid_snapshot -- --ignored --nocapture
+cargo test --release --locked -p yuna-memory --test hybrid benchmark_hybrid_long_episodes -- --ignored --nocapture
 ```
 
 ## Use the hybrid reader in the existing Memory pipeline

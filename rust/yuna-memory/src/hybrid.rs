@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::path::Path;
 use std::time::Duration;
 
 use sqlx::sqlite::SqlitePoolOptions;
-use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
+use sqlx::{Connection, QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::episodes::{self, EPISODE_COLUMNS, EPISODE_SCOPE, Episode, EpisodeScope};
 use crate::read_only_options;
@@ -121,7 +121,6 @@ pub async fn search(
         Some(embedding) => rank_vectors(&mut snapshot, embedding, scope, limit * 2).await?,
         None => Vec::new(),
     };
-    snapshot.commit().await?;
     let (lexical_weight, semantic_weight) = match (lexical.is_empty(), semantic.is_empty()) {
         (false, false) => (1.0 - weight, weight),
         (false, true) => (1.0, 0.0),
@@ -137,10 +136,25 @@ pub async fn search(
         result.fusion_score = lexical_weight * lexical_rrf;
         fused.insert(result.episode.id, result);
     }
-    for (index, (episode, cosine)) in semantic.into_iter().enumerate() {
-        let result = fused
-            .entry(episode.id)
-            .or_insert_with(|| HybridMatch::new(episode));
+    // Score vectors first and hydrate only ranked hits absent from the
+    // lexical results. Both reads see the same SQLite snapshot.
+    let mut episodes = load_semantic_episodes(
+        &mut snapshot,
+        semantic
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !fused.contains_key(id)),
+    )
+    .await?;
+    snapshot.commit().await?;
+    for (index, (id, cosine)) in semantic.into_iter().enumerate() {
+        let result = match fused.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let episode = episodes.remove(&id).ok_or(sqlx::Error::RowNotFound)?;
+                entry.insert(HybridMatch::new(episode))
+            }
+        };
         result.cosine = Some(cosine);
         result.fusion_score += semantic_weight / (RRF_K + index as f64 + 1.0);
     }
@@ -161,12 +175,34 @@ pub async fn search(
     Ok(matches)
 }
 
+async fn load_semantic_episodes(
+    db: &mut SqliteConnection,
+    ids: impl Iterator<Item = i64>,
+) -> Result<BTreeMap<i64, Episode>, sqlx::Error> {
+    let mut ids = ids.peekable();
+    if ids.peek().is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let mut query = QueryBuilder::<Sqlite>::new(format!(
+        "SELECT {EPISODE_COLUMNS} FROM main.episodic_memories AS e WHERE e.id IN ("
+    ));
+    let mut parameters = query.separated(", ");
+    for id in ids {
+        parameters.push_bind(id);
+    }
+    parameters.push_unseparated(")");
+    let rows = query.build().fetch_all(db).await?;
+    rows.iter()
+        .map(|row| Episode::from_row(row).map(|episode| (episode.id, episode)))
+        .collect()
+}
+
 async fn rank_vectors(
     db: &mut SqliteConnection,
     query: QueryEmbedding<'_>,
     scope: EpisodeScope<'_>,
     limit: u32,
-) -> Result<Vec<(Episode, f64)>, sqlx::Error> {
+) -> Result<Vec<(i64, f64)>, sqlx::Error> {
     if query.vector.len() > MAX_DIMENSIONS || !query.min_similarity.is_finite() {
         return Ok(Vec::new());
     }
@@ -183,7 +219,7 @@ async fn rank_vectors(
     }
 
     let statement = format!(
-        "SELECT v.vector, {EPISODE_COLUMNS}
+        "SELECT v.vector, e.id
          FROM main.semantic_vectors AS v
          JOIN main.episodic_memories AS e ON e.id = v.memory_id
          WHERE v.provider = ? AND v.model = ? AND v.version = ?
@@ -212,14 +248,14 @@ async fn rank_vectors(
         if let Some(similarity) = vector_cosine(raw, query.vector, query_norm)
             && similarity >= query.min_similarity
         {
-            ranked.push((Episode::from_row(&row)?, similarity));
+            ranked.push((row.try_get("id")?, similarity));
         }
     }
-    ranked.sort_by(|left, right| {
+    ranked.sort_by(|left: &(i64, f64), right| {
         right
             .1
             .total_cmp(&left.1)
-            .then_with(|| right.0.id.cmp(&left.0.id))
+            .then_with(|| right.0.cmp(&left.0))
     });
     ranked.truncate(limit as usize);
     Ok(ranked)
