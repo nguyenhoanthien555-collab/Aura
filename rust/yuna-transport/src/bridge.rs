@@ -39,12 +39,24 @@ const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
 const MAX_QUERY_BYTES: usize = 8192;
 const MAX_NOTIFICATION_REQUEST_BYTES: usize = 8192;
 const MAX_SYNC_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MEMORY_REQUEST_BYTES: usize = 128 * 1024;
 const ANDROID_SYNC_WRITES: &[&str] = &[
     "/api/sync/register",
     "/api/sync/events/push",
     "/api/sync/events/ack",
 ];
 const ANDROID_SYNC_RESOLVE: &str = "/api/sync/conflicts/{conflict_id}/resolve";
+const ANDROID_MEMORY_POSTS: &[&str] = &[
+    "/api/memory/facts",
+    "/api/memory/entities",
+    "/api/memory/relations",
+    "/api/memory/purge",
+];
+const ANDROID_MEMORY_DELETES: &[&str] = &[
+    "/api/memory/facts/{key}",
+    "/api/memory/entities/{name}",
+    "/api/memory/episodes/{episode_id}",
+];
 const ANDROID_READ_PATHS: &[&str] = &[
     "/api/settings",
     "/api/providers",
@@ -79,6 +91,7 @@ pub struct ChatBridge {
     android_reads: bool,
     notification_slots: Option<Arc<Semaphore>>,
     sync_slots: Option<Arc<Semaphore>>,
+    memory_slots: Option<Arc<Semaphore>>,
     shutdown: CancellationToken,
 }
 
@@ -106,6 +119,7 @@ impl ChatBridge {
             android_reads: false,
             notification_slots: None,
             sync_slots: None,
+            memory_slots: None,
             shutdown: CancellationToken::new(),
         })
     }
@@ -122,6 +136,11 @@ impl ChatBridge {
 
     pub fn with_android_sync_writes(mut self) -> Self {
         self.sync_slots = Some(Arc::new(Semaphore::new(2)));
+        self
+    }
+
+    pub fn with_android_memory_writes(mut self) -> Self {
+        self.memory_slots = Some(Arc::new(Semaphore::new(2)));
         self
     }
 
@@ -150,6 +169,18 @@ impl ChatBridge {
                 router = router.route(path, post(android_sync_write));
             }
             router = router.route(ANDROID_SYNC_RESOLVE, post(android_sync_resolve));
+        }
+        if self.memory_slots.is_some() {
+            for path in ANDROID_MEMORY_POSTS {
+                router = router.route(path, post(android_memory_write));
+            }
+            for path in ANDROID_MEMORY_DELETES {
+                router = router.route(path, on(MethodFilter::DELETE, android_memory_delete));
+            }
+            router = router.route(
+                "/api/memory/relations",
+                on(MethodFilter::DELETE, android_memory_write),
+            );
         }
         router.with_state(self.clone())
     }
@@ -289,6 +320,47 @@ async fn relay_sync_write(state: &ChatBridge, path: &str, request: Request) -> R
         return capacity_exhausted();
     };
     relay_android_http(state, path, request, MAX_SYNC_REQUEST_BYTES).await
+}
+
+async fn android_memory_write(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    request: Request,
+) -> Response {
+    relay_memory_write(&state, route.as_str(), request).await
+}
+
+async fn android_memory_delete(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    Path(key): Path<String>,
+    request: Request,
+) -> Response {
+    if key.is_empty()
+        || key.len() > MAX_QUERY_BYTES
+        || matches!(key.as_str(), "." | "..")
+        || key.contains('/')
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let (collection, _) = route
+        .as_str()
+        .rsplit_once("/{")
+        .expect("registered memory route");
+    let mut url = reqwest::Url::parse(&format!("http://127.0.0.1:{0}{collection}", state.port))
+        .expect("static loopback URL");
+    url.path_segments_mut().expect("HTTP URL").push(&key);
+    relay_memory_write(&state, url.path(), request).await
+}
+
+async fn relay_memory_write(state: &ChatBridge, path: &str, request: Request) -> Response {
+    let Some(slots) = &state.memory_slots else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(_permit) = slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    relay_android_http(state, path, request, MAX_MEMORY_REQUEST_BYTES).await
 }
 
 async fn relay_android_http(

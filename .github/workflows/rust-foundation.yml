@@ -58,6 +58,8 @@ jobs:
           python -m scripts.verify_rust_persisted_transcript target/debug/yuna-transport.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m scripts.verify_rust_sync_bridge target/debug/yuna-transport.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_rust_memory_bridge target/debug/yuna-transport.exe
       - name: Build and install release wheels
         if: matrix.mode == 'native'
         run: |

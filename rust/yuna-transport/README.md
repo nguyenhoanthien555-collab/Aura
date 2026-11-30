@@ -358,3 +358,17 @@ hyphens, including IDs issued by the existing conflict store.
 
 Run `python -m scripts.verify_rust_sync_bridge target/debug/yuna-transport.exe`
 to verify these routes against FastAPI and an isolated sync database.
+
+## Optional Android memory writes
+
+Set `YUNA_TRANSPORT_ANDROID_MEMORY_WRITES=1` in bridge mode
+to relay the Android fact, entity, relation, episode deletion,
+and memory purge operations. Pair it with the Android reads option
+to expose the corresponding Android read routes. FastAPI applies
+its existing authentication, validation and storage rules. The
+bridge admits two writes, with a ten-second deadline, a 128 KiB
+request cap and an 8 MiB response cap.
+
+Run `python -m scripts.verify_rust_memory_bridge target/debug/yuna-transport.exe`
+to exercise these operations on an isolated database, including UTF-8
+entity names, encoded query filters and a category-scoped purge.

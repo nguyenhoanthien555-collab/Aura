@@ -46,8 +46,9 @@ The separate notification relay adds the three supported notification
 operations. With both bridge options enabled, the verified route maps
 cover 16 of 38 Android HTTP operations and route the remaining 22
 directly to FastAPI. The sync-write option adds four more operations.
-With all three options, 20 of 38 Android HTTP operations pass through
-the bridge, including all seven sync routes. The chat WebSocket is
+Those three options cover 20 Android operations, including all seven
+sync routes. Enabling the fourth option for memory writes brings total
+coverage to 28 of 38 Android HTTP operations. The chat WebSocket is
 verified separately.
 
 ## Latency references

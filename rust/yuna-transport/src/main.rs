@@ -27,6 +27,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let bridge_android_sync_writes =
         bridge_option("YUNA_TRANSPORT_ANDROID_SYNC_WRITES", bridge_port.is_some())?;
+    let bridge_android_memory_writes = bridge_option(
+        "YUNA_TRANSPORT_ANDROID_MEMORY_WRITES",
+        bridge_port.is_some(),
+    )?;
     let groq_model = optional_env("YUNA_GROQ_MODEL")?;
     let groq_prompt = env::var_os("YUNA_GROQ_SYSTEM_PROMPT_FILE").map(PathBuf::from);
     if groq_prompt.is_some() && groq_model.is_none() {
@@ -147,6 +151,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         };
         let bridge = if bridge_android_sync_writes {
             bridge.with_android_sync_writes()
+        } else {
+            bridge
+        };
+        let bridge = if bridge_android_memory_writes {
+            bridge.with_android_memory_writes()
         } else {
             bridge
         };
