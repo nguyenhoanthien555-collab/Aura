@@ -2390,6 +2390,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuna-autonomy"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "yuna-memory"
 version = "0.1.0"
 dependencies = [
