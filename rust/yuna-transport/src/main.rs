@@ -19,6 +19,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let address = listener.local_addr()?;
     let bridge_port = optional_env("YUNA_TRANSPORT_UPSTREAM_PORT")?;
+    let groq_model = optional_env("YUNA_GROQ_MODEL")?;
+    let groq_prompt = env::var_os("YUNA_GROQ_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    if groq_prompt.is_some() && groq_model.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Groq system prompt requires YUNA_GROQ_MODEL",
+        )
+        .into());
+    }
     let model_port = optional_env("YUNA_LOCAL_PROVIDER_PORT")?;
     let model = optional_env("YUNA_LOCAL_PROVIDER_MODEL")?;
     let fallback_port = optional_env("YUNA_LOCAL_PROVIDER_FALLBACK_PORT")?;
@@ -50,20 +59,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .into());
         }
     };
-    if bridge_port.is_some()
-        && (model_port.is_some()
-            || model.is_some()
-            || fallback_port.is_some()
-            || fallback_model.is_some()
-            || system_prompt.is_some()
-            || context_window.is_some()
-            || vision
-            || legacy_transcript.is_some()
-            || retain_history)
+    let local_options = model_port.is_some()
+        || model.is_some()
+        || fallback_port.is_some()
+        || fallback_model.is_some()
+        || system_prompt.is_some()
+        || context_window.is_some()
+        || vision
+        || legacy_transcript.is_some()
+        || retain_history;
+    if (bridge_port.is_some() && (local_options || groq_model.is_some()))
+        || (groq_model.is_some() && local_options)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "select either the FastAPI bridge or the local inference provider",
+            "select one of FastAPI bridge, local inference, or Groq",
         )
         .into());
     }
@@ -89,6 +99,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         retain_history,
         ..AppConfig::default()
     };
+    if let Some(model) = groq_model {
+        #[cfg(feature = "cloud-groq")]
+        return serve_groq(listener, config, model, groq_prompt).await;
+        #[cfg(not(feature = "cloud-groq"))]
+        {
+            let _ = model;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Groq requires the cloud-groq build feature",
+            )
+            .into());
+        }
+    }
     let (provider, fallback): (SharedProvider, Option<SharedProvider>) = match (model_port, model) {
         (None, None)
             if system_prompt.is_none()
@@ -160,6 +183,37 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     tracing::info!(%address, provider = provider_id, "chat transport listening");
     transport.serve(listener, stop()).await?;
+    Ok(())
+}
+
+#[cfg(feature = "cloud-groq")]
+async fn serve_groq(
+    listener: TcpListener,
+    config: AppConfig,
+    model: String,
+    prompt: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    use yuna_transport::local_provider::GroqProvider;
+
+    if config.auth_token.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Groq requires YUNA_TRANSPORT_TOKEN",
+        )
+        .into());
+    }
+    let key = optional_env("GROQ_API_KEY")?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Groq requires GROQ_API_KEY"))?;
+    let provider = GroqProvider::new(model, &key)?;
+    let provider = match prompt {
+        Some(path) => provider.with_system_prompt_file(&path)?,
+        None => provider,
+    };
+    let address = listener.local_addr()?;
+    tracing::info!(%address, provider = "groq", "chat transport listening");
+    Transport::new(config, Arc::new(provider))
+        .serve(listener, stop())
+        .await?;
     Ok(())
 }
 

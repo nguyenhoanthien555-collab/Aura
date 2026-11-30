@@ -4,6 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[features]
+cloud-groq = ["reqwest/native-tls"]
+
 [dependencies]
 async-stream = "0.3"
 axum = { version = "0.8", features = ["ws"] }

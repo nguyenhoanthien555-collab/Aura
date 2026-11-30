@@ -220,3 +220,22 @@ with the inference server.
 Use `--context-window 256 --legacy-fixture` with
 `scripts.verify_native_chat_history` to verify the budget against
 a real llama.cpp model with a synthetic legacy transcript.
+
+## Optional Groq text preview
+
+Build with `cargo build --locked -p yuna-transport --features cloud-groq`.
+To start the localhost preview, set `YUNA_GROQ_MODEL`, `GROQ_API_KEY`,
+and a separate inbound `YUNA_TRANSPORT_TOKEN`. If configured,
+`YUNA_GROQ_SYSTEM_PROMPT_FILE` is loaded locally at startup and included
+in each request. Use a text chat model supported by the Groq API.
+
+The preview sends the current text and optional system prompt over HTTPS
+to Groq's fixed chat-completions endpoint. It keeps local transcript
+history, images, request IDs and other context on the host. Image input
+and returned tool-call frames fail with the transport's existing errors.
+Groq is a separate startup mode from the FastAPI bridge and local
+inference. The default build and production provider routing are unchanged.
+[Groq Chat Completions API](https://console.groq.com/docs/api-reference)
+
+The cloud feature tests use a synthetic key and an SSE fixture on
+loopback. They require no Groq account or network calls to the provider.

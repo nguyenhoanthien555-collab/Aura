@@ -40,6 +40,10 @@ jobs:
           cargo clippy --locked -p yuna-voice --features python --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked -p yuna-transport --features cloud-groq --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p yuna-transport --features cloud-groq
       - name: Verify the loopback Brain bridge
         if: matrix.mode == 'native'
         run: |

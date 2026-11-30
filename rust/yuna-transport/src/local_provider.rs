@@ -214,8 +214,17 @@ struct CompletionRequest<'a> {
     model: &'a str,
     messages: Vec<ModelMessage<'a>>,
     stream: bool,
-    max_tokens: u32,
+    #[serde(flatten)]
+    limit: CompletionLimit,
     temperature: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CompletionLimit {
+    MaxTokens(u32),
+    #[cfg(feature = "cloud-groq")]
+    MaxCompletionTokens(u32),
 }
 
 impl<'a> CompletionRequest<'a> {
@@ -250,7 +259,7 @@ impl<'a> CompletionRequest<'a> {
             model,
             messages,
             stream: true,
-            max_tokens: MAX_TOKENS,
+            limit: CompletionLimit::MaxTokens(MAX_TOKENS),
             temperature: 0,
         }
     }
@@ -320,6 +329,7 @@ struct Choice {
 struct Delta {
     content: Option<String>,
     tool_calls: Option<Vec<Value>>,
+    function_call: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -385,9 +395,19 @@ impl Provider for LocalProvider {
                     fit_history(&client, &base, window, &model, system_prompt.as_deref(), &turn.history, input).await?,
                 _ => &turn.history,
             };
-            let mut response = client.post(format!("{base}/v1/chat/completions"))
+            let request = client.post(format!("{base}/v1/chat/completions"))
+                .json(&CompletionRequest::new(&model, system_prompt.as_deref(), history, content));
+            for await fragment in completion_stream(request) {
+                yield fragment?;
+            }
+        })
+    }
+}
+
+fn completion_stream(request: reqwest::RequestBuilder) -> ChunkStream {
+    Box::pin(async_stream::try_stream! {
+            let mut response = request
                 .header(reqwest::header::ACCEPT, "text/event-stream")
-                .json(&CompletionRequest::new(&model, system_prompt.as_deref(), history, content))
                 .send().await.map_err(body_failure)?;
             match response.status() {
                 reqwest::StatusCode::GATEWAY_TIMEOUT | reqwest::StatusCode::REQUEST_TIMEOUT => {
@@ -425,7 +445,8 @@ impl Provider for LocalProvider {
                     .map_err(|_| ProviderFailure::Unavailable)?;
                 if let Some(choice) = completion.choices.into_iter().next() {
                     if choice.delta.tool_calls.is_some_and(|calls| !calls.is_empty())
-                        || choice.finish_reason.as_deref() == Some("tool_calls")
+                        || choice.delta.function_call.is_some()
+                        || matches!(choice.finish_reason.as_deref(), Some("tool_calls" | "function_call"))
                     {
                         Err(ProviderFailure::Unsupported)?;
                     }
@@ -436,7 +457,94 @@ impl Provider for LocalProvider {
             }
             // An EOF without the terminator could be a lost model connection.
             Err(ProviderFailure::Unavailable)?;
+    })
+}
+
+/// Text-only hosted preview. The configured key is sent only to Groq.
+#[cfg(feature = "cloud-groq")]
+pub struct GroqProvider {
+    client: reqwest::Client,
+    authorization: reqwest::header::HeaderValue,
+    model: String,
+    system_prompt: Option<Arc<str>>,
+}
+
+#[cfg(feature = "cloud-groq")]
+const GROQ_COMPLETIONS: &str = "https://api.groq.com/openai/v1/chat/completions";
+
+#[cfg(feature = "cloud-groq")]
+impl GroqProvider {
+    pub fn new(model: String, key: &str) -> io::Result<Self> {
+        if model.trim().is_empty() || model.len() > 256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Groq model",
+            ));
+        }
+        if key.is_empty() || key.len() > 1024 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Groq API key format",
+            ));
+        }
+        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid Groq API key format")
+            })?;
+        authorization.set_sensitive(true);
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .tls_backend_native()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            client,
+            authorization,
+            model,
+            system_prompt: None,
         })
+    }
+
+    pub fn with_system_prompt_file(mut self, path: &Path) -> io::Result<Self> {
+        self.system_prompt = Some(read_system_prompt(File::open(path)?)?);
+        Ok(self)
+    }
+
+    fn request(
+        &self,
+        turn: &Turn,
+        endpoint: &str,
+    ) -> Result<reqwest::RequestBuilder, ProviderFailure> {
+        let content = user_content(&turn.text, &turn.context, false)?;
+        let mut request =
+            CompletionRequest::new(&self.model, self.system_prompt.as_deref(), &[], content);
+        request.limit = CompletionLimit::MaxCompletionTokens(MAX_TOKENS);
+        Ok(self
+            .client
+            .post(endpoint)
+            .header(reqwest::header::AUTHORIZATION, self.authorization.clone())
+            .json(&request))
+    }
+}
+
+#[cfg(feature = "cloud-groq")]
+impl Provider for GroqProvider {
+    fn identity(&self) -> ProviderIdentity<'_> {
+        ProviderIdentity {
+            id: "groq",
+            model: &self.model,
+        }
+    }
+
+    fn stream(&self, turn: Turn) -> ChunkStream {
+        match self.request(&turn, GROQ_COMPLETIONS) {
+            Ok(request) => completion_stream(request),
+            Err(error) => Box::pin(futures_util::stream::once(async move { Err(error) })),
+        }
     }
 }
 
@@ -475,5 +583,102 @@ mod tests {
                 {"role": "user", "content": supplied},
             ])
         );
+    }
+
+    #[cfg(feature = "cloud-groq")]
+    fn cloud_turn() -> Turn {
+        Turn {
+            text: "current user text".into(),
+            session_id: "internal session".into(),
+            message_id: "internal message".into(),
+            request_id: "internal request".into(),
+            conversation_id: "internal conversation".into(),
+            persona_version: "internal version".into(),
+            context: Map::from_iter([("screen".into(), Value::String("private context".into()))]),
+            history: vec![ChatExchange {
+                user: "previous user text".into(),
+                assistant: "previous reply".into(),
+            }],
+        }
+    }
+
+    #[cfg(feature = "cloud-groq")]
+    #[tokio::test]
+    async fn groq_sends_only_current_text_and_explicit_identity() {
+        use axum::{
+            Json, Router,
+            http::{HeaderMap, header},
+            routing::post,
+        };
+        use serde_json::json;
+
+        let mut provider = GroqProvider::new("fixture-model".into(), "synthetic-groq-key").unwrap();
+        provider.system_prompt = Some("fixture identity".into());
+        let request = provider
+            .request(&cloud_turn(), GROQ_COMPLETIONS)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.url().scheme(), "https");
+        assert_eq!(request.url().host_str(), Some("api.groq.com"));
+        assert!(request.headers()[header::AUTHORIZATION].is_sensitive());
+        assert!(!format!("{request:?}").contains("synthetic-groq-key"));
+        let mut image = cloud_turn();
+        image
+            .context
+            .insert("image".into(), Value::String("opaque".into()));
+        assert!(matches!(
+            provider.request(&image, GROQ_COMPLETIONS),
+            Err(ProviderFailure::Unsupported)
+        ));
+
+        let app = Router::new().route("/openai/v1/chat/completions", post(
+            |headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer synthetic-groq-key");
+                assert_eq!(headers[header::ACCEPT], "text/event-stream");
+                assert_eq!(body, json!({
+                    "model": "fixture-model",
+                    "messages": [
+                        {"role": "system", "content": "fixture identity"},
+                        {"role": "user", "content": "current user text"}
+                    ],
+                    "stream": true,
+                    "max_completion_tokens": 128,
+                    "temperature": 0
+                }));
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\" Yuna\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: {\"choices\":[],\"x_groq\":{\"usage\":{}}}\n\n",
+                        "data: [DONE]\n\n",
+                    ),
+                )
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let endpoint = format!(
+            "http://{}/openai/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cleartext = provider
+            .request(&cloud_turn(), &endpoint)
+            .unwrap()
+            .send()
+            .await
+            .unwrap_err();
+        assert!(cleartext.is_builder());
+
+        // The fixture exercises the wire protocol while keeping the public client HTTPS-only.
+        provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut stream = completion_stream(provider.request(&cloud_turn(), &endpoint).unwrap());
+        assert_eq!(stream.next().await.unwrap().unwrap(), "hello");
+        assert_eq!(stream.next().await.unwrap().unwrap(), " Yuna");
+        assert!(stream.next().await.is_none());
+        server.abort();
     }
 }
