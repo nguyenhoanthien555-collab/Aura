@@ -199,6 +199,13 @@ class ListeningEvent(Event):
 
 
 @dataclass(frozen=True)
+class InputActivityStartedEvent(Event):
+    """Acoustic activity began during an explicitly opened capture."""
+
+    sample_offset: int
+
+
+@dataclass(frozen=True)
 class TranscriptEvent(Event):
     """Speech to text produced a transcript."""
 

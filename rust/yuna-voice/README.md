@@ -73,3 +73,27 @@ To start speaking before the text stream completes, enable
 queues complete sentences to a single playback worker. Stream completion
 flushes the last sentence and avoids reading the full reply a second time.
 This option starts speech from streamed text, before final reply assembly.
+## Input activity during an explicitly opened recording
+
+On Windows, the CPAL microphone can interrupt current speech when a
+recording opened by the existing listen action first detects acoustic
+activity. Configure an RMS threshold between zero and one.
+
+```yaml
+voice:
+  stt:
+    enabled: true
+  microphone:
+    backend: cpal
+    interrupt_threshold: 0.1
+```
+
+The bounded input callback detects the first activity edge in the
+converted PCM. It wakes the capture caller, which publishes an input
+activity event and lets TTS cancel its active clip and discard queued
+sentences. Recording continues to the existing STT provider. The
+threshold config applies only while capture is already open.
+The synthetic stereo fixture detects onset after two 20 ms active frames.
+The energy gate reacts to loud sounds. Headphones help prevent
+playback from triggering it. Always-on capture and echo cancellation
+are separate acceptance work.

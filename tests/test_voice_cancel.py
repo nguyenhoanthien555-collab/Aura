@@ -16,6 +16,7 @@ import threading
 
 from events.bus import EventBus
 from events.types import (
+    InputActivityStartedEvent,
     ResponseEvent,
     SpeakingEvent,
     StreamChunkEvent,
@@ -23,7 +24,7 @@ from events.types import (
     StreamStartedEvent,
 )
 
-from voice.tts.audio import NullAudioPlayer
+from voice.tts.audio import CpalAudioPlayer, NullAudioPlayer
 from voice.tts.engine import TTSEngine
 from voice.tts.provider import TTSProvider
 from voice.tts.providers.edge import EdgeTTSProvider
@@ -362,6 +363,48 @@ def speaker_for(engine) -> StreamingSpeaker:
     """A synchronous speaker - no worker thread, no timing."""
 
     return StreamingSpeaker(engine=engine, start_worker=False)
+
+
+def test_cancellation_invalidates_a_sentence_already_removed_from_the_queue():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    speaker.feed("This complete sentence was already taken. ")
+    queued = speaker._queue.get_nowait()
+    speaker.cancel()
+    assert speaker._say(queued) is False
+    assert engine.spoken == []
+    assert engine.stops == 1
+
+
+def test_activity_at_native_playback_registration_prevents_stale_audio():
+    class Playback:
+        def __init__(self):
+            self.played = []
+            self.abort_first = True
+
+        def Mp3Playback(self):
+            if self.abort_first:
+                self.abort_first = False
+                bus.publish(InputActivityStartedEvent(sample_offset=960))
+            return self
+
+        def play(self, path, timeout):
+            self.played.append(path)
+
+        def stop(self):
+            pass
+
+    bus = EventBus()
+    native = Playback()
+    engine = TTSEngine(provider_for(player=CpalAudioPlayer(native)), bus)
+    detach = engine.attach(bus)
+    try:
+        bus.publish(ResponseEvent(text="The clip was cancelled just before registering."))
+        assert native.played == []
+        bus.publish(ResponseEvent(text="The next clip can play."))
+        assert len(native.played) == 1
+    finally:
+        detach()
 
 
 def test_cancelling_a_stream_drops_what_was_queued():

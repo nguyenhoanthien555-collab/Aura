@@ -83,6 +83,7 @@ class StreamingSpeaker:
         self._queue: queue.Queue = queue.Queue(MAX_PENDING_SENTENCES)
         self._stream_lock = threading.RLock()
         self._stream_id: str | None = None
+        self._epoch = 0
         self._worker: threading.Thread | None = None
         self._threaded = start_worker
         self._stopping = threading.Event()
@@ -187,8 +188,7 @@ class StreamingSpeaker:
             if sentence is None:
                 break
 
-            self._say(sentence)
-            spoken += 1
+            spoken += self._say(sentence)
 
         return spoken
 
@@ -234,6 +234,7 @@ class StreamingSpeaker:
             worker.join(timeout)
 
     def _discard_pending(self) -> None:
+        self._epoch += 1
         while True:
             try:
                 self._queue.get_nowait()
@@ -251,7 +252,7 @@ class StreamingSpeaker:
         if self._stopping.is_set():
             return
         try:
-            self._queue.put_nowait(sentence)
+            self._queue.put_nowait((self._epoch, sentence))
         except queue.Full:
             # Let the current queue drain without blocking the publisher.
             return
@@ -285,14 +286,26 @@ class StreamingSpeaker:
 
             self._say(sentence)
 
-    def _say(self, sentence: str) -> None:
+    def _say(self, queued: tuple[int, str]) -> bool:
+        epoch, sentence = queued
+
+        def current() -> bool:
+            return self._epoch == epoch
+
+        if not current():
+            return False
 
         try:
-            self.engine.speak(sentence)
+            guarded_speak = getattr(self.engine, "speak_if_current", None)
+            if guarded_speak is None:
+                self.engine.speak(sentence)
+            else:
+                guarded_speak(sentence, current)
         except Exception as error:
             # One failed sentence must not end the reply. The next one
             # may well succeed - a dropped packet is not a dead speaker.
             logger.warning("Streaming speech failed: %s", error)
+        return True
 
     def __repr__(self) -> str:
         return f"StreamingSpeaker(queued={self._queue.qsize()})"

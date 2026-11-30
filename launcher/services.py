@@ -797,7 +797,8 @@ def _build_stt(config: dict, bus):
         settings,
     )
 
-    microphone = create_microphone(voice.get("microphone") or {})
+    microphone_settings = voice.get("microphone") or {}
+    microphone = create_microphone(microphone_settings)
 
     phrase = (settings.get("wake_word") or "").strip()
 
@@ -807,6 +808,7 @@ def _build_stt(config: dict, bus):
         events=bus,
         wake_word=KeywordWakeWord([phrase]) if phrase else None,
         record_seconds=settings.get("record_seconds", 5.0),
+        interrupt_threshold=microphone_settings.get("interrupt_threshold"),
     )
 
     if not engine.is_available():

@@ -209,6 +209,9 @@ class EdgeTTSProvider:
         worse than the failure mode of one extra spoken sentence.
         """
 
+        self.speak_if_current(text)
+
+    def speak_if_current(self, text: str, current=None) -> None:
         text = (text or "").strip()
 
         if not text:
@@ -216,10 +219,16 @@ class EdgeTTSProvider:
 
         self._cancelled.clear()
 
+        def should_play() -> bool:
+            return not self._cancelled.is_set() and (current is None or current())
+
+        if not should_play():
+            return
+
         path = self._temporary_file()
 
         try:
-            if self._cancelled.is_set():
+            if not should_play():
                 return
 
             self.synthesize(text, path)
@@ -227,11 +236,15 @@ class EdgeTTSProvider:
             # Synthesis is the long stage. A cancel that landed during it
             # means the audio is already unwanted, so it is dropped
             # rather than played to an empty room.
-            if self._cancelled.is_set():
+            if not should_play():
                 logger.debug("Speech cancelled before playback")
                 return
 
-            self.player.play(path)
+            guarded_play = getattr(self.player, "play_if_current", None)
+            if guarded_play is None:
+                self.player.play(path)
+            else:
+                guarded_play(path, should_play)
 
         finally:
             _remove(path)

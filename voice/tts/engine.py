@@ -21,7 +21,7 @@ that wants mood implements `set_pacing`; one that does not is never asked.
 from threading import RLock
 
 from core.logger import logger
-from events.types import MoodChangedEvent, ResponseEvent, SpeakingEvent
+from events.types import InputActivityStartedEvent, MoodChangedEvent, ResponseEvent, SpeakingEvent
 from voice.tts.pacing import pacing_for
 from voice.tts.provider import TTSProvider, is_provider_available
 
@@ -76,6 +76,9 @@ class TTSEngine:
         avatar never gets stuck in its speaking animation.
         """
 
+        return self.speak_if_current(text)
+
+    def speak_if_current(self, text: str, current=None) -> bool:
         if not self.enabled:
             return False
 
@@ -86,14 +89,22 @@ class TTSEngine:
 
         if self.streaming:
             with self._speech_lock:
-                return self._speak(text)
-        return self._speak(text)
+                return self._speak(text, current)
+        return self._speak(text, current)
 
-    def _speak(self, text: str) -> bool:
+    def _speak(self, text: str, current) -> bool:
+        if current is not None and not current():
+            return False
         self._emit(SpeakingEvent(text=text, active=True, voice=self._voice()))
 
         try:
-            self.provider.speak(text)
+            guarded_speak = getattr(self.provider, "speak_if_current", None)
+            if current is not None and guarded_speak is not None:
+                guarded_speak(text, current)
+            elif current is None or current():
+                self.provider.speak(text)
+            else:
+                return False
             return True
 
         except Exception as error:
@@ -179,6 +190,7 @@ class TTSEngine:
         self._releases = [
             bus.subscribe(ResponseEvent, self._on_response),
             bus.subscribe(MoodChangedEvent, self._on_mood),
+            bus.subscribe(InputActivityStartedEvent, self._on_input_activity),
         ]
 
         def detach() -> None:
@@ -211,6 +223,15 @@ class TTSEngine:
             speaker.enqueue_reply(event.text)
             return
         self.speak(event.text)
+
+    def _on_input_activity(self, _event: InputActivityStartedEvent) -> None:
+        if not self.enabled:
+            return
+        speaker = self._speaker
+        if speaker is not None:
+            speaker.cancel()
+        else:
+            self.stop()
 
     def _on_mood(self, event: MoodChangedEvent) -> None:
         """

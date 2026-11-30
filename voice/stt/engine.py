@@ -15,7 +15,7 @@ Three listening modes, all built on the same primitive:
 from typing import Callable, Protocol, runtime_checkable
 
 from core.logger import logger
-from events.types import ListeningEvent, TranscriptEvent
+from events.types import InputActivityStartedEvent, ListeningEvent, TranscriptEvent
 from voice.stt.microphone import (
     DEFAULT_RECORD_SECONDS,
     Microphone,
@@ -84,6 +84,7 @@ class SpeechToTextEngine:
         wake_word: WakeWord | None = None,
         record_seconds: float = DEFAULT_RECORD_SECONDS,
         enabled: bool = True,
+        interrupt_threshold: float | None = None,
     ):
 
         self.provider = provider
@@ -92,6 +93,14 @@ class SpeechToTextEngine:
         self.wake_word = wake_word
         self.record_seconds = record_seconds
         self.enabled = enabled
+        self.interrupt_threshold = (
+            float(interrupt_threshold)
+            if (
+                type(interrupt_threshold) in (float, int)
+                and 0 < interrupt_threshold <= 1
+            )
+            else None
+        )
 
         self._stop = False
 
@@ -164,7 +173,11 @@ class SpeechToTextEngine:
         self._emit(ListeningEvent(active=True))
 
         try:
-            audio = self.microphone.record(seconds)
+            activity_capture = getattr(self.microphone, "record_with_activity", None)
+            if activity_capture is not None and self.interrupt_threshold is not None:
+                audio = activity_capture(seconds, self.interrupt_threshold, self._input_activity)
+            else:
+                audio = self.microphone.record(seconds)
 
         except Exception as error:
             logger.warning("Recording failed: %s", error)
@@ -234,6 +247,9 @@ class SpeechToTextEngine:
         """Ask a running listen_continuous loop to finish its turn."""
 
         self._stop = True
+
+    def _input_activity(self, sample_offset: int) -> None:
+        self._emit(InputActivityStartedEvent(sample_offset=sample_offset))
 
     # ------------------------------------------------------------------
     # Internals

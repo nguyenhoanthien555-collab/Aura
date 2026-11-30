@@ -337,8 +337,13 @@ class CpalAudioPlayer:
         return bool(self._native.output_available())
 
     def play(self, path: str) -> None:
+        self.play_if_current(path)
+
+    def play_if_current(self, path: str, current=None) -> None:
         playback = self._native.Mp3Playback()
         with self._lock:
+            if current is not None and not current():
+                return
             if self._active is not None:
                 raise RuntimeError("A native audio clip is already playing")
             self._active = playback

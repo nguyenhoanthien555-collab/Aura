@@ -158,3 +158,13 @@ class CpalMicrophone:
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             logger.warning("Native microphone capture failed (%s)", type(error).__name__)
             return AudioChunk(data=b"")
+
+    def record_with_activity(self, seconds, threshold, on_activity) -> AudioChunk:
+        capture = getattr(self._native, "capture_pcm16_on_activity", None)
+        if capture is None:
+            return self.record(seconds)
+        try:
+            return AudioChunk(data=capture(seconds, threshold, on_activity))
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            logger.warning("Native microphone capture failed (%s)", type(error).__name__)
+            return AudioChunk(data=b"")

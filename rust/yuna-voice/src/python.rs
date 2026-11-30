@@ -21,11 +21,38 @@ fn capture_pcm16(py: Python<'_>, seconds: f64) -> PyResult<Bound<'_, PyBytes>> {
         .map_err(|_| PyValueError::new_err("invalid microphone duration"))?;
     let data = py
         .detach(|| wasapi::capture_default(duration).map(|samples| pcm16_le(&samples)))
-        .map_err(|error| match error {
-            wasapi::CaptureError::InvalidDuration => PyValueError::new_err(error.to_string()),
-            _ => PyRuntimeError::new_err("native microphone capture failed"),
-        })?;
+        .map_err(capture_failure)?;
     Ok(PyBytes::new(py, &data))
+}
+
+#[pyfunction]
+fn capture_pcm16_on_activity(
+    py: Python<'_>,
+    seconds: f64,
+    threshold: f32,
+    callback: Py<PyAny>,
+) -> PyResult<Bound<'_, PyBytes>> {
+    let duration = Duration::try_from_secs_f64(seconds)
+        .map_err(|_| PyValueError::new_err("invalid microphone duration"))?;
+    let data = py.detach(|| {
+        let mut notified = Ok(());
+        let pcm = wasapi::capture_on_activity(duration, threshold, |offset| {
+            notified = Python::attach(|attached| callback.call1(attached, (offset,)).map(drop));
+        })
+        .map_err(capture_failure)?;
+        notified?;
+        Ok::<_, PyErr>(pcm16_le(&pcm))
+    })?;
+    Ok(PyBytes::new(py, &data))
+}
+
+fn capture_failure(error: wasapi::CaptureError) -> PyErr {
+    match error {
+        wasapi::CaptureError::InvalidDuration | wasapi::CaptureError::InvalidThreshold => {
+            PyValueError::new_err(error.to_string())
+        }
+        _ => PyRuntimeError::new_err("native microphone capture failed"),
+    }
 }
 
 #[pyfunction]
@@ -82,6 +109,7 @@ impl Mp3Playback {
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(input_available, module)?)?;
     module.add_function(wrap_pyfunction!(capture_pcm16, module)?)?;
+    module.add_function(wrap_pyfunction!(capture_pcm16_on_activity, module)?)?;
     module.add_function(wrap_pyfunction!(output_available, module)?)?;
     module.add_class::<Mp3Playback>()
 }

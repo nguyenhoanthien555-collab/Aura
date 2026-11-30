@@ -87,6 +87,11 @@ impl WhisperPcm {
         self.samples.len() == self.limit
     }
 
+    #[cfg(windows)]
+    pub(crate) fn samples(&self) -> &[i16] {
+        &self.samples
+    }
+
     pub fn into_samples(self) -> Vec<i16> {
         self.samples
     }

@@ -2,6 +2,7 @@
 
 import os
 import sys
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,6 +11,13 @@ import pytest
 from voice.factory import create_microphone, create_tts_provider
 from voice.stt.microphone import CpalMicrophone, SystemMicrophone
 from voice.tts.audio import CpalAudioPlayer, NullAudioPlayer, SystemAudioPlayer, create_audio_player
+from events.bus import EventBus
+from events.types import (
+    InputActivityStartedEvent, ListeningEvent, ResponseEvent, StreamChunkEvent,
+    StreamFinishedEvent, StreamStartedEvent, TranscriptEvent,
+)
+from launcher.services import _build_stt
+from voice.tts.engine import TTSEngine
 
 
 def test_cpal_adapter_preserves_whisper_pcm_contract(monkeypatch):
@@ -61,6 +69,86 @@ def test_installed_windows_wheel_rejects_invalid_durations_before_capture():
     for seconds in [-1.0, 0.0, 30.1, float("nan"), float("inf")]:
         with pytest.raises(ValueError):
             native.capture_pcm16(seconds)
+    callback = Mock()
+    for threshold in [0.0, -0.1, 1.1, float("nan")]:
+        with pytest.raises(ValueError):
+            native.capture_pcm16_on_activity(0.1, threshold, callback)
+    callback.assert_not_called()
+
+
+def test_explicit_capture_stops_active_stream_before_transcription(monkeypatch):
+    bus = EventBus()
+    seen = []
+    bus.subscribe_all(seen.append)
+    played = []
+    playing = Event()
+    stopped = Event()
+    next_reply = Event()
+
+    def speak(text):
+        played.append(text)
+        if text.startswith("First"):
+            playing.set()
+            stopped.wait(2)
+        else:
+            next_reply.set()
+
+    tts = TTSEngine(SimpleNamespace(speak=speak, cancel=stopped.set), bus, streaming=True)
+    tts.attach(bus)
+
+    def capture(seconds, threshold, callback):
+        assert (seconds, threshold) == (0.25, 0.1)
+        assert playing.is_set() and not stopped.is_set()
+        callback(960)
+        assert stopped.is_set()
+        return b"\x24\x13\x00\x80"
+
+    def transcribe(audio):
+        assert stopped.is_set()
+        assert audio.data == b"\x24\x13\x00\x80"
+        return "Wait, Yuna"
+
+    native = SimpleNamespace(
+        input_available=lambda: True, capture_pcm16=Mock(),
+        capture_pcm16_on_activity=Mock(side_effect=capture),
+    )
+    monkeypatch.setitem(sys.modules, "yuna_voice_rs", native)
+    monkeypatch.setattr("voice.factory.create_stt_provider", lambda *_: SimpleNamespace(transcribe=transcribe))
+    stt = _build_stt({"voice": {
+        "stt": {"enabled": True, "record_seconds": 0.25},
+        "microphone": {"backend": "cpal", "interrupt_threshold": 0.1},
+    }}, bus)
+    native.capture_pcm16_on_activity.assert_not_called()
+
+    try:
+        bus.publish(StreamStartedEvent(stream_id="old"))
+        bus.publish(StreamChunkEvent(text="First sentence was ready for playback. ", stream_id="old"))
+        assert playing.wait(2)
+        bus.publish(StreamChunkEvent(text="This queued sentence must be abandoned. ", stream_id="old"))
+        assert stt.listen_once() == "Wait, Yuna"
+        bus.publish(StreamChunkEvent(text="This late sentence must also be abandoned. ", stream_id="old"))
+        bus.publish(StreamFinishedEvent(stream_id="old"))
+        bus.publish(ResponseEvent(text="This new reply can play."))
+        assert next_reply.wait(2)
+        assert played == ["First sentence was ready for playback.", "This new reply can play."]
+        capture_events = [event for event in seen if isinstance(event, (ListeningEvent, InputActivityStartedEvent, TranscriptEvent))]
+        assert capture_events == [
+            ListeningEvent(active=True), InputActivityStartedEvent(sample_offset=960),
+            ListeningEvent(active=False), TranscriptEvent(text="Wait, Yuna"),
+        ]
+    finally:
+        tts.detach()
+    native.capture_pcm16.assert_not_called()
+    assert bus.handler_count(InputActivityStartedEvent) == 0
+
+
+def test_cpal_optional_activity_capture_uses_legacy_wheel_when_unavailable():
+    recording = Mock(return_value=b"\x00\x01")
+    native = SimpleNamespace(capture_pcm16=recording)
+    onset = Mock()
+    assert CpalMicrophone(native).record_with_activity(0.25, 0.1, onset).data == b"\x00\x01"
+    recording.assert_called_once_with(0.25)
+    onset.assert_not_called()
 
 
 def test_edge_uses_native_output_with_existing_timeout_and_stop(monkeypatch):
