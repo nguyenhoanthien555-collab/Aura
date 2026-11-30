@@ -21,7 +21,7 @@ def model_events(log):
     ]
 
 
-def measure(binary, model_port, prompt_path, turns, *, cache):
+def measure(binary, model_port, prompt_path, turns, prompts, *, cache):
     settings = {
         "YUNA_LOCAL_PROVIDER_PORT": str(model_port),
         "YUNA_LOCAL_PROVIDER_MODEL": ALIAS,
@@ -33,9 +33,9 @@ def measure(binary, model_port, prompt_path, turns, *, cache):
     logs = []
     with server([binary], overrides=settings, log_on_failure=True, collect_log=logs.append) as port:
         # Prime the model and exercise the same handshake in both modes.
-        stream(port, VARIED_PROMPTS[0], expected_provider="local-openai")
+        stream(port, prompts[0], expected_provider="local-openai")
         for index in range(turns):
-            latency, reply = stream(port, VARIED_PROMPTS[index % len(VARIED_PROMPTS)], expected_provider="local-openai")
+            latency, reply = stream(port, prompts[index % len(prompts)], expected_provider="local-openai")
             hashes.append(hashlib.sha256(reply.encode("utf-8")).digest())
             for key, value in latency.items():
                 user_latency[key].append(value)
@@ -57,9 +57,11 @@ def main():
     parser.add_argument("gguf", type=Path)
     parser.add_argument("system_prompt", type=Path)
     parser.add_argument("--turns", type=int, default=24)
+    parser.add_argument("--repeat-one", action="store_true", help="Repeat one identical prompt in both modes")
     args = parser.parse_args()
-    if args.turns < len(VARIED_PROMPTS):
-        parser.error("Use at least one turn per benchmark prompt")
+    prompts = VARIED_PROMPTS[:1] if args.repeat_one else VARIED_PROMPTS
+    if args.turns < max(2, len(prompts)):
+        parser.error("Use at least two turns and include every benchmark prompt")
     model_port = choose_port()
     model = llama_command(args.llama_binary, args.gguf, model_port, cache_prompt=True)
     binary = args.rust_binary.resolve(strict=True)
@@ -67,13 +69,13 @@ def main():
     with server(model, log_on_failure=True, startup_timeout=25) as bound:
         assert bound == model_port
         wait_for_model(model_port)
-        off, off_replies = measure(binary, model_port, prompt, args.turns, cache=False)
-        on, on_replies = measure(binary, model_port, prompt, args.turns, cache=True)
+        off, off_replies = measure(binary, model_port, prompt, args.turns, prompts, cache=False)
+        on, on_replies = measure(binary, model_port, prompt, args.turns, prompts, cache=True)
     ratios = {metric: {statistic: round(off["latency"][metric][statistic] / value, 2)
                        for statistic, value in data.items() if value > 0}
               for metric, data in on["latency"].items()}
     print(json.dumps({
-        "turns_per_mode": args.turns, "distinct_prompts": len(VARIED_PROMPTS), "reply_digests_match": off_replies == on_replies,
+        "turns_per_mode": args.turns, "distinct_prompts": len(prompts), "reply_digests_match": off_replies == on_replies,
         "system_prompt_sha256": hashlib.sha256(prompt.read_bytes()).hexdigest(),
         "cache_off": off, "cache_on": on, "ratios": ratios,
     }, indent=2))

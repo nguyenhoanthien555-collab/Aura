@@ -322,7 +322,7 @@ Use `python -m scripts.benchmark_native_model_stages` with the Rust
 binary, llama.cpp binary, GGUF and a trusted system prompt to compare
 prefill, generation and client-visible latency with cache off and on.
 It requires matching reply digests and reports aggregate times and
-token counts.
+token counts. Add `--repeat-one` to report the exact-repeat workload.
 
 ## Standalone health and readiness
 
@@ -450,6 +450,9 @@ Run `python -m scripts.verify_full_android_bridge target/release/yuna-transport.
 to start FastAPI with a disposable configuration and an offline provider.
 The rehearsal checks every Android authorization response, readiness,
 authenticated chat and authenticated reads with all route options enabled.
+Add `--local-model-port <port> --local-model-alias <alias>` to send the
+test chat to an existing loopback OpenAI-compatible model with cache
+enabled through the Python Brain.
 
 ## Windows release candidate
 

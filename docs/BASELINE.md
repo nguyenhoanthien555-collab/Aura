@@ -175,9 +175,19 @@ questions, reply digests matched.
 
 The model reused 5,584–5,603 tokens with the cache enabled. Median
 generation time was 114.274 ms with cache disabled and 111.858 ms
-with cache enabled. An immediate repeat of one prompt recorded
-109.17× prefill speedup. The varied workload measured 51.05×
-median prefill and 44.06× median time to the first chunk.
+with cache enabled. The varied workload measured 51.05× median
+prefill and 44.06× median time to the first chunk.
+
+With the extracted Windows candidate `37abbc3`, an exact-repeat
+workload ran 12 turns per cache mode with matching reply digests.
+Median prefill went from 1,770.458 ms to 16.983 ms (104.25×).
+Client first-chunk median went from 1,777.964 ms to 23.123 ms
+(76.89×), with p95 from 3,133.645 ms to 23.927 ms (130.97×).
+Median generation remained near 65 ms. The exact-repeat workload
+had one distinct prompt. The varied workload above had six.
+Rerunning the exact-repeat command yielded 104.38× median prefill,
+77.54× median first chunk, and 128.48× p95 first chunk, with reply
+digests still equal.
 
 The memory rehearsal verified 1,052 row digests across 29 legacy tables,
 including repeat application of the additive index migration. With 400
@@ -249,3 +259,12 @@ reads for settings, memory and sync. The same release's transcript write
 rehearsal retained all 1,052 original rows in a database copy, and a
 separate additive index migration checked 29 tables and 106 schema
 objects and passed its repeat run.
+
+The Windows x64 release candidate bundles the executable and every
+native wheel with SHA-256 hashes. The extracted candidate passed
+the full-lifespan and durable notification smokes. The verifier
+rejected a copy with changed wheel bytes. The installed candidate
+wheels passed 178 contract tests in a dedicated virtual environment.
+The full-lifespan smoke also passed through the extracted bridge
+with the existing Python Brain configured for a real loopback Qwen3
+provider and prompt caching enabled.
