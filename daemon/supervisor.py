@@ -209,9 +209,14 @@ class AuraDaemon:
         try:
             decision = self.proactive_engine.tick()
             if decision and getattr(decision, "send", False):
-                detail = getattr(decision, "detail", "") or str(decision)
-                logger.info("[AuraDaemon] Proactive message generated: %s", detail)
-                if self.notifications_outbox is not None:
+                logger.info("[AuraDaemon] Proactive decision approved")
+                # A bus-backed engine publishes during tick. The explicit
+                # outbox is a fallback for engines without a bus.
+                if (
+                    self.notifications_outbox is not None
+                    and getattr(self.proactive_engine, "events", None) is None
+                ):
+                    detail = getattr(decision, "detail", "") or str(decision)
                     try:
                         from server.notifications import PendingNotification
                         self.notifications_outbox.add(

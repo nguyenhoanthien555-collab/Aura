@@ -635,6 +635,52 @@ def test_ticking_repeatedly_changes_nothing():
     assert events.events == []
 
 
+def test_daemon_publishes_one_notification_through_the_existing_bus():
+    from daemon.supervisor import AuraDaemon
+    from events.bus import EventBus
+    from server.notifications import NotificationOutbox
+
+    engine, _ = engine_at()
+    engine._last_user_message_at = NOW - timedelta(hours=9)
+    engine.events = EventBus()
+    outbox = NotificationOutbox()
+    outbox.attach(engine.events)
+    daemon = AuraDaemon(
+        proactive_engine=engine, notifications_outbox=outbox, proactive_interval=0.01,
+    )
+
+    daemon._step_proactive_worker()
+
+    messages = outbox.drain("test-device")
+    assert len(messages) == 1
+    assert messages[0].source == "proactive"
+    assert outbox.drain("test-device") == []
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_poll_ticks_only_without_the_active_daemon(running):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from server.runtime import ServerRuntime
+
+    engine = Mock()
+    engine.tick.return_value.as_dict.return_value = {"send": False}
+    runtime = SimpleNamespace(
+        services=SimpleNamespace(proactive=engine),
+        daemon=SimpleNamespace(is_running=running, proactive_engine=engine),
+    )
+
+    result = ServerRuntime.consider_proactive(runtime)
+
+    if running:
+        engine.tick.assert_not_called()
+        assert result is None
+    else:
+        engine.tick.assert_called_once_with()
+        assert result == {"send": False}
+
+
 def test_a_greeting_is_published_to_the_existing_transport():
 
     engine, events = engine_at()

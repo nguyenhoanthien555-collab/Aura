@@ -494,32 +494,18 @@ class ServerRuntime:
 
 
     def consider_proactive(self) -> dict | None:
-        """
-        Let the proactive engine consider speaking. Usually it won't.
-
-        Called from the notification poll, which is the only thing in this
-        deployment that runs on a schedule - and it is the *device's*
-        schedule, not the server's. The consequence is stated plainly in
-        `proactive/engine.py` and repeated here because it is the kind of
-        thing that gets forgotten: while nothing is polling, Aura cannot
-        consider speaking at all. A message that would have been sent at
-        03:00 to a phone that is not polling is never sent, not sent late.
-
-        Safe to call on every poll. Every call runs the full decision and
-        policy path, so a client polling every five seconds sees exactly
-        what a client polling every five minutes sees.
-
-        Returns the decision as a dict for the response, or None when
-        proactive messaging is not wired up at all. A failure here must
-        not fail the poll: a device collecting its notifications is doing
-        something useful even if the decision path is broken.
-        """
-
-        if self.services.proactive is None:
+        """Evaluate proactive policy on poll when the daemon is unavailable."""
+        engine = self.services.proactive
+        if engine is None:
             return None
-
+        if (
+            self.daemon is not None
+            and self.daemon.proactive_engine is engine
+            and self.daemon.is_running
+        ):
+            return None
         try:
-            return self.services.proactive.tick().as_dict()
+            return engine.tick().as_dict()
         except Exception as error:
             logger.warning("Proactive tick failed: %s", error)
             return None
