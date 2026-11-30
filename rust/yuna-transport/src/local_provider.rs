@@ -417,6 +417,20 @@ impl Provider for LocalProvider {
         }
     }
 
+    fn readiness(&self) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async move {
+            self.client
+                .get(format!("{}/health", self.base_url))
+                .send()
+                .await
+                .is_ok_and(|response| response.status() == reqwest::StatusCode::OK)
+        })
+    }
+
+    fn supports_vision(&self) -> bool {
+        self.vision
+    }
+
     fn stream(&self, turn: Turn) -> ChunkStream {
         let client = self.client.clone();
         let base = self.base_url.clone();

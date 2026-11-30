@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod fixture;
+mod health;
 mod legacy_context;
 pub mod local_provider;
 mod protocol;
@@ -69,6 +70,14 @@ pub struct ProviderIdentity<'a> {
 pub trait Provider: Send + Sync + 'static {
     fn identity(&self) -> ProviderIdentity<'_>;
     fn stream(&self, turn: Turn) -> ChunkStream;
+
+    fn readiness(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(std::future::ready(true))
+    }
+
+    fn supports_vision(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +118,8 @@ pub struct Transport {
     fallback: Option<Arc<dyn Provider>>,
     legacy_transcript: Option<Arc<LegacyTranscript>>,
     slots: Arc<Semaphore>,
+    probe_slots: Arc<Semaphore>,
+    started: Instant,
     shutdown: CancellationToken,
     sessions: Arc<SessionTurns>,
 }
@@ -121,6 +132,8 @@ impl Transport {
         );
         Self {
             slots: Arc::new(Semaphore::new(config.max_concurrent_turns as usize)),
+            probe_slots: Arc::new(Semaphore::new(2)),
+            started: Instant::now(),
             sessions: Arc::new(SessionTurns::new(config.retain_history)),
             config: Arc::new(config),
             provider,
@@ -158,6 +171,8 @@ impl Transport {
 
     pub fn router(&self) -> Router {
         Router::new()
+            .route("/api/health", get(health::liveness))
+            .route("/api/ready", get(health::readiness))
             .route("/api/chat", post(chat))
             .route("/api/chat/stream", get(websocket::upgrade))
             .layer(DefaultBodyLimit::max(MAX_INPUT_BYTES))
@@ -331,12 +346,7 @@ fn capacity_exhausted() -> Response {
 
 async fn chat(State(state): State<Transport>, request: Request) -> Response {
     if let Err(reason) = state.authenticate(request.headers(), None) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            Json(json!({"detail": reason})),
-        )
-            .into_response();
+        return unauthorized(reason);
     }
     let Ok(_permit) = state.slots.try_acquire() else {
         return capacity_exhausted();
@@ -406,6 +416,15 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
             }
         }
     }.instrument(span).await
+}
+
+fn unauthorized(reason: &'static str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        Json(json!({"detail": reason})),
+    )
+        .into_response()
 }
 
 fn invalid_input(code: &'static str) -> Response {

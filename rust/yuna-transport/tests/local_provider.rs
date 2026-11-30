@@ -15,6 +15,90 @@ use yuna_transport::{
     AppConfig, Provider, ProviderFailure, Transport, Turn, local_provider::LocalProvider,
 };
 
+async fn probe(app: &Router, path: &str, auth: Option<&str>) -> (StatusCode, Value) {
+    let mut request = Request::builder().uri(path);
+    if let Some(auth) = auth {
+        request = request.header(header::AUTHORIZATION, auth);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn native_health_authenticates_and_readiness_follows_local_provider_health() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let primary_healthy = Arc::new(AtomicBool::new(false));
+    let upstream_status = Arc::clone(&primary_healthy);
+    let primary = Router::new().route(
+        "/health",
+        axum::routing::get(move || {
+            let status = Arc::clone(&upstream_status);
+            async move {
+                if status.load(Ordering::Relaxed) {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }
+        }),
+    );
+    let (provider, model) = provider_with_vision(primary, true).await;
+    let transport = Transport::new(
+        AppConfig {
+            auth_token: Some("fixture-token".into()),
+            ..AppConfig::default()
+        },
+        provider.clone(),
+    );
+    let app = transport.router();
+    assert_eq!(
+        probe(&app, "/api/health", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (code, health) = probe(&app, "/api/health", Some("Bearer fixture-token")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(health["status"], "healthy");
+    assert_eq!(health["runtime"]["vision"], "enabled");
+    assert!(health["uptime_seconds"].as_f64().unwrap() >= 0.0);
+    let (status, ready) = probe(&app, "/api/ready", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        ready,
+        json!({"ready": false, "llm_provider": "unknown", "problems": ["language model provider unavailable"]})
+    );
+
+    let fallback = Router::new().route("/health", axum::routing::get(|| async { StatusCode::OK }));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fallback_model =
+        tokio::spawn(async move { axum::serve(listener, fallback).await.unwrap() });
+    let fallback = Arc::new(
+        provider
+            .secondary(port, "fixture-secret-model-name".into())
+            .unwrap(),
+    );
+    let app = transport.with_fallback(fallback).router();
+    let (status, ready) = probe(&app, "/api/ready", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ready,
+        json!({"ready": true, "llm_provider": "local-openai-fallback", "problems": []})
+    );
+    primary_healthy.store(true, Ordering::Relaxed);
+    let (status, ready) = probe(&app, "/api/ready", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ready["llm_provider"], "local-openai");
+    model.abort();
+    fallback_model.abort();
+}
+
 async fn provider(app: Router) -> (Arc<LocalProvider>, tokio::task::JoinHandle<()>) {
     provider_with_vision(app, false).await
 }

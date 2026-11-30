@@ -66,6 +66,12 @@ fast fixture did not exhaust Rust's eight-turn capacity. The Rust
 transport tests separately hold active slots open to verify admission
 rejection. Windows CPU accounting is coarse in short intervals.
 
+A follow-up after the performance changes ran 100 requests per client
+with the deterministic fixture. At 16 concurrent clients, each server
+returned 1,600 successful replies. FastAPI p95 was 17.006 ms and Rust p95
+was 15.989 ms. Idle working sets were 64.54 MiB and 6.18 MiB,
+respectively. This run excluded model inference.
+
 A separate inference comparison used the same Qwen3 4B GGUF, llama.cpp
 b12774 Vulkan backend, sampling settings and Python Brain prompt through
 both direct FastAPI and the Rust bridge. Reply digests matched in every

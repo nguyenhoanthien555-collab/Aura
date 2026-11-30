@@ -275,3 +275,14 @@ Use `python -m scripts.benchmark_native_prefix` with the Rust binary,
 llama.cpp binary, GGUF and one system prompt file to measure the first
 native WebSocket reply. Each sample uses a fresh local model server.
 The report includes Rust process startup and verifies reply digests.
+
+## Standalone health and readiness
+
+`GET /api/health` uses the same bearer authentication as chat and
+returns the Android health fields. `GET /api/ready` is a separate
+unauthenticated probe. In local mode it queries the model server's
+loopback `/health` endpoint with a two-second deadline. A configured
+fallback can satisfy readiness when the primary is unavailable. These
+probes have separate capacity from chat. In fixture and hosted modes,
+readiness reports whether the provider was configured and instantiated.
+No hosted inference request is made for a readiness probe.
