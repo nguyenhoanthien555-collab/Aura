@@ -269,6 +269,31 @@ inference. The default build and production provider routing are unchanged.
 The cloud feature tests use a synthetic key and an SSE fixture on
 loopback. They require no Groq account or network calls to the provider.
 
+## Optional Gemini preview
+
+Build with `cargo build --locked -p yuna-transport --features cloud-gemini`.
+Set `YUNA_GEMINI_MODEL`, `GEMINI_API_KEY` and a distinct
+`YUNA_TRANSPORT_TOKEN` to serve the existing REST and WebSocket chat
+routes on loopback. This is a separate mode from local inference,
+Groq, and the FastAPI relay. The Google API key travels in a sensitive
+header to the fixed Gemini HTTPS endpoint.
+
+Use `YUNA_GEMINI_SYSTEM_PROMPT_FILE` to load the editable system prompt,
+`YUNA_GEMINI_HISTORY=1` to keep bounded per-session text history in
+memory, and `YUNA_GEMINI_VISION=1` for JPEG and PNG on a model that
+supports images. Only the current turn's validated image is sent.
+Readiness reports configuration. Text streams complete on Gemini
+finish reasons and suppress thought parts and function calls.
+
+To use a loopback fallback before any reply is emitted, also set
+`YUNA_GEMINI_FALLBACK_LOCAL_PORT` and `YUNA_GEMINI_FALLBACK_LOCAL_MODEL`.
+The fallback gets the same system prompt, supported vision and bounded
+history. Provider content blocks and unsupported frames are terminal.
+
+The Windows release candidate includes both hosted adapters via
+`cloud-providers`. Local wire fixtures cover Gemini without an API key.
+The wire format follows the [Gemini generate content API](https://ai.google.dev/api/generate-content).
+
 ## Reuse a local model's prompt prefix
 
 For llama.cpp, set `YUNA_LOCAL_PROVIDER_CACHE_PROMPT=1` for the native

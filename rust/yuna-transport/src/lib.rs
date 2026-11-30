@@ -2,6 +2,8 @@
 
 pub mod bridge;
 pub mod fixture;
+#[cfg(feature = "cloud-gemini")]
+pub mod gemini_provider;
 mod health;
 mod legacy_context;
 pub mod local_provider;
@@ -87,6 +89,7 @@ pub enum ProviderFailure {
     Unsupported,
     ContextLimit,
     InvalidImage,
+    Blocked,
 }
 
 pub struct AppConfig {
@@ -333,6 +336,7 @@ enum TurnFailure {
     InvalidImage,
     Interrupted,
     Storage,
+    Blocked,
 }
 
 impl From<ProviderFailure> for TurnFailure {
@@ -343,6 +347,7 @@ impl From<ProviderFailure> for TurnFailure {
             ProviderFailure::Unsupported => Self::Unsupported,
             ProviderFailure::ContextLimit => Self::ContextLimit,
             ProviderFailure::InvalidImage => Self::InvalidImage,
+            ProviderFailure::Blocked => Self::Blocked,
         }
     }
 }
@@ -374,6 +379,11 @@ impl TurnFailure {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_image",
                 "Use a supported JPEG or PNG image within the upload limits.",
+            ),
+            Self::Blocked => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "content_blocked",
+                "The provider blocked this request or response.",
             ),
             Self::Interrupted => (
                 StatusCode::CONFLICT,

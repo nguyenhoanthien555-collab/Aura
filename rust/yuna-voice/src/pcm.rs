@@ -87,7 +87,7 @@ impl WhisperPcm {
         self.samples.len() == self.limit
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "wasapi"))]
     pub(crate) fn samples(&self) -> &[i16] {
         &self.samples
     }

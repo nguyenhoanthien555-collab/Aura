@@ -131,7 +131,7 @@ impl LocalProvider {
     }
 }
 
-fn read_system_prompt(source: impl Read) -> io::Result<Arc<str>> {
+pub(crate) fn read_system_prompt(source: impl Read) -> io::Result<Arc<str>> {
     let mut text = String::new();
     let bytes = source
         .take(MAX_SYSTEM_PROMPT_BYTES + 1)
@@ -350,8 +350,25 @@ fn user_content<'a>(
     context: &Map<String, Value>,
     vision_enabled: bool,
 ) -> Result<Content<'a>, ProviderFailure> {
-    let Some(image) = context.get("image").filter(|image| !image.is_null()) else {
+    let Some((mime, encoded)) = inline_image(context, vision_enabled)? else {
         return Ok(Content::Text(text));
+    };
+    Ok(Content::Vision([
+        ContentPart::Text { text },
+        ContentPart::ImageUrl {
+            image_url: ImageUrl {
+                url: format!("data:{mime};base64,{encoded}"),
+            },
+        },
+    ]))
+}
+
+pub(crate) fn inline_image(
+    context: &Map<String, Value>,
+    vision_enabled: bool,
+) -> Result<Option<(&str, &str)>, ProviderFailure> {
+    let Some(image) = context.get("image").filter(|image| !image.is_null()) else {
+        return Ok(None);
     };
     if !vision_enabled {
         return Err(ProviderFailure::Unsupported);
@@ -384,14 +401,7 @@ fn user_content<'a>(
     {
         return Err(ProviderFailure::InvalidImage);
     }
-    Ok(Content::Vision([
-        ContentPart::Text { text },
-        ContentPart::ImageUrl {
-            image_url: ImageUrl {
-                url: format!("data:{mime};base64,{encoded}"),
-            },
-        },
-    ]))
+    Ok(Some((mime, encoded)))
 }
 
 #[derive(Deserialize)]
@@ -468,11 +478,41 @@ async fn classify_bad_request(response: &mut reqwest::Response) -> ProviderFailu
     ProviderFailure::Unavailable
 }
 
-fn body_failure(error: reqwest::Error) -> ProviderFailure {
+pub(crate) fn body_failure(error: reqwest::Error) -> ProviderFailure {
     if error.is_timeout() {
         ProviderFailure::Timeout
     } else {
         ProviderFailure::Unavailable
+    }
+}
+
+pub(crate) fn sse_events(
+    response: reqwest::Response,
+) -> impl futures_util::Stream<Item = Result<String, ProviderFailure>> {
+    async_stream::try_stream! {
+        let mime = response.headers().get(reqwest::header::CONTENT_TYPE)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.split(';').next());
+        if !mime.is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream")) {
+            Err(ProviderFailure::Unavailable)?;
+        }
+        let mut bytes = 0;
+        let source = response.bytes_stream().map(move |chunk| {
+            let chunk = chunk.map_err(body_failure)?;
+            bytes += chunk.len();
+            if bytes > MAX_SSE_BYTES {
+                return Err(ProviderFailure::Unavailable);
+            }
+            Ok(chunk)
+        });
+        let mut events = source.eventsource();
+        while let Some(event) = events.next().await {
+            let event = event.map_err(|error| match error {
+                eventsource_stream::EventStreamError::Transport(error) => error,
+                _ => ProviderFailure::Unavailable,
+            })?;
+            yield event.data;
+        }
     }
 }
 
@@ -538,35 +578,16 @@ fn completion_stream(request: reqwest::RequestBuilder, local_timing: bool) -> Ch
                 status if !status.is_success() => Err(ProviderFailure::Unavailable)?,
                 _ => {}
             }
-            let mime = response.headers().get(reqwest::header::CONTENT_TYPE)
-                .and_then(|header| header.to_str().ok())
-                .and_then(|header| header.split(';').next());
-            if !mime.is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream")) {
-                Err(ProviderFailure::Unavailable)?;
-            }
-            let mut bytes = 0;
-            let source = response.bytes_stream().map(move |chunk| {
-                let chunk = chunk.map_err(body_failure)?;
-                bytes += chunk.len();
-                if bytes > MAX_SSE_BYTES {
-                    return Err(ProviderFailure::Unavailable);
-                }
-                Ok(chunk)
-            });
-            let mut events = source.eventsource();
             let mut timing: Option<LocalTiming> = None;
-            while let Some(event) = events.next().await {
-                let event = event.map_err(|error| match error {
-                    eventsource_stream::EventStreamError::Transport(error) => error,
-                    _ => ProviderFailure::Unavailable,
-                })?;
-                if event.data.trim() == "[DONE]" {
+            for await data in sse_events(response) {
+                let data = data?;
+                if data.trim() == "[DONE]" {
                     if let Some(timing) = timing {
                         timing.log();
                     }
                     return;
                 }
-                let completion: Completion = serde_json::from_str(&event.data)
+                let completion: Completion = serde_json::from_str(&data)
                     .map_err(|_| ProviderFailure::Unavailable)?;
                 if local_timing
                     && let Some(value) = completion.timings
@@ -589,6 +610,19 @@ fn completion_stream(request: reqwest::RequestBuilder, local_timing: bool) -> Ch
             // An EOF without the terminator could be a lost model connection.
             Err(ProviderFailure::Unavailable)?;
     })
+}
+
+#[cfg(any(feature = "cloud-groq", feature = "cloud-gemini"))]
+pub(crate) fn cloud_client() -> io::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .https_only(true)
+        .tls_backend_native()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(io::Error::other)
 }
 
 /// Text-only hosted preview. The configured key is sent only to Groq.
@@ -623,15 +657,7 @@ impl GroqProvider {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid Groq API key format")
             })?;
         authorization.set_sensitive(true);
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .tls_backend_native()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(io::Error::other)?;
+        let client = cloud_client()?;
         Ok(Self {
             client,
             authorization,

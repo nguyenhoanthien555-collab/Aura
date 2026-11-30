@@ -6,6 +6,8 @@ publish.workspace = true
 
 [features]
 cloud-groq = ["reqwest/native-tls"]
+cloud-gemini = ["reqwest/native-tls"]
+cloud-providers = ["cloud-groq", "cloud-gemini"]
 
 [dependencies]
 async-stream = "0.3"

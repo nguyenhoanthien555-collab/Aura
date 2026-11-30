@@ -233,7 +233,7 @@ bridge continues to call FastAPI for the underlying services.
 | Phase | Verified | Pending for production migration |
 | --- | --- | --- |
 | Foundation | Native streaming, temporal and sync wheels, contract tests, CI definitions | Release integration against the owner's current working tree |
-| Runtime and Brain | All Android HTTP operations declared in the bridge, chat relay, health and readiness, native Qwen3 and SmolVLM, context limits, failover, prefix caching | Whole-client deployment rehearsal, live provider parity and full Python Brain behavior, including tools and persistent writes |
+| Runtime and Brain | All Android HTTP operations declared in the bridge, chat relay, health and readiness, native Qwen3 and SmolVLM, Groq and Gemini wire fixtures, context limits, failover, prefix caching | Physical Android deployment rehearsal, live hosted-provider parity and full Python Brain behavior, including tools and persistent writes |
 | Memory | Additive migration rehearsal, hybrid retrieval with Python fallback, opt-in atomic native transcript completion | Applying the index to deployment data, real embedding quality and parity for the remaining production memory writes |
 | Autonomy | Leased notification delivery, bounded scheduler, atomic send history, process-exit recovery, optional persistent simulated routine, Android API 35 emulator delivery | Physical-device notification acceptance, long-running soak and richer simulated activities |
 | Voice | Windows PCM conversion and output, streaming sentences, activity-driven interruption during manual capture | Physical input, echo cancellation, continuous duplex and a matched provider/hardware run |
@@ -268,3 +268,9 @@ wheels passed 178 contract tests in a dedicated virtual environment.
 The full-lifespan smoke also passed through the extracted bridge
 with the existing Python Brain configured for a real loopback Qwen3
 provider and prompt caching enabled.
+
+The optional Gemini adapter passed native HTTP/SSE wire fixtures
+for role and image serialization, thought suppression, terminal
+errors, and pre-output fallback. The Windows release passed
+static health and six CLI configuration rejection checks. These
+checks used synthetic keys. Live Gemini inference remains open.

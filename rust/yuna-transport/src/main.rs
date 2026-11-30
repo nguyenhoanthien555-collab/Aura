@@ -41,6 +41,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
         bridge_option("YUNA_TRANSPORT_ANDROID_DEVICE", bridge_port.is_some())?;
     let groq_model = optional_env("YUNA_GROQ_MODEL")?;
     let groq_prompt = env::var_os("YUNA_GROQ_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    let gemini_model = optional_env("YUNA_GEMINI_MODEL")?;
+    let gemini_prompt = env::var_os("YUNA_GEMINI_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    let gemini_history = gemini_option("YUNA_GEMINI_HISTORY", gemini_model.is_some())?;
+    let gemini_vision = gemini_option("YUNA_GEMINI_VISION", gemini_model.is_some())?;
+    let gemini_fallback = match (
+        optional_env("YUNA_GEMINI_FALLBACK_LOCAL_PORT")?,
+        optional_env("YUNA_GEMINI_FALLBACK_LOCAL_MODEL")?,
+    ) {
+        (None, None) => None,
+        (Some(port), Some(model)) if gemini_model.is_some() => Some((port.parse::<u16>()?, model)),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Gemini fallback requires Gemini mode and both local fallback settings",
+            )
+            .into());
+        }
+    };
+    if gemini_prompt.is_some() && gemini_model.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Gemini system prompt requires YUNA_GEMINI_MODEL",
+        )
+        .into());
+    }
     if groq_prompt.is_some() && groq_model.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -136,12 +161,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         || vision
         || legacy_transcript.is_some()
         || retain_history;
-    if (bridge_port.is_some() && (local_options || groq_model.is_some()))
-        || (groq_model.is_some() && local_options)
-    {
+    let modes = [
+        bridge_port.is_some(),
+        local_options,
+        groq_model.is_some(),
+        gemini_model.is_some(),
+    ];
+    if modes.into_iter().filter(|enabled| *enabled).count() > 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "select one of FastAPI bridge, local inference, or Groq",
+            "select one of FastAPI bridge, local inference, Groq, or Gemini",
         )
         .into());
     }
@@ -199,9 +228,30 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let config = AppConfig {
         auth_token,
-        retain_history,
+        retain_history: retain_history || gemini_history,
         ..AppConfig::default()
     };
+    if let Some(model) = gemini_model {
+        #[cfg(feature = "cloud-gemini")]
+        return serve_gemini(
+            listener,
+            config,
+            model,
+            gemini_prompt,
+            gemini_vision,
+            gemini_fallback,
+        )
+        .await;
+        #[cfg(not(feature = "cloud-gemini"))]
+        {
+            let _ = (model, gemini_vision, gemini_fallback);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Gemini requires the cloud-gemini build feature",
+            )
+            .into());
+        }
+    }
     if let Some(model) = groq_model {
         #[cfg(feature = "cloud-groq")]
         return serve_groq(listener, config, model, groq_prompt).await;
@@ -344,6 +394,74 @@ async fn serve_groq(
         .serve(listener, stop())
         .await?;
     Ok(())
+}
+
+#[cfg(feature = "cloud-gemini")]
+async fn serve_gemini(
+    listener: TcpListener,
+    config: AppConfig,
+    model: String,
+    prompt: Option<PathBuf>,
+    vision: bool,
+    fallback: Option<(u16, String)>,
+) -> Result<(), Box<dyn Error>> {
+    use yuna_transport::gemini_provider::GeminiProvider;
+
+    let token = config.auth_token.as_ref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Gemini requires YUNA_TRANSPORT_TOKEN",
+        )
+    })?;
+    let key = optional_env("GEMINI_API_KEY")?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Gemini requires GEMINI_API_KEY",
+        )
+    })?;
+    if *token == key {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "configure a transport token distinct from the Gemini API key",
+        )
+        .into());
+    }
+    let provider = GeminiProvider::new(model, &key)?.with_vision(vision);
+    let provider = match prompt.as_deref() {
+        Some(path) => provider.with_system_prompt_file(path)?,
+        None => provider,
+    };
+    let address = listener.local_addr()?;
+    let mut transport = Transport::new(config, Arc::new(provider));
+    if let Some((port, fallback_model)) = fallback {
+        if port == address.port() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transport and fallback ports must differ",
+            )
+            .into());
+        }
+        let local = LocalProvider::new(port, fallback_model)?.with_vision(vision);
+        let local = match prompt.as_deref() {
+            Some(path) => local.with_system_prompt_file(path)?,
+            None => local,
+        };
+        transport = transport.with_fallback(Arc::new(local));
+    }
+    tracing::info!(%address, provider = "gemini", "chat transport listening");
+    transport.serve(listener, stop()).await?;
+    Ok(())
+}
+
+fn gemini_option(name: &str, gemini_enabled: bool) -> io::Result<bool> {
+    match optional_env(name)?.as_deref() {
+        None | Some("0") => Ok(false),
+        Some("1") if gemini_enabled => Ok(true),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} requires Gemini mode and a value of 0 or 1"),
+        )),
+    }
 }
 
 fn bridge_option(name: &str, bridge_enabled: bool) -> io::Result<bool> {

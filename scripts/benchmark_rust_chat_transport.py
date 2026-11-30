@@ -70,6 +70,13 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False,
         env.pop("YUNA_GROQ_MODEL", None)
         env.pop("YUNA_GROQ_SYSTEM_PROMPT_FILE", None)
         env.pop("GROQ_API_KEY", None)
+        env.pop("YUNA_GEMINI_MODEL", None)
+        env.pop("YUNA_GEMINI_SYSTEM_PROMPT_FILE", None)
+        env.pop("YUNA_GEMINI_HISTORY", None)
+        env.pop("YUNA_GEMINI_VISION", None)
+        env.pop("YUNA_GEMINI_FALLBACK_LOCAL_PORT", None)
+        env.pop("YUNA_GEMINI_FALLBACK_LOCAL_MODEL", None)
+        env.pop("GEMINI_API_KEY", None)
         if upstream_port is not None:
             env["YUNA_TRANSPORT_UPSTREAM_PORT"] = str(upstream_port)
         env.update(overrides or {})
