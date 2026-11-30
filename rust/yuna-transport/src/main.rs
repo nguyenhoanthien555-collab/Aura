@@ -77,6 +77,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let legacy_transcript = env::var_os("YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB").map(PathBuf::from);
+    let write_transcript = match optional_env("YUNA_LOCAL_PROVIDER_WRITE_TRANSCRIPT")?.as_deref() {
+        None | Some("0") => false,
+        Some("1") if legacy_transcript.is_some() => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transcript writes require YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB",
+            )
+            .into());
+        }
+    };
     let retain_history = match optional_env("YUNA_LOCAL_PROVIDER_HISTORY")?.as_deref() {
         None | Some("0") => false,
         Some("1") => true,
@@ -236,7 +247,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         transport = transport.with_fallback(fallback);
     }
     if let Some(path) = legacy_transcript {
-        transport = transport.with_legacy_transcript(&path).await?;
+        transport = if write_transcript {
+            transport.with_persisted_transcript(&path).await?
+        } else {
+            transport.with_legacy_transcript(&path).await?
+        };
     }
     tracing::info!(%address, provider = provider_id, "chat transport listening");
     transport.serve(listener, stop()).await?;

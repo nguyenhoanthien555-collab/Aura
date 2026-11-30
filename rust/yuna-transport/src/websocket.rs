@@ -20,7 +20,6 @@ use tracing::Instrument;
 use crate::protocol::{
     ChatInput, Event, Frame, MAX_INPUT_BYTES, SocketQuery, Turn, new_id, supplied_id,
 };
-use crate::session_turns::TurnLease;
 use crate::{Reply, Transport, TurnFailure, capacity_exhausted, invalid_input};
 
 type Writer = SplitSink<WebSocket, Message>;
@@ -111,30 +110,70 @@ async fn handle(socket: WebSocket, state: Transport, session_id: String, message
         }
     };
     let (turn, lease) = state.begin_turn(turn);
-    tokio::select! {
+    let saved_input = state.transcript_writer.is_some().then(|| turn.text.clone());
+    let deadline = Instant::now() + state.config.turn_timeout;
+    let (reply, mut failure) = tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => return,
-        _ = lease.superseded() => {}
+        _ = lease.superseded() => (Reply::default(), Some(TurnFailure::Interrupted)),
         control = receive_control(&mut reader) => {
             if matches!(control, Control::Disconnect) {
                 return;
             }
+            (Reply::default(), Some(TurnFailure::Interrupted))
         }
-        done = stream(&mut writer, &state, turn, &lease, &session_id, &message_id, received) => {
-            if done { close(&mut writer, &state).await; }
-            return;
+        outcome = stream(&mut writer, &state, turn, &session_id, &message_id, received, deadline) => {
+            let Some(outcome) = outcome else { return; };
+            outcome
+        }
+    };
+    if failure.is_none() {
+        failure = state
+            .finish_turn(
+                &lease,
+                &session_id,
+                saved_input.as_deref(),
+                &reply.text,
+                deadline,
+            )
+            .await
+            .err();
+    }
+    let elapsed_seconds = received.elapsed().as_secs_f64();
+    let event = match failure {
+        Some(TurnFailure::Interrupted) => Event::Interrupted {
+            message: "The chat turn was interrupted.",
+        },
+        Some(failure) => {
+            let (_, code, message) = failure.response();
+            let error = if code == "chat_failed" {
+                "stream_failed"
+            } else {
+                code
+            };
+            tracing::info!(error, chunks = reply.chunks, "chat ended");
+            Event::Error {
+                error,
+                message: Some(message),
+                chunks_sent: Some(reply.chunks),
+                elapsed_seconds: Some(elapsed_seconds),
+            }
+        }
+        None => {
+            tracing::info!(chunks = reply.chunks, elapsed_seconds, "chat complete");
+            Event::Complete {
+                elapsed_seconds,
+                first_chunk_seconds: reply.first_chunk_seconds,
+                total_chunks: reply.chunks,
+                text: &reply.text,
+                provider: state.provider_identity(reply.provider).id,
+            }
         }
     };
     terminal(
         &mut writer,
         &state,
-        Frame::new(
-            &session_id,
-            &message_id,
-            Event::Interrupted {
-                message: "The chat turn was interrupted.",
-            },
-        ),
+        Frame::new(&session_id, &message_id, event),
     )
     .await;
 }
@@ -181,15 +220,14 @@ async fn stream(
     writer: &mut (impl Sink<Message> + Unpin),
     state: &Transport,
     turn: Turn,
-    lease: &TurnLease,
     session_id: &str,
     message_id: &str,
     received: Instant,
-) -> bool {
-    let deadline = Instant::now() + state.config.turn_timeout;
+    deadline: Instant,
+) -> Option<(Reply, Option<TurnFailure>)> {
     let started = Frame::new(session_id, message_id, Event::Started);
     if !send(writer, &started, write_deadline(state, deadline)).await {
-        return false;
+        return None;
     }
     let mut reply = Reply::default();
     let mut fragments = state.routed_stream(turn, deadline);
@@ -212,45 +250,14 @@ async fn stream(
                     },
                 );
                 if !send(writer, &frame, write_deadline(state, deadline)).await {
-                    return false;
+                    return None;
                 }
             }
             Ok(None) => {}
             Err(error) => break Some(error),
         }
     };
-    drop(fragments);
-    let elapsed_seconds = received.elapsed().as_secs_f64();
-    let event = if let Some(failure) = failure {
-        let (_, code, message) = failure.response();
-        let error = if code == "chat_failed" {
-            "stream_failed"
-        } else {
-            code
-        };
-        tracing::info!(error, chunks = reply.chunks, "chat ended");
-        Event::Error {
-            error,
-            message: Some(message),
-            chunks_sent: Some(reply.chunks),
-            elapsed_seconds: Some(elapsed_seconds),
-        }
-    } else if lease.finish(&reply.text) {
-        tracing::info!(chunks = reply.chunks, elapsed_seconds, "chat complete");
-        Event::Complete {
-            elapsed_seconds,
-            first_chunk_seconds: reply.first_chunk_seconds,
-            total_chunks: reply.chunks,
-            text: &reply.text,
-            provider: state.provider_identity(reply.provider).id,
-        }
-    } else {
-        Event::Interrupted {
-            message: "The chat turn was interrupted.",
-        }
-    };
-    let end = Frame::new(session_id, message_id, event);
-    send(writer, &end, Instant::now() + state.config.write_timeout).await
+    Some((reply, failure))
 }
 
 fn write_deadline(state: &Transport, turn_deadline: Instant) -> Instant {
@@ -333,18 +340,20 @@ mod tests {
         }));
         let request: ChatInput = serde_json::from_str(r#"{"message":"test"}"#).unwrap();
         let turn = request.ws("session".into(), "message".into()).ok().unwrap();
-        let (turn, lease) = state.begin_turn(turn);
+        let (turn, _lease) = state.begin_turn(turn);
+        let received = Instant::now();
         assert!(
-            !stream(
+            stream(
                 &mut sink,
                 &state,
                 turn,
-                &lease,
                 "session",
                 "message",
-                Instant::now()
+                received,
+                received + state.config.turn_timeout,
             )
             .await
+            .is_none()
         );
         assert_eq!(polls.load(Ordering::Relaxed), 1);
     }

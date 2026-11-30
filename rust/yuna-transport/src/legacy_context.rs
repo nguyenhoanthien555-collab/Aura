@@ -1,7 +1,13 @@
-use yuna_memory::transcript::{LegacyTranscript, Message};
+use tokio::sync::Mutex;
+use yuna_memory::transcript::{LegacyTranscript, Message, TranscriptWriter};
 
 use crate::session_turns::{MAX_EXCHANGES, MAX_HISTORY_BYTES};
 use crate::{ChatExchange, Turn};
+
+pub(crate) struct Persistence {
+    pub writer: TranscriptWriter,
+    pub order: Mutex<()>,
+}
 
 pub(crate) async fn load(transcript: &LegacyTranscript, turn: &mut Turn) {
     if turn.history.len() >= MAX_EXCHANGES {

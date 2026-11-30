@@ -54,9 +54,9 @@ and roles are carried through unmodified.
 `TranscriptWriter` is the native write primitive for completed turns.
 It requires an existing `messages` table with session IDs. It uses the
 existing columns and Python's local timestamp format, with one SQLite
-statement for the user and assistant rows. The Python session continues
-to own production writes while the native turn completion path is
-verified for cancellation and ordering.
+statement for the user and assistant rows. The standalone native
+transport can use it with an explicit SQLite setting. The Python
+repository continues to own writes for FastAPI and desktop callers.
 
 ## Preview hybrid retrieval
 

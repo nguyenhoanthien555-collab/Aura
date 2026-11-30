@@ -33,7 +33,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
-use yuna_memory::transcript::LegacyTranscript;
+use yuna_memory::transcript::{LegacyTranscript, TranscriptWriter};
 
 const MAX_PROVIDER_ITEMS: usize = 8_192;
 
@@ -117,6 +117,7 @@ pub struct Transport {
     provider: Arc<dyn Provider>,
     fallback: Option<Arc<dyn Provider>>,
     legacy_transcript: Option<Arc<LegacyTranscript>>,
+    transcript_writer: Option<Arc<legacy_context::Persistence>>,
     slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
     started: Instant,
@@ -139,6 +140,7 @@ impl Transport {
             provider,
             fallback: None,
             legacy_transcript: None,
+            transcript_writer: None,
             shutdown: CancellationToken::new(),
         }
     }
@@ -150,6 +152,12 @@ impl Transport {
 
     /// Bind legacy conversation context to authenticated local chat only.
     pub async fn with_legacy_transcript(mut self, path: &std::path::Path) -> io::Result<Self> {
+        if self.transcript_writer.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the persisted transcript already supplies conversation history",
+            ));
+        }
         if self.config.auth_token.as_ref().is_none_or(String::is_empty) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -163,10 +171,68 @@ impl Transport {
         Ok(self)
     }
 
+    pub async fn with_persisted_transcript(self, path: &std::path::Path) -> io::Result<Self> {
+        if self.config.retain_history {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "choose either SQLite transcript or in-memory history",
+            ));
+        }
+        let mut transport = self.with_legacy_transcript(path).await?;
+        let writer = TranscriptWriter::open(path)
+            .await
+            .map_err(io::Error::other)?;
+        transport.transcript_writer = Some(Arc::new(legacy_context::Persistence {
+            writer,
+            order: tokio::sync::Mutex::new(()),
+        }));
+        Ok(transport)
+    }
+
     fn begin_turn(&self, mut turn: Turn) -> (Turn, TurnLease) {
         let (lease, history) = self.sessions.start(&turn.session_id, &turn.text);
         turn.history = history;
         (turn, lease)
+    }
+
+    async fn finish_turn(
+        &self,
+        lease: &TurnLease,
+        session_id: &str,
+        input: Option<&str>,
+        reply: &str,
+        deadline: Instant,
+    ) -> Result<(), TurnFailure> {
+        let Some((persistence, input)) = self.transcript_writer.as_ref().zip(input) else {
+            return lease
+                .finish(reply)
+                .then_some(())
+                .ok_or(TurnFailure::Interrupted);
+        };
+        let _ordered = tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => return Err(TurnFailure::Stopping),
+            _ = lease.superseded() => return Err(TurnFailure::Interrupted),
+            guard = timeout_at(deadline, persistence.order.lock()) => {
+                guard.map_err(|_| TurnFailure::Storage)?
+            }
+        };
+        // Retiring the current lease is the acceptance boundary. Only an
+        // accepted turn may enter the single SQLite write operation.
+        if !lease.finish(reply) {
+            return Err(TurnFailure::Interrupted);
+        }
+        if !reply.trim().is_empty() {
+            persistence
+                .writer
+                .append_exchange(session_id, input, reply)
+                .await
+                .map_err(|_| {
+                    tracing::warn!("native transcript write failed");
+                    TurnFailure::Storage
+                })?;
+        }
+        Ok(())
     }
 
     pub fn router(&self) -> Router {
@@ -266,6 +332,7 @@ enum TurnFailure {
     ContextLimit,
     InvalidImage,
     Interrupted,
+    Storage,
 }
 
 impl From<ProviderFailure> for TurnFailure {
@@ -313,7 +380,7 @@ impl TurnFailure {
                 "turn_interrupted",
                 "A newer turn replaced this request.",
             ),
-            Self::OutputLimit => (
+            Self::OutputLimit | Self::Storage => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "chat_failed",
                 "The request could not be completed.",
@@ -376,6 +443,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
         let request_id = turn.request_id.clone();
         let conversation_id = turn.conversation_id.clone();
         let persona_version = turn.persona_version.clone();
+        let saved_input = state.transcript_writer.is_some().then(|| turn.text.clone());
         let deadline = started + state.config.turn_timeout;
         let reply = tokio::select! {
             biased;
@@ -393,9 +461,11 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
                 Ok(reply)
             }) => result.unwrap_or(Err(TurnFailure::Timeout)),
         };
-        match reply.and_then(|reply| {
-            if lease.finish(&reply.text) { Ok(reply) } else { Err(TurnFailure::Interrupted) }
-        }) {
+        let reply = match reply {
+            Ok(reply) => state.finish_turn(&lease, &session_id, saved_input.as_deref(), &reply.text, deadline).await.map(|()| reply),
+            Err(failure) => Err(failure),
+        };
+        match reply {
             Ok(reply) => {
                 let provider = state.provider_identity(reply.provider);
                 tracing::info!(chunks = reply.chunks, elapsed_ms = started.elapsed().as_millis(), "chat complete");

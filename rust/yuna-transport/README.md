@@ -188,6 +188,22 @@ other native context available.
 Add `--legacy-fixture` to the local history verifier to create and check
 a disposable SQLite transcript. It can also exercise the fallback.
 
+### Persist completed native turns
+
+To exercise writes, point `YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB` at an
+initialized SQLite copy and set `YUNA_LOCAL_PROVIDER_WRITE_TRANSCRIPT=1`.
+Use one native transport process for this file and leave
+`YUNA_LOCAL_PROVIDER_HISTORY` unset. The native routes load history from
+the database. A complete REST or WebSocket turn writes both text rows
+before its successful terminal response. A superseded or interrupted
+generation leaves no rows when cancellation wins before acceptance.
+A failed write returns the existing chat error.
+
+Run `python -m scripts.verify_rust_persisted_transcript target/debug/yuna-transport.exe`
+to exercise restart, cancellation and rollback. The optional
+`--source path/to/memory.db` also rehearses against an online backup
+and verifies the original schema and row digests.
+
 ## Local vision
 
 Set `YUNA_LOCAL_PROVIDER_VISION=1` for a loopback model that supports
