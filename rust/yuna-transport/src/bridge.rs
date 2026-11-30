@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
     extract::{
-        MatchedPath, Request, State, WebSocketUpgrade,
+        MatchedPath, Path, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
@@ -38,6 +38,13 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
 const MAX_QUERY_BYTES: usize = 8192;
 const MAX_NOTIFICATION_REQUEST_BYTES: usize = 8192;
+const MAX_SYNC_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const ANDROID_SYNC_WRITES: &[&str] = &[
+    "/api/sync/register",
+    "/api/sync/events/push",
+    "/api/sync/events/ack",
+];
+const ANDROID_SYNC_RESOLVE: &str = "/api/sync/conflicts/{conflict_id}/resolve";
 const ANDROID_READ_PATHS: &[&str] = &[
     "/api/settings",
     "/api/providers",
@@ -71,6 +78,7 @@ pub struct ChatBridge {
     read_slots: Arc<Semaphore>,
     android_reads: bool,
     notification_slots: Option<Arc<Semaphore>>,
+    sync_slots: Option<Arc<Semaphore>>,
     shutdown: CancellationToken,
 }
 
@@ -97,6 +105,7 @@ impl ChatBridge {
             read_slots: Arc::new(Semaphore::new(4)),
             android_reads: false,
             notification_slots: None,
+            sync_slots: None,
             shutdown: CancellationToken::new(),
         })
     }
@@ -108,6 +117,11 @@ impl ChatBridge {
 
     pub fn with_android_notifications(mut self) -> Self {
         self.notification_slots = Some(Arc::new(Semaphore::new(2)));
+        self
+    }
+
+    pub fn with_android_sync_writes(mut self) -> Self {
+        self.sync_slots = Some(Arc::new(Semaphore::new(2)));
         self
     }
 
@@ -130,6 +144,12 @@ impl ChatBridge {
                 )
                 .route("/api/notifications/claim", post(android_notification))
                 .route("/api/notifications/acknowledge", post(android_notification));
+        }
+        if self.sync_slots.is_some() {
+            for path in ANDROID_SYNC_WRITES {
+                router = router.route(path, post(android_sync_write));
+            }
+            router = router.route(ANDROID_SYNC_RESOLVE, post(android_sync_resolve));
         }
         router.with_state(self.clone())
     }
@@ -213,7 +233,7 @@ async fn android_read(
     let Ok(_permit) = state.read_slots.try_acquire() else {
         return capacity_exhausted();
     };
-    relay_android_http(&state, route.as_str(), request).await
+    relay_android_http(&state, route.as_str(), request, 0).await
 }
 
 async fn android_notification(
@@ -227,10 +247,56 @@ async fn android_notification(
     let Ok(_permit) = slots.try_acquire() else {
         return capacity_exhausted();
     };
-    relay_android_http(&state, route.as_str(), request).await
+    relay_android_http(
+        &state,
+        route.as_str(),
+        request,
+        MAX_NOTIFICATION_REQUEST_BYTES,
+    )
+    .await
 }
 
-async fn relay_android_http(state: &ChatBridge, path: &str, request: Request) -> Response {
+async fn android_sync_write(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    request: Request,
+) -> Response {
+    relay_sync_write(&state, route.as_str(), request).await
+}
+
+async fn android_sync_resolve(
+    State(state): State<ChatBridge>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    if id.len() > 128
+        || id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = format!("/api/sync/conflicts/{id}/resolve");
+    relay_sync_write(&state, &path, request).await
+}
+
+async fn relay_sync_write(state: &ChatBridge, path: &str, request: Request) -> Response {
+    let Some(slots) = &state.sync_slots else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(_permit) = slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    relay_android_http(state, path, request, MAX_SYNC_REQUEST_BYTES).await
+}
+
+async fn relay_android_http(
+    state: &ChatBridge,
+    path: &str,
+    request: Request,
+    request_limit: usize,
+) -> Response {
     let query = request.uri().query();
     if query.is_some_and(|value| value.len() > MAX_QUERY_BYTES) {
         return StatusCode::URI_TOO_LONG.into_response();
@@ -251,7 +317,7 @@ async fn relay_android_http(state: &ChatBridge, path: &str, request: Request) ->
             let mut upstream_request = state.client.request(parts.method, url);
             if has_body {
                 headers_from(&parts.headers, &mut headers, &[header::CONTENT_TYPE]);
-                let body = match read_request_body(body, MAX_NOTIFICATION_REQUEST_BYTES).await {
+                let body = match read_request_body(body, request_limit).await {
                     Ok(body) => body,
                     Err(status) => return status.into_response(),
                 };

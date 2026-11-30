@@ -344,3 +344,17 @@ Pass `--emulator emulator-5554` with the debug and instrumentation
 APKs installed on a dedicated API 33+ emulator and notification
 permission granted. This also runs Android WorkManager, inspects the
 active Android notification, and verifies the SQLite delivery receipt.
+
+## Optional Android sync writes
+
+Set `YUNA_TRANSPORT_ANDROID_SYNC_WRITES=1` in loopback bridge mode
+to relay registration, event push and acknowledgement, and conflict
+resolution. Pair it with the Android reads option to make all seven
+Android sync routes available. The bridge admits two concurrent sync
+writes with a ten-second deadline, an 8 MiB body and response cap, and
+no automatic retry. FastAPI retains event validation and SQLite
+ownership. Conflict IDs support letters, digits, underscores and
+hyphens, including IDs issued by the existing conflict store.
+
+Run `python -m scripts.verify_rust_sync_bridge target/debug/yuna-transport.exe`
+to verify these routes against FastAPI and an isolated sync database.
