@@ -5,7 +5,6 @@ import re
 from collections import Counter
 
 from core.paths import PROJECT_ROOT
-from server.main import app
 
 REMOTE = PROJECT_ROOT / "android/app/src/main/java/com/aura/companion/data/remote"
 METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
@@ -16,12 +15,18 @@ def normalize(path):
     return re.sub(r"\{[^}]+\}", "{}", path)
 
 
-def inventory():
+def android_http_operations():
     source = (REMOTE / "AuraApi.kt").read_text(encoding="utf-8")
-    client = {
+    return {
         (method, normalize("/" + path))
         for method, path in re.findall(r'@(GET|POST|PUT|PATCH|DELETE)\("([^"]+)"\)', source)
     }
+
+
+def inventory():
+    from server.main import app
+
+    client = android_http_operations()
     upstream = {
         (method.upper(), normalize(path))
         for path, operations in app.openapi()["paths"].items()

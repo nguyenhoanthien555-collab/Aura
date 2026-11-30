@@ -427,3 +427,6 @@ target/release/yuna-transport.exe
 The default listener is `127.0.0.1:8012`. Android running on the
 standard local emulator can reach it at `http://10.0.2.2:8012`.
 The app continues using the bearer token configured on FastAPI.
+Run `python -m scripts.verify_full_android_bridge target/release/yuna-transport.exe`
+to verify that every Android HTTP route reaches FastAPI's authentication
+with all bridge options enabled in the same process.

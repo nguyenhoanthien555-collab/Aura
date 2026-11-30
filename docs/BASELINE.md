@@ -53,6 +53,10 @@ option adds five operations. The screen and device options cover the
 remaining five. All 38 Android HTTP operations and the chat WebSocket
 can now pass through the opt-in Rust bridge. The route inventory checks
 Retrofit declarations against FastAPI OpenAPI and the Rust allowlists.
+With every route option enabled on one Windows release listener,
+38 concurrent-method checks matched FastAPI's status, challenge header
+and body for unauthenticated requests. Additional non-Android routes
+remained outside the bridge.
 
 ## Latency references
 
