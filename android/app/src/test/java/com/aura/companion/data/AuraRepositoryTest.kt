@@ -389,6 +389,62 @@ class AuraRepositoryTest {
     }
 
     @Test
+    fun `leased notifications carry claims and acknowledgement fields`() = runTest {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                """{"notifications":[{"notification_id":"n-1","message":"Ready","lease_token":"l-1"}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "application/json").setBody("""{"acknowledged":true}"""),
+        )
+        val claimed = repository.claimNotifications("android-test") as AuraResult.Ok
+        val notification = claimed.value.single()
+        assertEquals("l-1", notification.leaseToken)
+        val claim = server.takeRequest()
+        assertEquals("/api/notifications/claim", claim.path)
+        assertEquals("Bearer test-token", claim.getHeader("Authorization"))
+        assertEquals("""{"device_id":"android-test"}""", claim.body.readUtf8())
+        assertEquals(AuraResult.Ok(Unit), repository.acknowledgeNotification("android-test", "n-1", "l-1"))
+        val ack = server.takeRequest()
+        assertEquals("/api/notifications/acknowledge", ack.path)
+        assertEquals(
+            """{"device_id":"android-test","notification_id":"n-1","lease_token":"l-1"}""",
+            ack.body.readUtf8(),
+        )
+    }
+
+    @Test
+    fun `unsupported claims fall back but unsuccessful claims preserve their errors`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                """{"notifications":[{"notification_id":"n-1","message":"Older server"}]}""",
+            ),
+        )
+        val fallback = repository.claimNotifications("phone") as AuraResult.Ok
+        assertNull(fallback.value.single().leaseToken)
+        assertEquals("/api/notifications/claim", server.takeRequest().path)
+        assertEquals("/api/notifications?device_id=phone", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        assertEquals(AuraResult.Failed(AuraError.Unauthorized), repository.claimNotifications("phone"))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `claim success requires a lease on every notification`() = runTest {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                """{"notifications":[{"notification_id":"n-1","message":"Missing lease"}]}""",
+            ),
+        )
+        val result = repository.claimNotifications("phone")
+        assertTrue((result as AuraResult.Failed).error is AuraError.Incompatible)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun `an empty notification list is a success with nothing in it`() = runTest {
 
         server.enqueue(

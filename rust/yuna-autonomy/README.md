@@ -18,10 +18,8 @@ idempotency key and a delivery expiry.
 
 The claim and acknowledgement calls use caller-provided Unix
 milliseconds so a service can consistently use its own clock. A
-broadcast goes to the first eligible claimant, matching the current
-poll contract. Authentication and scheduler wiring belong to the
-calling service. In-memory FastAPI notification polling remains the
-production API while the durable path is tested locally.
+broadcast goes to the first eligible claimant. FastAPI authenticates
+all collection and acknowledgement requests using its existing bearer token.
 
 ```powershell
 cargo test --locked -p yuna-autonomy
@@ -66,6 +64,30 @@ The daemon uses the persisted deadline and lease before evaluating
 the existing `ProactiveEngine` policy. The configured proactive interval,
 quiet hours, cooldowns and send ledger remain authoritative. A missing
 or unavailable wheel leaves the existing daemon cadence active.
-The FastAPI event bus and Android polling continue using their existing
-notification contract. Durable notification claim and acknowledgement
-are available separately through the Rust library.
+
+## Use the durable outbox with FastAPI and Android
+
+With the same wheel installed, set a dedicated outbox path under
+`server`. Relative paths resolve under the server data directory.
+
+```yaml
+server:
+  notification_outbox_db: companion-notifications.db
+```
+
+FastAPI subscribes the SQLx store to the existing notification event.
+Updated Android apps call `POST /api/notifications/claim`, post each
+notification to Android, then call `POST /api/notifications/acknowledge`.
+A claim reserves the row for 60 seconds and returns its ID and lease
+token. After a lost response or app restart, a later claim can recover
+the same ID under a new lease, until the 30-minute delivery window ends.
+An acknowledgement can be retried with the same lease token. The
+daemon's existing pruning interval governs retention cleanup.
+
+The original GET remains available for older clients and consumes its
+batch from the same store in one statement. This endpoint keeps its
+one-shot semantics. Without the setting or wheel, the server uses the
+existing in-memory queue and the updated Android client falls back to GET.
+Android updates an active notification with the same ID and suppresses
+a second alert. A dismissal before the server receives acknowledgement
+can allow a later retry to display it again.

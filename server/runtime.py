@@ -20,7 +20,7 @@ from brain.agent_mode import is_intent_probe, read_intent
 from brain.response import Response
 from events.bus import EventBus
 from launcher.services import build_services
-from server.notifications import NotificationOutbox
+from server.notifications import build_notification_outbox
 
 
 def _materialize_config() -> dict:
@@ -122,7 +122,9 @@ class ServerRuntime:
         self.screen_source = None
         self.companion_engine = None
         self.daemon = None
-        self.notifications = NotificationOutbox()
+        self.notifications = build_notification_outbox(
+            (server_config.get("server") or {}).get("notification_outbox_db")
+        )
 
         # The bus is built here rather than inside `build_services` because
         # remote vision has to be constructed *before* the services that

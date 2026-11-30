@@ -2,9 +2,12 @@ use std::path::PathBuf;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use tokio::runtime::{Builder, Runtime};
 
-use crate::outbox::{MAX_LEASE_MS, NotificationOutbox, OutboxError};
+use crate::outbox::{
+    ClaimedNotification, MAX_LEASE_MS, Notification, NotificationOutbox, OutboxError,
+};
 use crate::schedule::ProactiveTick;
 
 #[pyclass(frozen, module = "yuna_autonomy_rs._native")]
@@ -16,17 +19,21 @@ struct ProactiveSchedule {
     runtime: Runtime,
 }
 
+fn local_runtime(thread_name: &str) -> PyResult<Runtime> {
+    Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name(thread_name)
+        .enable_all()
+        .build()
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
 #[pymethods]
 impl ProactiveSchedule {
     #[new]
     fn new(py: Python<'_>, path: PathBuf, first_due_ms: i64, cadence_ms: i64) -> PyResult<Self> {
         py.detach(move || {
-            let runtime = Builder::new_multi_thread()
-                .worker_threads(1)
-                .thread_name("yuna-proactive-sqlx")
-                .enable_all()
-                .build()
-                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+            let runtime = local_runtime("yuna-proactive-sqlx")?;
             let db = runtime.block_on(async {
                 let db = NotificationOutbox::open(&path).await?;
                 db.proactive_schedule()
@@ -67,6 +74,122 @@ impl ProactiveSchedule {
     }
 }
 
+#[pyclass(frozen, module = "yuna_autonomy_rs._native")]
+struct DurableNotifications {
+    db: NotificationOutbox,
+    runtime: Runtime,
+}
+
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct NotificationFields {
+    notification_id: String,
+    device_id: String,
+    message: String,
+    reason: String,
+    priority: String,
+    source: String,
+    confidence: f64,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+}
+
+#[pymethods]
+impl DurableNotifications {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        py.detach(move || {
+            let runtime = local_runtime("yuna-notifications-sqlx")?;
+            let db = runtime.block_on(NotificationOutbox::open(&path))?;
+            Ok(Self { db, runtime })
+        })
+    }
+
+    fn enqueue(&self, py: Python<'_>, fields: NotificationFields) -> PyResult<String> {
+        Ok(py.detach(|| {
+            self.runtime.block_on(self.db.enqueue(Notification {
+                idempotency_key: &fields.notification_id,
+                device_id: &fields.device_id,
+                message: &fields.message,
+                reason: &fields.reason,
+                priority: &fields.priority,
+                source: &fields.source,
+                confidence: fields.confidence,
+                created_at: fields.created_at_ms,
+                expires_at: fields.expires_at_ms,
+            }))
+        })?)
+    }
+
+    fn claim<'py>(
+        &self,
+        py: Python<'py>,
+        device_id: &str,
+        now: i64,
+        lease_ms: i64,
+        limit: u32,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let rows = py.detach(|| {
+            self.runtime
+                .block_on(self.db.claim(device_id, now, lease_ms, limit))
+        })?;
+        rows.into_iter().map(|row| to_dict(py, row, true)).collect()
+    }
+
+    fn collect_legacy<'py>(
+        &self,
+        py: Python<'py>,
+        device_id: &str,
+        now: i64,
+        limit: u32,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let rows = py.detach(|| {
+            self.runtime
+                .block_on(self.db.collect_legacy(device_id, now, limit))
+        })?;
+        rows.into_iter()
+            .map(|row| to_dict(py, row, false))
+            .collect()
+    }
+
+    fn acknowledge(
+        &self,
+        py: Python<'_>,
+        device_id: &str,
+        id: &str,
+        lease: &str,
+        now: i64,
+    ) -> PyResult<bool> {
+        Ok(py.detach(|| {
+            self.runtime
+                .block_on(self.db.acknowledge(device_id, id, lease, now))
+        })?)
+    }
+
+    fn prune_expired(&self, py: Python<'_>, now: i64) -> PyResult<u64> {
+        Ok(py.detach(|| self.runtime.block_on(self.db.prune_expired(now)))?)
+    }
+}
+
+fn to_dict<'py>(
+    py: Python<'py>,
+    row: ClaimedNotification,
+    leased: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let record = PyDict::new(py);
+    record.set_item("notification_id", row.id)?;
+    record.set_item("created_at", row.created_at as f64 / 1000.0)?;
+    record.set_item("message", row.message)?;
+    record.set_item("reason", row.reason)?;
+    record.set_item("priority", row.priority)?;
+    record.set_item("source", row.source)?;
+    record.set_item("confidence", row.confidence)?;
+    if leased {
+        record.set_item("lease_token", row.lease_token)?;
+    }
+    Ok(record)
+}
+
 impl From<OutboxError> for PyErr {
     fn from(error: OutboxError) -> Self {
         match error {
@@ -80,5 +203,6 @@ impl From<OutboxError> for PyErr {
 #[pyo3(name = "_native")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ProactiveSchedule>()?;
+    module.add_class::<DurableNotifications>()?;
     module.add_class::<ProactiveLease>()
 }

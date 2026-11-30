@@ -2,6 +2,7 @@ package com.aura.companion.work
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -48,12 +49,33 @@ class NotificationWorker(
         // before the next scheduling pass, not after it.
         if (!settings.notificationsEnabled) return Result.success()
         if (!settings.isConfigured) return Result.success()
+        if (!hasPermission(applicationContext)) return Result.success()
 
-        return when (val result = app.container.repository.collectNotifications()) {
+        val repository = app.container.repository
+        return when (val result = repository.claimNotifications(settings.deviceId)) {
 
             is AuraResult.Ok -> {
-                result.value.forEach { present(it) }
-                Result.success()
+                var retry = false
+                for (notification in result.value) {
+                    val current = app.container.settings.current
+                    if (!current.notificationsEnabled ||
+                        current.deviceId != settings.deviceId ||
+                        current.serverUrl != settings.serverUrl ||
+                        current.authToken != settings.authToken
+                    ) {
+                        return Result.success()
+                    }
+                    if (!present(notification)) {
+                        retry = true
+                        continue
+                    }
+                    val lease = notification.leaseToken ?: continue
+                    val acknowledgement = repository.acknowledgeNotification(
+                        settings.deviceId, notification.notificationId, lease,
+                    )
+                    if (acknowledgement is AuraResult.Failed) retry = true
+                }
+                if (retry) Result.retry() else Result.success()
             }
 
             // Retry covers a server that is asleep or a network that just
@@ -80,11 +102,11 @@ class NotificationWorker(
      * or the wrapper and this genuinely does throw.
      */
     @SuppressLint("MissingPermission")
-    private fun present(notification: NotificationDto) {
+    private fun present(notification: NotificationDto): Boolean {
 
         val context = applicationContext
 
-        if (!hasPermission(context)) return
+        if (!hasPermission(context)) return false
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -136,26 +158,29 @@ class NotificationWorker(
                 }
             )
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(pending)
             .addAction(replyAction)
             .build()
 
-        runCatching {
+        return runCatching {
             NotificationManagerCompat.from(context).notify(
                 notification.notificationId.hashCode(),
                 built,
             )
-        }
+        }.isSuccess
     }
 
     private fun hasPermission(context: Context): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-            return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        val channel = context.getSystemService(NotificationManager::class.java)
+            ?.getNotificationChannel(AuraApplication.COMPANION_CHANNEL)
+        if (channel == null || channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            return ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
         }
-        return ActivityCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
+        return true
     }
 }
 

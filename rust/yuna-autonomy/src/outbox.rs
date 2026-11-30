@@ -154,7 +154,31 @@ impl NotificationOutbox {
         lease_for_ms: i64,
         limit: u32,
     ) -> Result<Vec<ClaimedNotification>, OutboxError> {
-        validate_device(device_id)?;
+        self.collect(device_id, now, lease_for_ms, limit, false)
+            .await
+    }
+
+    /// Preserve the old one-shot poll contract for clients without acknowledgements.
+    pub async fn collect_legacy(
+        &self,
+        device_id: &str,
+        now: i64,
+        limit: u32,
+    ) -> Result<Vec<ClaimedNotification>, OutboxError> {
+        self.collect(device_id, now, 1, limit, true).await
+    }
+
+    async fn collect(
+        &self,
+        device_id: &str,
+        now: i64,
+        lease_for_ms: i64,
+        limit: u32,
+        deliver_immediately: bool,
+    ) -> Result<Vec<ClaimedNotification>, OutboxError> {
+        if !deliver_immediately || !device_id.is_empty() {
+            validate_device(device_id)?;
+        }
         if now < 0 || !(1..=MAX_LEASE_MS).contains(&lease_for_ms) {
             return Err(OutboxError::Invalid("lease window"));
         }
@@ -164,7 +188,8 @@ impl NotificationOutbox {
         let lease_token = Uuid::new_v4().to_string();
         let mut claimed = sqlx::query(
             "UPDATE notifications
-             SET lease_token = ?, lease_device = ?, lease_until = min(expires_at, ?)
+             SET lease_token = ?, lease_device = ?, lease_until = min(expires_at, ?),
+                 delivered_at = CASE WHEN ? THEN ? ELSE NULL END
              WHERE notification_id IN (
                 SELECT notification_id
                 FROM notifications
@@ -178,6 +203,8 @@ impl NotificationOutbox {
         .bind(lease_token)
         .bind(device_id)
         .bind(now.saturating_add(lease_for_ms))
+        .bind(deliver_immediately)
+        .bind(now)
         .bind(device_id)
         .bind(now)
         .bind(now)

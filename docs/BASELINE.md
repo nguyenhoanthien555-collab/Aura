@@ -31,6 +31,10 @@ remaining 34 Retrofit operations group into agent (1), device (2), memory
 and system (1). This count verifies route declarations. The loopback bridge
 smoke separately verifies chat, health, and readiness status and bodies.
 
+The optional notification delivery slice adds two matched Retrofit POST
+operations to FastAPI, bringing the inventory to 38 Android operations and
+82 OpenAPI operations. Both new operations use the existing FastAPI service.
+
 ## Latency references
 
 The loopback comparison replayed the same deterministic text fixture.

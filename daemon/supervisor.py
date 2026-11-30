@@ -295,6 +295,13 @@ class AuraDaemon:
         if (now - self._last_prune_tick) < self.prune_interval:
             return
         self._last_prune_tick = now
+        from server.notifications import DurableNotificationOutbox
+
+        if isinstance(self.notifications_outbox, DurableNotificationOutbox):
+            try:
+                self.records_pruned += self.notifications_outbox.prune_expired()
+            except (RuntimeError, ValueError) as error:
+                logger.warning("Rust notification pruning failed (%s)", type(error).__name__)
         try:
             from memory.sqlite import db_lock
             with db_lock:

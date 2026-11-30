@@ -1,5 +1,5 @@
 """Native durability helpers for the existing Yuna proactive daemon."""
 
-from ._native import ProactiveSchedule
+from ._native import DurableNotifications, ProactiveSchedule
 
-__all__ = ["ProactiveSchedule"]
+__all__ = ["DurableNotifications", "ProactiveSchedule"]

@@ -17,6 +17,8 @@ import com.aura.companion.data.remote.DecisionDto
 import com.aura.companion.data.remote.HealthDto
 import com.aura.companion.data.remote.TelemetryDto
 import com.aura.companion.data.remote.NotificationDto
+import com.aura.companion.data.remote.NotificationAcknowledgementDto
+import com.aura.companion.data.remote.NotificationClaimDto
 import com.aura.companion.data.remote.AuraStreamClient
 import com.aura.companion.data.remote.ProviderHealthDto
 import com.aura.companion.data.remote.ProviderTestRequestDto
@@ -315,6 +317,44 @@ class AuraRepository(
     suspend fun collectNotifications(): AuraResult<List<NotificationDto>> =
         call { it.notifications(settings.current.deviceId) }
             .map { it.notifications }
+
+    suspend fun claimNotifications(deviceId: String): AuraResult<List<NotificationDto>> {
+        if (deviceId.isBlank()) {
+            return call { it.notifications(deviceId) }.map { it.notifications }
+        }
+        return when (val result = call { it.claimNotifications(NotificationClaimDto(deviceId)) }) {
+            is AuraResult.Ok -> {
+                val notifications = result.value.notifications
+                if (notifications.any { it.leaseToken.isNullOrBlank() }) {
+                    AuraResult.Failed(AuraError.Incompatible("notification lease is missing"))
+                } else {
+                    AuraResult.Ok(notifications)
+                }
+            }
+            is AuraResult.Failed -> if (result.error == AuraError.NotSupported) {
+                call { it.notifications(deviceId) }.map { it.notifications }
+            } else {
+                result
+            }
+        }
+    }
+
+    suspend fun acknowledgeNotification(
+        deviceId: String,
+        notificationId: String,
+        leaseToken: String,
+    ): AuraResult<Unit> = when (
+        val result = call {
+            it.acknowledgeNotification(NotificationAcknowledgementDto(deviceId, notificationId, leaseToken))
+        }
+    ) {
+        is AuraResult.Ok -> if (result.value.acknowledged) {
+            AuraResult.Ok(Unit)
+        } else {
+            AuraResult.Failed(AuraError.Incompatible("notification acknowledgement was declined"))
+        }
+        is AuraResult.Failed -> result
+    }
 
     // ------------------------------------------------------------------
     // Control Hub
