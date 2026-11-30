@@ -42,12 +42,13 @@ class FixtureRuntime:
 
 
 @contextmanager
-def fixture_app():
+def fixture_app(runtime=None):
     app = FastAPI()
     app.include_router(chat.router)
     app.include_router(ws_chat.router)
     config = SimpleNamespace(auth_token=TOKEN, max_message_length=8000)
-    runtime = FixtureRuntime()
+    if runtime is None:
+        runtime = FixtureRuntime()
     sessions = SessionManager()
     with (
         patch.object(auth, "settings", config),

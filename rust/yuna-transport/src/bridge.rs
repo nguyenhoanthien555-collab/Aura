@@ -1,0 +1,344 @@
+use std::{future::Future, io, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    body::{Body, Bytes, to_bytes},
+    extract::{
+        Request, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, HeaderName, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::StreamExt;
+use serde_json::json;
+use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    tungstenite::{self, client::IntoClientRequest, protocol::WebSocketConfig},
+};
+use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
+
+use crate::{
+    capacity_exhausted,
+    protocol::{MAX_INPUT_BYTES, new_id},
+    serve_routes,
+};
+
+const CAPACITY: u32 = 8;
+const MAX_WIRE_BYTES: usize = 1024 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+const TURN_TIMEOUT: Duration = Duration::from_secs(120);
+const AUTH_HEADERS: &[HeaderName] = &[header::AUTHORIZATION, header::ORIGIN];
+const REST_RESPONSE_HEADERS: &[HeaderName] = &[
+    header::CONTENT_TYPE,
+    header::RETRY_AFTER,
+    header::WWW_AUTHENTICATE,
+];
+
+type Upstream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type UpstreamMessage = tungstenite::Message;
+
+/// Explicit loopback bridge to the existing FastAPI chat routes.
+#[derive(Clone)]
+pub struct ChatBridge {
+    client: reqwest::Client,
+    port: u16,
+    slots: Arc<Semaphore>,
+    shutdown: CancellationToken,
+}
+
+impl ChatBridge {
+    pub fn new(port: u16) -> io::Result<Self> {
+        if port == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "upstream port must be positive",
+            ));
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            client,
+            port,
+            slots: Arc::new(Semaphore::new(CAPACITY as usize)),
+            shutdown: CancellationToken::new(),
+        })
+    }
+
+    pub fn router(&self) -> Router {
+        Router::new()
+            .route("/api/chat", post(rest))
+            .route("/api/chat/stream", get(websocket))
+            .with_state(self.clone())
+    }
+
+    pub async fn serve(
+        self,
+        listener: TcpListener,
+        stop: impl Future<Output = ()> + Send + 'static,
+    ) -> io::Result<()> {
+        let address = listener.local_addr()?;
+        if !address.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bridge must listen on loopback",
+            ));
+        }
+        if address.port() == self.port {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bridge and upstream ports must differ",
+            ));
+        }
+        serve_routes(
+            listener,
+            self.router(),
+            stop,
+            &self.shutdown,
+            &self.slots,
+            CAPACITY,
+        )
+        .await
+    }
+}
+
+fn headers_from(from: &HeaderMap, to: &mut HeaderMap, names: &[HeaderName]) {
+    for name in names {
+        for value in from.get_all(name) {
+            to.append(name, value.clone());
+        }
+    }
+}
+
+fn upstream_failure(status: StatusCode) -> Response {
+    let code = if status == StatusCode::GATEWAY_TIMEOUT {
+        "provider_timeout"
+    } else {
+        "provider_unavailable"
+    };
+    (
+        status,
+        Json(json!({"detail": {
+            "error": code,
+            "message": "The FastAPI chat upstream did not complete the request."
+        }})),
+    )
+        .into_response()
+}
+
+async fn rest(State(state): State<ChatBridge>, request: Request) -> Response {
+    let Ok(_permit) = state.slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    let span = tracing::info_span!("chat_bridge", relay = "rest", trace_id = %new_id());
+    async {
+        let reply = tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            reply = timeout(TURN_TIMEOUT, forward_rest(&state, request)) => reply,
+        };
+        let response = reply.unwrap_or_else(|_| upstream_failure(StatusCode::GATEWAY_TIMEOUT));
+        tracing::info!(status = %response.status(), "chat relay ended");
+        response
+    }.instrument(span).await
+}
+
+async fn forward_rest(state: &ChatBridge, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match timeout(BODY_TIMEOUT, to_bytes(body, MAX_INPUT_BYTES)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(error))
+            if std::error::Error::source(&error)
+                .is_some_and(|source| source.is::<http_body_util::LengthLimitError>()) =>
+        {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Ok(Err(_)) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+
+    let mut headers = HeaderMap::new();
+    headers_from(&parts.headers, &mut headers, AUTH_HEADERS);
+    headers_from(&parts.headers, &mut headers, &[header::CONTENT_TYPE]);
+    let url = format!("http://127.0.0.1:{}/api/chat", state.port);
+    let Ok(mut reply) = state
+        .client
+        .post(url)
+        .headers(headers)
+        .body(body)
+        .send()
+        .await
+    else {
+        return upstream_failure(StatusCode::BAD_GATEWAY);
+    };
+    let mut headers = HeaderMap::new();
+    headers_from(reply.headers(), &mut headers, REST_RESPONSE_HEADERS);
+    let status = reply.status();
+    let body = match bounded_body(&mut reply).await {
+        Ok(body) => body,
+        Err(()) => return upstream_failure(StatusCode::BAD_GATEWAY),
+    };
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    response
+}
+
+async fn bounded_body(reply: &mut reqwest::Response) -> Result<Bytes, ()> {
+    if reply
+        .content_length()
+        .is_some_and(|size| size > MAX_WIRE_BYTES as u64)
+    {
+        return Err(());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| ())? {
+        if chunk.len() > MAX_WIRE_BYTES - body.len() {
+            return Err(());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(body))
+}
+
+async fn websocket(
+    State(state): State<ChatBridge>,
+    ws: WebSocketUpgrade,
+    request: Request,
+) -> Response {
+    let Ok(permit) = state.slots.clone().try_acquire_owned() else {
+        return capacity_exhausted();
+    };
+    let suffix = request
+        .uri()
+        .query()
+        .map_or_else(String::new, |query| format!("?{query}"));
+    let url = format!("ws://127.0.0.1:{}/api/chat/stream{suffix}", state.port);
+    let Ok(mut upstream_request) = url.into_client_request() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    headers_from(
+        request.headers(),
+        upstream_request.headers_mut(),
+        AUTH_HEADERS,
+    );
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_WIRE_BYTES))
+        .max_frame_size(Some(MAX_WIRE_BYTES))
+        .max_write_buffer_size(2 * MAX_WIRE_BYTES);
+    let upstream = tokio::select! {
+        biased;
+        _ = state.shutdown.cancelled() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        result = timeout(CONNECT_TIMEOUT, connect_async_with_config(upstream_request, Some(config), false)) => result,
+    };
+    let upstream = match upstream {
+        Ok(Ok((socket, _))) => socket,
+        Ok(Err(tungstenite::Error::Http(rejection))) => {
+            let mut headers = HeaderMap::new();
+            headers_from(rejection.headers(), &mut headers, REST_RESPONSE_HEADERS);
+            return (
+                rejection.status(),
+                headers,
+                rejection.into_body().unwrap_or_default(),
+            )
+                .into_response();
+        }
+        Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
+        Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+    };
+    ws.max_message_size(MAX_INPUT_BYTES)
+        .max_frame_size(MAX_INPUT_BYTES)
+        .max_write_buffer_size(2 * MAX_WIRE_BYTES)
+        .on_upgrade(move |client| async move {
+            let _permit = permit;
+            let span = tracing::info_span!("chat_bridge", relay = "ws", trace_id = %new_id());
+            relay(client, upstream, state.shutdown)
+                .instrument(span)
+                .await;
+        })
+}
+
+async fn relay(mut client: WebSocket, mut upstream: Upstream, shutdown: CancellationToken) {
+    let result = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => "shutdown",
+        result = timeout(TURN_TIMEOUT, pump(&mut client, &mut upstream)) => result.unwrap_or("timeout"),
+    };
+    tracing::info!(result, "chat relay ended");
+}
+
+async fn pump(client: &mut WebSocket, upstream: &mut Upstream) -> &'static str {
+    use futures_util::SinkExt;
+    let (mut client_out, mut client_in) = client.split();
+    let (mut upstream_out, mut upstream_in) = upstream.split();
+
+    let toward_upstream = async {
+        while let Some(Ok(message)) = client_in.next().await {
+            let message = match message {
+                Message::Text(text) => UpstreamMessage::Text(text.as_str().into()),
+                Message::Binary(bytes) => UpstreamMessage::Binary(bytes),
+                Message::Close(frame) => {
+                    let frame = frame.map(|frame| tungstenite::protocol::CloseFrame {
+                        code: frame.code.into(),
+                        reason: frame.reason.as_str().into(),
+                    });
+                    let _ = timeout(
+                        WRITE_TIMEOUT,
+                        upstream_out.send(UpstreamMessage::Close(frame)),
+                    )
+                    .await;
+                    break;
+                }
+                Message::Ping(_) | Message::Pong(_) => continue,
+            };
+            if !timeout(WRITE_TIMEOUT, upstream_out.send(message))
+                .await
+                .is_ok_and(|r| r.is_ok())
+            {
+                return "upstream_write_failed";
+            }
+        }
+        "client_disconnected"
+    };
+
+    let toward_client = async {
+        while let Some(Ok(message)) = upstream_in.next().await {
+            let message = match message {
+                UpstreamMessage::Text(text) => Message::Text(text.as_str().into()),
+                UpstreamMessage::Binary(bytes) => Message::Binary(bytes),
+                UpstreamMessage::Close(frame) => {
+                    let frame = frame.map(|frame| axum::extract::ws::CloseFrame {
+                        code: frame.code.into(),
+                        reason: frame.reason.as_str().into(),
+                    });
+                    let _ = timeout(WRITE_TIMEOUT, client_out.send(Message::Close(frame))).await;
+                    return "upstream_closed";
+                }
+                _ => continue,
+            };
+            if !timeout(WRITE_TIMEOUT, client_out.send(message))
+                .await
+                .is_ok_and(|r| r.is_ok())
+            {
+                return "client_write_failed";
+            }
+        }
+        "upstream_disconnected"
+    };
+
+    tokio::select! {
+        biased;
+        reason = toward_client => reason,
+        reason = toward_upstream => reason,
+    }
+}

@@ -46,3 +46,37 @@ and checks the reply and ordered chunks on each turn. HTTP times include
 a request and full body on a reused connection. WebSocket timings begin
 after the upgrade, at the first client message. These are measurements of
 fixture transport latency.
+
+## Connect to the existing Brain
+
+Set `YUNA_TRANSPORT_UPSTREAM_PORT` to the port of your FastAPI instance
+on `127.0.0.1`, then start the Rust executable on a different loopback
+port. This opt-in mode relays only the two chat routes. FastAPI continues
+to own authentication, sessions, prompts, provider selection, tool consent
+and persistence. Use the same credentials you use for FastAPI.
+
+```powershell
+$env:YUNA_TRANSPORT_UPSTREAM_PORT = '8000'
+cargo run --locked --release -p yuna-transport
+```
+
+The relay preserves REST status and chat error headers and carries WebSocket
+frames in both directions. It makes one upstream attempt per request, with
+no automatic retries or redirects. The default capacity is eight concurrent
+turns. Request bodies and individual WebSocket messages are capped at 1 MiB.
+The bridge has a 120-second total relay deadline. A disconnected client can
+close the upstream socket, but Python may finish a synchronous provider call
+that already started. The bridge never certifies whether a timed-out turn
+committed. The repository's production startup still runs FastAPI directly.
+
+```powershell
+cargo build --locked -p yuna-transport
+python -m scripts.verify_rust_chat_bridge target/debug/yuna-transport.exe
+python -m scripts.benchmark_rust_chat_transport target/release/yuna-transport.exe --with-bridge
+```
+
+The verifier runs the real `ConversationManager` with a deterministic
+provider and in-memory transcript. It checks one generation per request
+and one pair of transcript writes per successful turn. The optional
+benchmark measures the extra loopback hop using identical fixture replies.
+It does not call an external model.

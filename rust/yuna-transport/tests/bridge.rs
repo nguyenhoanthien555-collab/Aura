@@ -1,0 +1,245 @@
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    body::{Body, Bytes, to_bytes},
+    extract::{
+        RawQuery, WebSocketUpgrade,
+        ws::{CloseFrame, Message},
+    },
+    http::{HeaderMap, Request, StatusCode, header},
+    response::IntoResponse,
+    routing::{get, post},
+};
+use futures_util::{SinkExt, StreamExt};
+use tokio::{net::TcpListener, sync::oneshot, time::timeout};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{self, client::IntoClientRequest},
+};
+use tower::ServiceExt;
+use yuna_transport::bridge::ChatBridge;
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+async fn listener() -> TcpListener {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap()
+}
+
+async fn upstream(app: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = listener().await;
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, task)
+}
+
+#[tokio::test]
+async fn rest_preserves_authorization_body_status_and_retry_after() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let app = Router::new().route(
+        "/api/chat",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let count = count.clone();
+            async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture");
+                assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+                assert_eq!(body, r#"{"image":"fixture","message":"Hello"}"#);
+                count.fetch_add(1, Ordering::Relaxed);
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [
+                        (header::RETRY_AFTER, "9"),
+                        (header::CONTENT_TYPE, "application/json"),
+                    ],
+                    r#"{"detail":{"error":"rate_limited"}}"#,
+                )
+            }
+        }),
+    );
+    let (address, task) = upstream(app).await;
+    let bridge = ChatBridge::new(address.port()).unwrap().router();
+    let request = Request::post("/api/chat")
+        .header(header::AUTHORIZATION, "Bearer fixture")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"image":"fixture","message":"Hello"}"#))
+        .unwrap();
+    let reply = timeout(TEST_TIMEOUT, bridge.clone().oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.headers()[header::RETRY_AFTER], "9");
+    assert_eq!(
+        to_bytes(reply.into_body(), 1024).await.unwrap(),
+        r#"{"detail":{"error":"rate_limited"}}"#
+    );
+
+    let oversized = Request::post("/api/chat")
+        .body(Body::from(vec![b'x'; 1024 * 1024 + 1]))
+        .unwrap();
+    let reply = timeout(TEST_TIMEOUT, bridge.oneshot(oversized))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn rest_does_not_follow_an_upstream_redirect() {
+    let app = Router::new()
+        .route(
+            "/api/chat",
+            post(|| async {
+                (
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [(header::LOCATION, "/redirected")],
+                )
+            }),
+        )
+        .route("/redirected", post(|| async { StatusCode::OK }));
+    let (address, task) = upstream(app).await;
+    let bridge = ChatBridge::new(address.port()).unwrap().router();
+    let request = Request::post("/api/chat").body(Body::from("{}")).unwrap();
+    let reply = timeout(TEST_TIMEOUT, bridge.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert!(!reply.headers().contains_key(header::LOCATION));
+    task.abort();
+}
+
+#[tokio::test]
+async fn websocket_relays_bidirectional_control_and_upstream_close() {
+    let app = Router::new().route(
+        "/api/chat/stream",
+        get(
+            |RawQuery(query): RawQuery, headers: HeaderMap, ws: WebSocketUpgrade| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture");
+                assert_eq!(query.as_deref(), Some("session_id=demo%20id"));
+                ws.on_upgrade(|mut ws| async move {
+                    let input = ws.recv().await.unwrap().unwrap();
+                    assert_eq!(input.to_text().unwrap(), r#"{"message":"hello"}"#);
+                    ws.send(Message::Text(
+                        r#"{"type":"tool_consent_request","request_id":"id"}"#.into(),
+                    ))
+                    .await
+                    .unwrap();
+                    let control = ws.recv().await.unwrap().unwrap();
+                    assert_eq!(
+                        control.to_text().unwrap(),
+                        r#"{"type":"tool_consent_response","request_id":"id","approved":false}"#
+                    );
+                    ws.send(Message::Text(r#"{"type":"complete"}"#.into()))
+                        .await
+                        .unwrap();
+                    ws.send(Message::Close(Some(CloseFrame {
+                        code: 1000,
+                        reason: "fixture done".into(),
+                    })))
+                    .await
+                    .unwrap();
+                })
+                .into_response()
+            },
+        ),
+    );
+    let (address, upstream_task) = upstream(app).await;
+    let listener = listener().await;
+    let front_port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = oneshot::channel();
+    let bridge = ChatBridge::new(address.port()).unwrap();
+    let task = tokio::spawn(bridge.serve(listener, async {
+        stopped.await.ok();
+    }));
+
+    timeout(TEST_TIMEOUT, async {
+        let mut request =
+            format!("ws://127.0.0.1:{front_port}/api/chat/stream?session_id=demo%20id")
+                .into_client_request()
+                .unwrap();
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, "Bearer fixture".parse().unwrap());
+        let (mut ws, _) = connect_async(request).await.unwrap();
+        ws.send(tungstenite::Message::Text(r#"{"message":"hello"}"#.into()))
+            .await
+            .unwrap();
+        let frame = ws.next().await.unwrap().unwrap();
+        assert!(frame.to_text().unwrap().contains("tool_consent_request"));
+        ws.send(tungstenite::Message::Text(
+            r#"{"type":"tool_consent_response","request_id":"id","approved":false}"#.into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            ws.next().await.unwrap().unwrap().to_text().unwrap(),
+            r#"{"type":"complete"}"#
+        );
+        let tungstenite::Message::Close(Some(frame)) = ws.next().await.unwrap().unwrap() else {
+            panic!("missing close frame");
+        };
+        assert_eq!(u16::from(frame.code), 1000);
+        assert_eq!(frame.reason.as_str(), "fixture done");
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn client_close_is_forwarded_to_upstream() {
+    let (reported, mut closed) = tokio::sync::mpsc::channel(1);
+    let app = Router::new().route(
+        "/api/chat/stream",
+        get(move |ws: WebSocketUpgrade| {
+            let reported = reported.clone();
+            async move {
+                ws.on_upgrade(move |mut ws| async move {
+                    let received = ws.recv().await.unwrap().unwrap();
+                    if let Message::Close(Some(frame)) = received {
+                        reported.send(frame.code).await.unwrap();
+                    }
+                })
+            }
+        }),
+    );
+    let (address, upstream_task) = upstream(app).await;
+    let listener = listener().await;
+    let front_port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = oneshot::channel();
+    let bridge = ChatBridge::new(address.port()).unwrap();
+    let task = tokio::spawn(bridge.serve(listener, async {
+        stopped.await.ok();
+    }));
+
+    timeout(TEST_TIMEOUT, async {
+        let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{front_port}/api/chat/stream"))
+            .await
+            .unwrap();
+        ws.close(Some(tungstenite::protocol::CloseFrame {
+            code: tungstenite::protocol::frame::coding::CloseCode::Away,
+            reason: "client done".into(),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(closed.recv().await.unwrap(), 1001);
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+    upstream_task.abort();
+}

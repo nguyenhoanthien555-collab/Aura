@@ -36,6 +36,12 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace
+      - name: Verify the loopback Brain bridge
+        if: matrix.mode == 'native'
+        run: |
+          cargo build --locked -p yuna-transport
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_rust_chat_bridge target/debug/yuna-transport.exe
       - name: Build and install release wheels
         if: matrix.mode == 'native'
         run: |

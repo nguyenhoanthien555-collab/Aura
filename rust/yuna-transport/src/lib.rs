@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod bridge;
 pub mod fixture;
 mod protocol;
 mod websocket;
@@ -27,6 +28,27 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 const MAX_PROVIDER_ITEMS: usize = 8_192;
+
+async fn serve_routes(
+    listener: TcpListener,
+    router: Router,
+    stop: impl Future<Output = ()> + Send + 'static,
+    shutdown: &CancellationToken,
+    slots: &Semaphore,
+    capacity: u32,
+) -> io::Result<()> {
+    let signal = shutdown.clone();
+    let result = axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            stop.await;
+            signal.cancel();
+        })
+        .await;
+    shutdown.cancel();
+    // Upgraded sockets retain their permits until their tasks exit.
+    let _drained = slots.acquire_many(capacity).await;
+    result
+}
 
 pub type ChunkStream = Pin<Box<dyn Stream<Item = Result<String, ProviderFailure>> + Send>>;
 
@@ -102,21 +124,15 @@ impl Transport {
         listener: TcpListener,
         stop: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
-        let shutdown = self.shutdown.clone();
-        let result = axum::serve(listener, self.router())
-            .with_graceful_shutdown(async move {
-                stop.await;
-                shutdown.cancel();
-            })
-            .await;
-        self.shutdown.cancel();
-
-        // An upgraded socket holds its permit until the socket task exits.
-        let _drained = self
-            .slots
-            .acquire_many(self.config.max_concurrent_turns)
-            .await;
-        result
+        serve_routes(
+            listener,
+            self.router(),
+            stop,
+            &self.shutdown,
+            &self.slots,
+            self.config.max_concurrent_turns,
+        )
+        .await
     }
 
     fn authenticate(

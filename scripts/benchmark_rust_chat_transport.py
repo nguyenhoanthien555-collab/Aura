@@ -23,6 +23,13 @@ LOCAL_ADDRESS = re.compile(r"127\.0\.0\.1:(\d+)")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
+def python_worker(module, function):
+    # Launch the interpreter directly on Windows so terminating the child
+    # closes the log even when sys.executable is a virtualenv launcher.
+    code = f"import sys; sys.path[:] = {sys.path!r}; from {module} import {function}; {function}()"
+    return [sys._base_executable, "-B", "-c", code]
+
+
 def serve_fastapi():
     import uvicorn
 
@@ -34,10 +41,13 @@ def serve_fastapi():
 
 
 @contextmanager
-def server(command):
+def server(command, *, upstream_port=None):
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "listener.log"
         env = dict(os.environ, YUNA_TRANSPORT_PORT="0", YUNA_TRANSPORT_TOKEN=TOKEN)
+        env.pop("YUNA_TRANSPORT_UPSTREAM_PORT", None)
+        if upstream_port is not None:
+            env["YUNA_TRANSPORT_UPSTREAM_PORT"] = str(upstream_port)
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         with log.open("wb") as output, subprocess.Popen(
             command, stdout=output, stderr=subprocess.STDOUT, env=env, creationflags=flags
@@ -60,6 +70,7 @@ def server(command):
                         process.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         process.kill()
+                        process.wait(timeout=5)
 
 
 def summary(samples):
@@ -118,20 +129,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust_binary", type=Path)
     parser.add_argument("--turns", type=int, default=80)
+    parser.add_argument("--with-bridge", action="store_true")
     args = parser.parse_args()
     if args.turns < 1:
         parser.error("--turns must be positive")
     commands = {
-        "fastapi": [
-            sys.executable, "-B", "-c",
-            "from scripts.benchmark_rust_chat_transport import serve_fastapi; serve_fastapi()",
-        ],
+        "fastapi": python_worker("scripts.benchmark_rust_chat_transport", "serve_fastapi"),
         "rust": [str(args.rust_binary.resolve(strict=True))],
     }
     data = {"turns_per_route": args.turns, "transport": "loopback"}
-    for name, command in commands.items():
-        with server(command) as port:
-            data[name] = run(port, args.turns)
+    with server(commands["fastapi"]) as upstream:
+        data["fastapi"] = run(upstream, args.turns)
+        if args.with_bridge:
+            with server(commands["rust"], upstream_port=upstream) as port:
+                data["rust_bridge"] = run(port, args.turns)
+    with server(commands["rust"]) as port:
+        data["rust"] = run(port, args.turns)
     print(json.dumps(data, indent=2))
 
 
