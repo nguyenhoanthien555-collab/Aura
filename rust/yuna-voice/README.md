@@ -20,3 +20,20 @@ cargo test --locked --release -p yuna-voice benchmark_stereo_capture_conversion 
 The benchmark converts one second of synthetic 48 kHz stereo audio and
 serializes the result to PCM16. It measures CPU conversion and excludes
 microphone capture, transcription, TTS and playback.
+
+## Use with the existing STT engine
+
+Install the Windows Maturin wheel for `yuna-voice`. Select the backend
+under the existing voice settings.
+
+```yaml
+voice:
+  microphone:
+    backend: cpal
+```
+
+The backend applies to the default input with a 16 kHz mono PCM target.
+If the wheel or default device is unavailable at startup, Yuna uses its
+existing microphone selection. A failed native recording returns an
+empty audio chunk so the same turn does not reopen another microphone.
+Enabling the backend does not enable STT or start background listening.

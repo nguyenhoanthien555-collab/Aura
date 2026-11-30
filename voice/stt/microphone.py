@@ -141,3 +141,20 @@ class SystemMicrophone:
         except Exception as error:
             logger.warning("Microphone capture failed: %s", error)
             return AudioChunk.silence(seconds, self.sample_rate)
+
+
+class CpalMicrophone:
+    """Opt-in capture from the Windows default device through CPAL."""
+
+    def __init__(self, native):
+        self._native = native
+
+    def is_available(self) -> bool:
+        return bool(self._native.input_available())
+
+    def record(self, seconds: float = DEFAULT_RECORD_SECONDS) -> AudioChunk:
+        try:
+            return AudioChunk(data=self._native.capture_pcm16(seconds))
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            logger.warning("Native microphone capture failed (%s)", type(error).__name__)
+            return AudioChunk(data=b"")

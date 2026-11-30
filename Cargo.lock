@@ -2987,6 +2987,7 @@ name = "yuna-voice"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "pyo3",
  "thiserror 2.0.21",
 ]
 

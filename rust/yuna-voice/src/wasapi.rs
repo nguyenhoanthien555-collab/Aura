@@ -43,6 +43,24 @@ pub fn default_audio_formats() -> (Option<DeviceFormat>, Option<DeviceFormat>) {
     (input, output)
 }
 
+pub fn input_available() -> bool {
+    let Some(config) = cpal::default_host()
+        .default_input_device()
+        .and_then(|device| device.default_input_config().ok())
+    else {
+        return false;
+    };
+    matches!(
+        config.sample_format(),
+        SampleFormat::F32
+            | SampleFormat::I16
+            | SampleFormat::I24
+            | SampleFormat::I32
+            | SampleFormat::U16
+    ) && (8_000..=192_000).contains(&config.sample_rate())
+        && (1..=32).contains(&config.channels())
+}
+
 fn device_format(config: cpal::SupportedStreamConfig) -> DeviceFormat {
     DeviceFormat {
         sample_rate: config.sample_rate(),

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "yuna-voice-rs"
+requires-python = ">=3.9"
+dynamic = ["version"]
+
+[tool.maturin]
+bindings = "pyo3"
+features = ["python", "pyo3/extension-module"]
+python-source = "python"
+module-name = "yuna_voice_rs._native"

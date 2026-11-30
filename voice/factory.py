@@ -12,7 +12,7 @@ That is a degraded companion, not a crashed one.
 """
 
 from core.logger import logger
-from voice.stt.microphone import Microphone, MockMicrophone, SystemMicrophone
+from voice.stt.microphone import CpalMicrophone, Microphone, MockMicrophone, SystemMicrophone
 from voice.stt.provider import SpeechToTextProvider
 from voice.tts.provider import TTSProvider, is_provider_available
 from voice.tts.values import number_in
@@ -336,6 +336,21 @@ def create_microphone(options: dict | None = None) -> Microphone:
 
     if options.get("mock"):
         return MockMicrophone()
+
+    if (
+        options.get("backend") == "cpal"
+        and options.get("sample_rate", 16000) == 16000
+        and options.get("channels", 1) == 1
+        and options.get("device") is None
+    ):
+        try:
+            import yuna_voice_rs
+
+            native = CpalMicrophone(yuna_voice_rs)
+            if native.is_available():
+                return native
+        except (ImportError, OSError, RuntimeError) as error:
+            logger.debug("Native microphone unavailable (%s)", type(error).__name__)
 
     microphone = SystemMicrophone(
         sample_rate=options.get("sample_rate", 16000),
