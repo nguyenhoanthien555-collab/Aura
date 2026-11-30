@@ -478,6 +478,10 @@ authenticated chat and authenticated reads with all route options enabled.
 Add `--local-model-port <port> --local-model-alias <alias>` to send the
 test chat to an existing loopback OpenAI-compatible model with cache
 enabled through the Python Brain.
+Add `--restart-bridge` to stop the Rust listener, exercise authenticated
+chat directly against the same running FastAPI, and restart the listener
+on its original port. The smoke checks readiness, chat and settings after
+the restart. The Windows candidate CI runs this rehearsal from the ZIP.
 
 ## Windows release candidate
 

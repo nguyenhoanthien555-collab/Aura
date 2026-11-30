@@ -279,3 +279,9 @@ The Windows Voice wheel passed the input cancellation and synthetic
 device failure checks. The playback probe completed a silent clip on
 the default output and returned 36.31 ms after interrupting a second
 clip in one run. The probe left microphone input closed.
+
+The extracted Windows listener also passed a stop and restart rehearsal.
+The same FastAPI process served authenticated chat directly while the
+Rust listener was down. After restarting Rust on the same port, the
+bridge served readiness, chat and the same settings response. The
+rehearsal passed with the offline fixture and a loopback Qwen3 model.
