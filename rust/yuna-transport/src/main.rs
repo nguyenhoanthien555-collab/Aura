@@ -1,4 +1,4 @@
-use std::{env, error::Error, io, net::Ipv4Addr, sync::Arc};
+use std::{env, error::Error, io, net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use tokio::net::TcpListener;
 use yuna_transport::{
@@ -19,7 +19,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let bridge_port = optional_env("YUNA_TRANSPORT_UPSTREAM_PORT")?;
     let model_port = optional_env("YUNA_LOCAL_PROVIDER_PORT")?;
     let model = optional_env("YUNA_LOCAL_PROVIDER_MODEL")?;
-    if bridge_port.is_some() && (model_port.is_some() || model.is_some()) {
+    let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    if bridge_port.is_some() && (model_port.is_some() || model.is_some() || system_prompt.is_some())
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "select either the FastAPI bridge or the local inference provider",
@@ -48,7 +50,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ..AppConfig::default()
     };
     let provider: Arc<dyn Provider> = match (model_port, model) {
-        (None, None) => Arc::new(FixtureProvider),
+        (None, None) if system_prompt.is_none() => Arc::new(FixtureProvider),
         (Some(value), Some(model)) => {
             let provider_port = value.parse::<u16>()?;
             if address.port() == provider_port {
@@ -58,7 +60,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 )
                 .into());
             }
-            Arc::new(LocalProvider::new(provider_port, model)?)
+            let provider = LocalProvider::new(provider_port, model)?;
+            let provider = match system_prompt {
+                Some(path) => provider.with_system_prompt_file(&path)?,
+                None => provider,
+            };
+            Arc::new(provider)
         }
         _ => {
             return Err(io::Error::new(

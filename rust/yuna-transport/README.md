@@ -114,6 +114,13 @@ ConversationManager, Python provider, model, prompt and sampling settings.
 The native text route is a smoke check with a shorter request and has
 different prompt content. The harness writes timing and parity summaries.
 
+Set `YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE` to a trusted UTF-8 Markdown
+file to attach it as the native model's system message. Rust loads it at
+startup, up to 64 KiB, and sends each chat message in the user role. The
+benchmark accepts the equivalent `--native-system-prompt path/to/file.md`
+for standalone testing. This previews the role boundary for Brain migration.
+
 The report also counts the prompt sent by Brain with llama.cpp's own
 chat template and tokenizer. Use `--cache-prompt` to measure repeated
-requests with provider-side prompt caching. The default disables caching.
+requests with provider-side prompt caching. Add `--varied-prompts` to
+rotate six user messages while keeping the same Brain prefix.

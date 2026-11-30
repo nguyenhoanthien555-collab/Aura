@@ -48,6 +48,7 @@ def server(command, *, upstream_port=None, overrides=None, log_on_failure=False)
         env.pop("YUNA_TRANSPORT_UPSTREAM_PORT", None)
         env.pop("YUNA_LOCAL_PROVIDER_PORT", None)
         env.pop("YUNA_LOCAL_PROVIDER_MODEL", None)
+        env.pop("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE", None)
         if upstream_port is not None:
             env["YUNA_TRANSPORT_UPSTREAM_PORT"] = str(upstream_port)
         env.update(overrides or {})

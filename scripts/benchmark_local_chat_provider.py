@@ -24,6 +24,15 @@ from scripts.record_rust_chat_contract import SESSION, TOKEN, fixture_app
 from scripts.verify_rust_chat_bridge import Memory
 
 PROMPT = "Return a short greeting in Vietnamese, one sentence only."
+IDENTITY_PROMPT = "Cậu tên gì? Trả lời một câu ngắn bằng tiếng Việt."
+VARIED_PROMPTS = (
+    PROMPT,
+    IDENTITY_PROMPT,
+    "Hai cộng ba bằng mấy? Trả lời bằng tiếng Việt.",
+    "Nêu một cách chào buổi sáng bằng tiếng Việt.",
+    "Giải thích ngắn gọn vì sao cần tưới cây.",
+    "Hãy chúc một người bạn học tốt bằng một câu ngắn.",
+)
 ALIAS = "yuna-local-benchmark"
 CONTEXT_WINDOW = 8192
 MAX_TOKENS = 128
@@ -114,9 +123,9 @@ def wait_for_model(port):
     raise TimeoutError("the local benchmark model did not load")
 
 
-def rest(client):
+def rest(client, prompt):
     start = time.perf_counter()
-    response = client.post("/api/chat", json={"session_id": SESSION, "message": PROMPT})
+    response = client.post("/api/chat", json={"session_id": SESSION, "message": prompt})
     response.raise_for_status()
     text = response.json()["reply"]
     if not text.strip():
@@ -124,12 +133,12 @@ def rest(client):
     return {"rest": (time.perf_counter() - start) * 1000}, text
 
 
-def stream(port):
+def stream(port, prompt):
     path = f"/api/chat/stream?session_id={SESSION}&token={TOKEN}"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as tcp:
         with connect(f"ws://127.0.0.1:{port}{path}", sock=tcp, compression=None, close_timeout=2) as ws:
             started = time.perf_counter()
-            ws.send(json.dumps({"message": PROMPT}))
+            ws.send(json.dumps({"message": prompt}))
             first = None
             chunks = []
             while True:
@@ -152,9 +161,10 @@ def stream(port):
                     raise ValueError(f"unexpected frame kind: {frame['type']}")
 
 
-def measure(routes, turns):
+def measure(routes, turns, prompts, expected_name):
     measurements = {name: defaultdict(list) for name in routes}
     replies = {name: {"rest": [], "ws": []} for name in routes}
+    identity_matches = []
     with ExitStack() as stack:
         clients = {
             name: stack.enter_context(httpx.Client(
@@ -168,20 +178,25 @@ def measure(routes, turns):
         for group in (("fastapi", "bridge"), ("native_text",)):
             for iteration in range(turns + 1):
                 names = group[::-1] if iteration % 2 else group
+                prompt = prompts[iteration % len(prompts)]
                 for name in names:
                     for route, (times, reply) in (
-                        ("rest", rest(clients[name])),
-                        ("ws", stream(routes[name])),
+                        ("rest", rest(clients[name], prompt)),
+                        ("ws", stream(routes[name], prompt)),
                     ):
                         if iteration:
+                            if name == "native_text" and prompt == IDENTITY_PROMPT and expected_name:
+                                identity_matches.append(expected_name.casefold() in reply.casefold())
                             replies[name][route].append(hashlib.sha256(reply.encode()).hexdigest())
                             for key, value in times.items():
                                 measurements[name][key].append(value)
     return {
         "turns_per_path": turns,
+        "prompt_count": len(prompts),
         "model": ALIAS,
         "sampling": {"temperature": 0, "max_tokens": MAX_TOKENS},
         "direct_bridge_replies_match": replies["fastapi"] == replies["bridge"],
+        "native_identity_checks": identity_matches,
         "reply_hashes": {
             name: {route: sorted(set(digests)) for route, digests in values.items()}
             for name, values in replies.items()
@@ -200,9 +215,14 @@ def main():
     parser.add_argument("gguf", type=Path)
     parser.add_argument("--turns", type=int, default=8)
     parser.add_argument("--cache-prompt", action="store_true")
+    parser.add_argument("--native-system-prompt", type=Path)
+    parser.add_argument("--varied-prompts", action="store_true")
+    parser.add_argument("--expect-native-name")
     args = parser.parse_args()
     if args.turns < 1:
         parser.error("--turns must be positive")
+    if args.expect_native_name and (args.native_system_prompt is None or not args.varied_prompts):
+        parser.error("--expect-native-name requires --native-system-prompt and --varied-prompts")
     model_port = choose_port()
     llama = [
         str(args.llama_binary.resolve(strict=True)), "-m", str(args.gguf.resolve(strict=True)),
@@ -214,21 +234,32 @@ def main():
     rust = [str(args.rust_binary.resolve(strict=True))]
     fastapi = python_worker("scripts.benchmark_local_chat_provider", "serve_brain")
     port = str(model_port)
+    native_settings = {"YUNA_LOCAL_PROVIDER_PORT": port, "YUNA_LOCAL_PROVIDER_MODEL": ALIAS}
+    if args.native_system_prompt is not None:
+        native_settings["YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE"] = str(
+            args.native_system_prompt.resolve(strict=True)
+        )
     with (
         server(llama, log_on_failure=True) as llama_port,
         server(fastapi, overrides={"YUNA_BENCHMARK_MODEL_PORT": port, "CUSTOM_API_KEY": "local"},
                log_on_failure=True) as python_port,
         server(rust, upstream_port=python_port) as bridge_port,
-        server(rust, overrides={
-            "YUNA_LOCAL_PROVIDER_PORT": port,
-            "YUNA_LOCAL_PROVIDER_MODEL": ALIAS,
-        }) as native_port,
+        server(rust, overrides=native_settings) as native_port,
     ):
         if llama_port != model_port:
             raise RuntimeError("llama.cpp reported an unexpected port")
         wait_for_model(model_port)
-        result = measure({"fastapi": python_port, "bridge": bridge_port, "native_text": native_port}, args.turns)
+        prompts = VARIED_PROMPTS if args.varied_prompts else (PROMPT,)
+        result = measure(
+            {"fastapi": python_port, "bridge": bridge_port, "native_text": native_port},
+            args.turns, prompts, args.expect_native_name,
+        )
         result["cache_prompt"] = args.cache_prompt
+        result["native_system_prompt"] = args.native_system_prompt is not None
+        if args.native_system_prompt is not None:
+            result["native_system_prompt_sha256"] = hashlib.sha256(
+                args.native_system_prompt.read_bytes()
+            ).hexdigest()
         with httpx.Client(trust_env=False, timeout=15) as client:
             audit = client.get(f"http://127.0.0.1:{python_port}/fixture-prompt-budget")
             audit.raise_for_status()
@@ -236,6 +267,11 @@ def main():
             if set(result["prompt_budget"]) != {"rest", "ws"}:
                 raise ValueError("expected prompt counts for both chat routes")
     print(json.dumps(result, indent=2))
+    if not result["direct_bridge_replies_match"] or (
+        args.expect_native_name and
+        (not result["native_identity_checks"] or not all(result["native_identity_checks"]))
+    ):
+        parser.exit(1, "model output differed from the selected benchmark contract\n")
 
 
 if __name__ == "__main__":
