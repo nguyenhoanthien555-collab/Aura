@@ -1,5 +1,6 @@
 pub mod episodes;
 pub mod hybrid;
+pub mod transcript;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -8,6 +9,15 @@ use std::time::Duration;
 use serde::Serialize;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Connection};
+
+fn read_only_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .pragma("query_only", "ON")
+        .pragma("trusted_schema", "OFF")
+        .busy_timeout(Duration::from_secs(2))
+}
 
 #[derive(Debug, Serialize)]
 pub struct MemoryInventory {
@@ -23,14 +33,7 @@ pub struct MemoryInventory {
 /// Inspect one consistent snapshot of an existing database with a read-only
 /// connection. The report contains schema names and counts only.
 pub async fn inspect(path: &Path) -> Result<MemoryInventory, sqlx::Error> {
-    let mut connection = SqliteConnectOptions::new()
-        .filename(path)
-        .read_only(true)
-        .pragma("query_only", "ON")
-        .pragma("trusted_schema", "OFF")
-        .busy_timeout(Duration::from_secs(2))
-        .connect()
-        .await?;
+    let mut connection = read_only_options(path).connect().await?;
     let mut snapshot = connection.begin().await?;
 
     let application_id = sqlx::query_scalar("PRAGMA main.application_id")

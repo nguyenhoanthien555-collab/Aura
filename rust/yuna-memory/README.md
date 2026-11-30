@@ -43,6 +43,14 @@ The Rust search returns episode provenance with a bounded BM25 result
 set. It quotes query terms and binds the query and category parameters.
 The lexical index is a preview for the hybrid retrieval migration.
 
+## Read existing transcripts
+
+`LegacyTranscript` follows the existing Python `MemoryManager.get_recent`
+ordering and exact session filter. It opens the SQLite file read-only
+and returns at most 128 rows. Databases written before session IDs
+exist expose their legacy rows only to the default session. Timestamps
+and roles are carried through unmodified.
+
 ## Preview hybrid retrieval
 
 `yuna_memory::hybrid::search` combines the BM25 ranking and the existing
