@@ -1,0 +1,75 @@
+# Yuna Rust migration baseline
+
+The development baseline is `9caf0eb65ac3c8c50d33e3f23c69388850e135a2`.
+The plan's earlier source snapshot was `6e470a3`. The measurements here
+use the local development baseline and the stacked migration branches.
+
+## Compatibility inventory
+
+| Boundary | Contract at baseline | Migration evidence |
+| --- | --- | --- |
+| HTTP and WebSocket chat | FastAPI response and error fields, session and request IDs, ordered text chunks, complete and interrupt frames | FastAPI fixture replay, Android JVM suite, loopback bridge |
+| Brain | ConversationManager, editable personality files, provider routing, optional vision and tools, current model prompts | Explicit role tests, six-prompt Python oracle, native local text and session lifecycle |
+| SQLite | Python owns the transcript, memory, task and sync tables | Read-only SQLx inventory and online-backup migration rehearsal |
+| Autonomy | Python policy, send ledger, task and recovery logic, notification polling | Existing daemon cadence parity and optional Rust scheduler, durable outbox lease tests |
+| Voice | Python Whisper and TTS providers, event-driven voice and avatar interfaces | Windows capture and playback wheels, synthetic PCM tests and real output probe |
+| World | Avatar state and expressions in Python, installed Warudo scene uses iFacialMocap | Wire parity, model-mapped VMC loopback and playback-timed mouth events |
+| Agent | Registry and capability checks, task approval fingerprints, execution and verification | Scoped approval tests, Python is the execution authority |
+
+The Android JVM baseline passed 493 tests. The broad Python base run had
+4,071 passes, 22 failures, three skips and one deselection. The structured
+prompt comparison had 4,105 passes and the same 22 failing test IDs.
+Both runs excluded two modules with pre-existing collection errors,
+`test_cognitive_phase16_omni_mesh.py` and `test_mesh_relay_stress.py`.
+
+## Latency references
+
+The loopback comparison replayed the same deterministic text fixture.
+REST includes reading the full response body. WebSocket first-chunk
+latency starts after the upgrade, at the first chat frame sent.
+
+| Fixture measurement | FastAPI median | Rust median | FastAPI p95 | Rust p95 |
+| --- | ---: | ---: | ---: | ---: |
+| REST complete | 0.692 ms | 0.355 ms | 0.808 ms | 0.519 ms |
+| WebSocket first chunk | 0.339 ms | 0.163 ms | 0.514 ms | 0.302 ms |
+| WebSocket complete | 0.738 ms | 0.213 ms | 0.915 ms | 0.334 ms |
+
+A separate inference comparison used the same Qwen3 4B GGUF, llama.cpp
+b12774 Vulkan backend, sampling settings and Python Brain prompt through
+both direct FastAPI and the Rust bridge. Reply digests matched in every
+paired run. The model's own tokenizer counted 6,417 prompt tokens, with
+1,647 tokens free after reserving 128 output tokens in an 8,192-token
+context. The native text preview sent a shorter prompt, so its model
+timings are excluded from this comparison.
+
+| WebSocket first chunk | Direct median | Rust bridge median | Direct p95 | Rust bridge p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Prompt cache disabled, 6 turns per path | 2,390.325 ms | 2,360.231 ms | 2,432.131 ms | 2,463.426 ms |
+| Repeated prompt with cache enabled, 12 turns per path | 35.458 ms | 25.871 ms | 48.731 ms | 39.170 ms |
+
+The memory rehearsal verified 1,052 row digests across 29 legacy tables,
+including repeat application of the additive index migration. With 400
+eligible synthetic vectors, hybrid retrieval p95 was 1.571 ms over 120
+calls, excluding embedding generation. The native notification outbox
+enqueue, claim and acknowledgement p95 was 4.708 ms over 100 calls.
+Audio conversion p95 was 0.429 ms for one second of synthetic stereo PCM.
+WASAPI directly played a local fixture and the ephemeral UDP receiver
+observed the mouth close 25.68 ms after the interruption request in one run.
+
+## Reproduce
+
+The existing scripts and crate READMEs identify the runnable benchmarks.
+Local run reports are stored under the ignored `test_tmp/` directory.
+
+- [Rust fixture, Brain bridge and inference benchmarks](../rust/yuna-transport/README.md)
+- [SQLite read-only inventory and migration rehearsal](../rust/yuna-memory/README.md)
+- [Scheduler and durable notification benchmark](../rust/yuna-autonomy/README.md)
+- [Audio conversion and device probes](../rust/yuna-voice/README.md)
+- [Warudo packet contracts](../rust/yuna-world/README.md)
+
+Production startup still uses FastAPI. Acceptance work includes a full
+client route inventory, cloud-provider and vision parity, durable mobile
+acknowledgements, continuous microphone barge-in and synchronized rendering
+on the selected Warudo scene. Measurements at idle and under sustained
+concurrency, and time from sentence readiness to audible TTS, need their
+own matched production runs.
