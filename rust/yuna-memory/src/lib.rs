@@ -1,3 +1,5 @@
+pub mod episodes;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;

@@ -19,3 +19,26 @@ a failing exit code with the JSON report.
 Phase 4 verification uses the same checks on the source and a disposable
 copy. The inventory is a baseline for migration checks. Matching counts
 alone does not establish row equivalence.
+
+## Rehearse the episodic index
+
+```powershell
+cargo build --locked -p yuna-memory --example migrate_episode_index
+python -m scripts.verify_rust_memory_migration data/memory.db target/debug/examples/migrate_episode_index.exe
+```
+
+The verifier takes an online SQLite backup into an isolated temporary
+directory, runs the migration twice, and compares legacy schema and
+typed row digests after each run. The database source is opened read-only.
+The verification summary contains only aggregate counts and timing.
+
+Migration 1 requires the existing `episodic_memories` table. It adds an
+external-content FTS5 index and sync triggers in one SQLx migration. SQLite
+stores the original episode content in its existing table, and the migration
+records its version and checksum in `_sqlx_migrations`. Existing Python
+writers continue using their normal inserts, updates and deletes. Run
+the example only against a disposable copy, as in the verifier above.
+
+The Rust search returns episode provenance with a bounded BM25 result
+set. It quotes query terms and binds the query and category parameters.
+The lexical index is a preview for the hybrid retrieval migration.
