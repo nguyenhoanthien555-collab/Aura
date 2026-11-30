@@ -29,6 +29,9 @@ def inventory():
         if method.upper() in METHODS
     }
     stream = (REMOTE / "AuraStreamClient.kt").read_text(encoding="utf-8")
+    bridge = (PROJECT_ROOT / "rust/yuna-transport/src/bridge.rs").read_text(encoding="utf-8")
+    read_paths = bridge.split("const ANDROID_READ_PATHS:", 1)[1].split("];", 1)[0]
+    opt_in = {("GET", path) for path in re.findall(r'"(/api/[^"]+)"', read_paths)}
     return {
         "retrofit_methods": len(client),
         "fastapi_openapi_operations": len(upstream),
@@ -37,6 +40,9 @@ def inventory():
         "remaining_retrofit_groups": dict(Counter(
             path.split("/")[2] for _, path in client - BRIDGED_ANDROID_HTTP
         )),
+        "optional_bridged_reads_matched": len(client & upstream & opt_in),
+        "optional_bridge_operation_mismatches": sorted(opt_in - (client & upstream)),
+        "remaining_with_optional_reads": len(client - BRIDGED_ANDROID_HTTP - opt_in),
         "ws_chat_declared": "/api/chat/stream" in stream,
     }
 

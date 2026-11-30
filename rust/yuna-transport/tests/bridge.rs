@@ -186,6 +186,100 @@ async fn bridge_preserves_known_probe_status_and_keeps_other_paths_closed() {
 }
 
 #[tokio::test]
+async fn android_reads_require_opt_in_and_relay_the_known_query_and_headers() {
+    let routes = Router::new()
+        .route(
+            "/api/memory/facts",
+            get(|RawQuery(query): RawQuery, headers: HeaderMap| async move {
+                assert_eq!(query.as_deref(), Some("q=ch%C3%A0o%20Yuna&limit=3&q=2%2F3"));
+                assert_eq!(headers[header::ORIGIN], "http://localhost");
+                if headers.get(header::AUTHORIZATION).is_none() {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        [(header::WWW_AUTHENTICATE, "Bearer")],
+                    )
+                        .into_response();
+                }
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture");
+                assert!(!headers.contains_key(header::COOKIE));
+                (StatusCode::OK, "fixture memory").into_response()
+            }),
+        )
+        .route(
+            "/api/memory/graph",
+            get(|| async { vec![b'x'; 8 * 1024 * 1024 + 1] }),
+        )
+        .route(
+            "/api/notifications",
+            get(|| async { StatusCode::IM_A_TEAPOT }),
+        )
+        .route(
+            "/api/memory/export",
+            get(|| async { StatusCode::IM_A_TEAPOT }),
+        )
+        .route(
+            "/api/sync/conflicts",
+            post(|| async { StatusCode::IM_A_TEAPOT }),
+        );
+    let (address, task) = upstream(routes).await;
+    let bridge = ChatBridge::new(address.port()).unwrap();
+    let query = "/api/memory/facts?q=ch%C3%A0o%20Yuna&limit=3&q=2%2F3";
+    let request = || Request::get(query).header(header::ORIGIN, "http://localhost");
+
+    let default = bridge
+        .router()
+        .oneshot(request().body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(default.status(), StatusCode::NOT_FOUND);
+    let app = bridge.with_android_reads().router();
+    let denied = app
+        .clone()
+        .oneshot(request().body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.headers()[header::WWW_AUTHENTICATE], "Bearer");
+    let request = request()
+        .header(header::AUTHORIZATION, "Bearer fixture")
+        .header(header::COOKIE, "fixture=sensitive")
+        .body(Body::empty())
+        .unwrap();
+    let reply = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        to_bytes(reply.into_body(), 1024).await.unwrap(),
+        "fixture memory"
+    );
+    for (method, path, expected) in [
+        ("GET", "/api/memory/graph", StatusCode::BAD_GATEWAY),
+        ("GET", "/api/notifications", StatusCode::NOT_FOUND),
+        ("GET", "/api/memory/export", StatusCode::NOT_FOUND),
+        (
+            "POST",
+            "/api/sync/conflicts",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
+    }
+    let too_long = Request::get(format!("/api/memory/facts?q={}", "x".repeat(8192)))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.oneshot(too_long).await.unwrap().status(),
+        StatusCode::URI_TOO_LONG
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn websocket_relays_bidirectional_control_and_upstream_close() {
     let app = Router::new().route(
         "/api/chat/stream",

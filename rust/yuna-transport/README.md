@@ -286,3 +286,13 @@ fallback can satisfy readiness when the primary is unavailable. These
 probes have separate capacity from chat. In fixture and hosted modes,
 readiness reports whether the provider was configured and instantiated.
 No hosted inference request is made for a readiness probe.
+
+## Optional Android read routes
+
+With `YUNA_TRANSPORT_UPSTREAM_PORT` set, set
+`YUNA_TRANSPORT_ANDROID_READS=1` to relay the Android GET routes for
+settings, providers, memory, sync and system telemetry. FastAPI validates
+the bearer token and query parameters. The bridge has independent read
+capacity, a ten-second deadline, an 8 KiB query cap and an 8 MiB response
+cap. Responses specify `Cache-Control: no-store`. Mobile notification
+collection and mutations still go directly to FastAPI.

@@ -7,7 +7,7 @@ use axum::{
         MatchedPath, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderMap, HeaderName, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -34,6 +34,22 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 const TURN_TIMEOUT: Duration = Duration::from_secs(120);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
+const MAX_QUERY_BYTES: usize = 8192;
+const ANDROID_READ_PATHS: &[&str] = &[
+    "/api/settings",
+    "/api/providers",
+    "/api/providers/health",
+    "/api/sync/events/pull",
+    "/api/sync/status",
+    "/api/sync/conflicts",
+    "/api/memory/overview",
+    "/api/memory/facts",
+    "/api/memory/graph",
+    "/api/memory/episodes",
+    "/api/system/telemetry",
+];
 const AUTH_HEADERS: &[HeaderName] = &[header::AUTHORIZATION, header::ORIGIN];
 const REST_RESPONSE_HEADERS: &[HeaderName] = &[
     header::CONTENT_TYPE,
@@ -51,6 +67,8 @@ pub struct ChatBridge {
     port: u16,
     slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
+    read_slots: Arc<Semaphore>,
+    android_reads: bool,
     shutdown: CancellationToken,
 }
 
@@ -74,17 +92,29 @@ impl ChatBridge {
             port,
             slots: Arc::new(Semaphore::new(CAPACITY as usize)),
             probe_slots: Arc::new(Semaphore::new(2)),
+            read_slots: Arc::new(Semaphore::new(4)),
+            android_reads: false,
             shutdown: CancellationToken::new(),
         })
     }
 
+    pub fn with_android_reads(mut self) -> Self {
+        self.android_reads = true;
+        self
+    }
+
     pub fn router(&self) -> Router {
-        Router::new()
+        let mut router = Router::new()
             .route("/api/chat", post(rest))
             .route("/api/chat/stream", get(websocket))
             .route("/api/health", get(probe))
-            .route("/api/ready", get(probe))
-            .with_state(self.clone())
+            .route("/api/ready", get(probe));
+        if self.android_reads {
+            for path in ANDROID_READ_PATHS {
+                router = router.route(path, get(android_read));
+            }
+        }
+        router.with_state(self.clone())
     }
 
     pub async fn serve(
@@ -153,9 +183,43 @@ async fn probe(State(state): State<ChatBridge>, route: MatchedPath, request: Req
         biased;
         _ = state.shutdown.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         response = timeout(PROBE_TIMEOUT, async {
-            relay_response(state.client.request(method, url).headers(headers).send().await).await
+            relay_response(state.client.request(method, url).headers(headers).send().await, MAX_WIRE_BYTES).await
         }) => response.unwrap_or_else(|_| upstream_failure(StatusCode::GATEWAY_TIMEOUT)),
     }
+}
+
+async fn android_read(
+    State(state): State<ChatBridge>,
+    route: MatchedPath,
+    request: Request,
+) -> Response {
+    let Ok(_permit) = state.read_slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    let query = request.uri().query();
+    if query.is_some_and(|value| value.len() > MAX_QUERY_BYTES) {
+        return StatusCode::URI_TOO_LONG.into_response();
+    }
+    let mut url = format!("http://127.0.0.1:{}{}", state.port, route.as_str());
+    if let Some(query) = query {
+        url.push('?');
+        url.push_str(query);
+    }
+    let mut headers = HeaderMap::new();
+    headers_from(request.headers(), &mut headers, AUTH_HEADERS);
+    let method = request.method().clone();
+    let mut response = tokio::select! {
+        biased;
+        _ = state.shutdown.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        response = timeout(READ_TIMEOUT, async {
+            let upstream = state.client.request(method, url).headers(headers).send().await;
+            relay_response(upstream, MAX_READ_BYTES).await
+        }) => response.unwrap_or_else(|_| upstream_failure(StatusCode::GATEWAY_TIMEOUT)),
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn rest(State(state): State<ChatBridge>, request: Request) -> Response {
@@ -200,17 +264,20 @@ async fn forward_rest(state: &ChatBridge, request: Request) -> Response {
         .body(body)
         .send()
         .await;
-    relay_response(reply).await
+    relay_response(reply, MAX_WIRE_BYTES).await
 }
 
-async fn relay_response(reply: Result<reqwest::Response, reqwest::Error>) -> Response {
+async fn relay_response(
+    reply: Result<reqwest::Response, reqwest::Error>,
+    limit: usize,
+) -> Response {
     let Ok(mut reply) = reply else {
         return upstream_failure(StatusCode::BAD_GATEWAY);
     };
     let mut headers = HeaderMap::new();
     headers_from(reply.headers(), &mut headers, REST_RESPONSE_HEADERS);
     let status = reply.status();
-    let body = match bounded_body(&mut reply).await {
+    let body = match bounded_body(&mut reply, limit).await {
         Ok(body) => body,
         Err(()) => return upstream_failure(StatusCode::BAD_GATEWAY),
     };
@@ -220,16 +287,16 @@ async fn relay_response(reply: Result<reqwest::Response, reqwest::Error>) -> Res
     response
 }
 
-async fn bounded_body(reply: &mut reqwest::Response) -> Result<Bytes, ()> {
+async fn bounded_body(reply: &mut reqwest::Response, limit: usize) -> Result<Bytes, ()> {
     if reply
         .content_length()
-        .is_some_and(|size| size > MAX_WIRE_BYTES as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return Err(());
     }
     let mut body = Vec::new();
     while let Some(chunk) = reply.chunk().await.map_err(|_| ())? {
-        if chunk.len() > MAX_WIRE_BYTES - body.len() {
+        if chunk.len() > limit - body.len() {
             return Err(());
         }
         body.extend_from_slice(&chunk);

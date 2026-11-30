@@ -18,7 +18,7 @@ from events.bus import EventBus
 from scripts.benchmark_rust_chat_transport import python_worker, server
 from scripts.record_rust_chat_contract import FRAGMENTS, REPLY, SESSION, TOKEN, fixture_app
 from server.errors import ProviderUnavailableError
-from server.routes import health
+from server.routes import health, memory, settings as settings_routes
 
 
 class CountingProvider:
@@ -76,9 +76,22 @@ def serve_brain():
             "ready": False, "llm_provider": "fixture",
             "problems": ["runtime has not finished starting"],
         },
+        settings_service=SimpleNamespace(get=lambda: {"effective": {"fixture": True}}),
     )
-    with fixture_app(runtime) as app, patch.object(health, "get_runtime", return_value=runtime):
+    fact = SimpleNamespace(
+        id=1, key="fixture_greeting", value="Chào Yuna", category="fixture",
+        source="user", created_at="2026-11-30", updated_at="2026-11-30",
+    )
+    profile = SimpleNamespace(all=lambda **_kwargs: [fact], by_category=lambda _category: [fact])
+    with (
+        fixture_app(runtime) as app,
+        patch.object(health, "get_runtime", return_value=runtime),
+        patch.object(settings_routes, "get_runtime", return_value=runtime),
+        patch.object(memory, "get_profile_store", return_value=profile),
+    ):
         app.include_router(health.router)
+        app.include_router(settings_routes.router)
+        app.include_router(memory.router)
         @app.get("/fixture-counts")
         def snapshot():
             with lock:
@@ -90,7 +103,7 @@ def serve_brain():
         )
 
 
-def verify(port, upstream):
+def verify(port, upstream, android_reads=False):
     headers = {"Authorization": f"Bearer {TOKEN}"}
     payload = {
         "session_id": SESSION,
@@ -113,6 +126,10 @@ def verify(port, upstream):
             "ready": False, "llm_provider": "fixture",
             "problems": ["runtime has not finished starting"],
         }
+        if android_reads:
+            verify_android_reads(client, upstream, headers)
+        else:
+            assert client.get("/api/memory/facts", headers=headers).status_code == 404
 
         rejected = client.post("/api/chat", json=payload)
         assert rejected.status_code == 401 and rejected.headers["WWW-Authenticate"] == "Bearer"
@@ -161,14 +178,36 @@ def verify(port, upstream):
     return counts
 
 
+def verify_android_reads(client, upstream, headers):
+    with httpx.Client(base_url=f"http://127.0.0.1:{upstream}", trust_env=False) as direct:
+        for path, status in (
+            ("/api/settings", 200),
+            ("/api/memory/facts?q=ch%C3%A0o%20Yuna&limit=3", 200),
+            ("/api/memory/facts?limit=0", 422),
+        ):
+            expected = direct.get(path, headers=headers)
+            actual = client.get(path, headers=headers)
+            assert actual.status_code == expected.status_code == status
+            assert actual.content == expected.content
+            assert actual.headers["Cache-Control"] == "no-store"
+            if "q=" in path:
+                assert actual.json()["facts"][0]["value"] == "Chào Yuna"
+    rejected = client.get("/api/memory/facts")
+    assert rejected.status_code == 401 and rejected.headers["WWW-Authenticate"] == "Bearer"
+    assert client.get("/api/notifications", headers=headers).status_code == 404
+    assert client.post("/api/memory/facts", headers=headers, json={}).status_code == 405
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust_binary", type=Path)
+    parser.add_argument("--android-reads", action="store_true")
     args = parser.parse_args()
     brain = python_worker("scripts.verify_rust_chat_bridge", "serve_brain")
     bridge = [str(args.rust_binary.resolve(strict=True))]
-    with server(brain) as upstream, server(bridge, upstream_port=upstream) as port:
-        print(json.dumps(verify(port, upstream), sort_keys=True))
+    options = {"YUNA_TRANSPORT_ANDROID_READS": "1"} if args.android_reads else {}
+    with server(brain) as upstream, server(bridge, upstream_port=upstream, overrides=options) as port:
+        print(json.dumps(verify(port, upstream, args.android_reads), sort_keys=True))
 
 
 if __name__ == "__main__":

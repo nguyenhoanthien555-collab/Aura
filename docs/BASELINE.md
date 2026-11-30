@@ -35,6 +35,13 @@ The optional notification delivery slice adds two matched Retrofit POST
 operations to FastAPI, bringing the inventory to 38 Android operations and
 82 OpenAPI operations. Both new operations use the existing FastAPI service.
 
+An optional read-only slice forwards 11 additional Retrofit operations
+in settings, provider status, memory, sync and telemetry, with 25
+Retrofit operations still served directly by FastAPI. Loopback acceptance
+compares authenticated settings and memory JSON byte for byte and checks
+that query validation, missing credentials and write methods are handled
+consistently with the bridge's documented route scope.
+
 ## Latency references
 
 The loopback comparison replayed the same deterministic text fixture.

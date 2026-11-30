@@ -52,6 +52,8 @@ jobs:
           cargo build --locked -p yuna-transport
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m scripts.verify_rust_chat_bridge target/debug/yuna-transport.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_rust_chat_bridge target/debug/yuna-transport.exe --android-reads
       - name: Build and install release wheels
         if: matrix.mode == 'native'
         run: |
