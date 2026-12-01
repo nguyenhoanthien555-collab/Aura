@@ -75,7 +75,7 @@ OWNER_DEFINED_ENDPOINTS = {"custom": "CUSTOM_BASE_URL"}
 # PROVIDER_KEYS). `mock` is handled separately in `_create_provider` and
 # is not listed here. Kept as an (empty) tuple because the settings
 # validator and `_skip_reason` still consume it.
-KEYLESS_PROVIDERS: tuple[str, ...] = ()
+KEYLESS_PROVIDERS: tuple[str, ...] = ("antigravity",)
 
 # The providers built on `brain/providers/http_chat.py`, which take an
 # identical constructor. Registering one is a row here and a small file,
@@ -428,6 +428,14 @@ class BrainRouter:
         or whether its key was present.
         """
 
+        if name == "antigravity":
+            from brain.providers.antigravity import AntigravityProvider
+            return AntigravityProvider(
+                model=config.get("antigravity_model") or os.getenv("ANTIGRAVITY_MODEL", "gemini-3.8-flash-low"),
+                timeout=float(config.get("timeout", 60.0)),
+                effort=config.get("antigravity_effort") or os.getenv("ANTIGRAVITY_EFFORT", "low"),
+            )
+
         if name == "gemini":
             if not os.getenv("GEMINI_API_KEY"):
                 return None
@@ -544,6 +552,14 @@ class BrainRouter:
             self.provider, "provider_name", self.provider_name
         )
 
+
+    def generate_data(self, prompt: str) -> str:
+        """Never downgrade a data-only request to an unrestricted agent call."""
+        generate = getattr(self.provider, "generate_data", None)
+        if not callable(generate):
+            from brain.providers.errors import ProviderUnavailableError
+            raise ProviderUnavailableError("Selected provider has no data-only inference contract")
+        return generate(prompt)
 
     def generate(self, prompt: str, **kwargs) -> str:
         """

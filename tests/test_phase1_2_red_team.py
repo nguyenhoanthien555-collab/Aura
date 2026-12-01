@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from core.action_intent import ActionEffect, CapabilitySemantics, IntentDomain, IntentOperation
 from agent.runtime import AgentRun, AgentRuntime, Directive, RunStatus, StopReason
 from brain.conversation import ConversationManager
 from brain.verify import EvidenceLedger, ResponseVerifier
@@ -63,7 +64,7 @@ from server.runtime import get_runtime, init_runtime, is_initialized, shutdown_r
 from unittest.mock import MagicMock
 from server.config import settings
 from tools.outcome import SideEffect
-from tools.base import Tool, ToolResult, ToolRisk
+from tools.base import Parameter, Tool, ToolResult, ToolRisk
 from tools.executor import ToolExecutor, ToolPolicy
 from tools.outcome import Evidence, EvidenceKind, ToolStatus
 from core.capabilities import registry as cap_registry
@@ -106,10 +107,18 @@ class RedTeamSideEffectTool(Tool):
     description = "Red team probe tool for adversarial verification"
     risk = ToolRisk.SAFE
     side_effect = SideEffect.NON_IDEMPOTENT
+    parameters = (Parameter(name="action", type="string", required=True),)
 
     def __init__(self, name: str = "red_team_tool", should_fail: bool = False):
         self.name = name
         super().__init__()
+        self.action_semantics = CapabilitySemantics(
+            domain=IntentDomain.DEVICE,
+            operation=IntentOperation.CHANGE,
+            effect=ActionEffect.MUTATION,
+            target=name,
+            argument_bindings=(("action", "action"),),
+        )
         self.execution_count = 0
         self.should_fail = should_fail
         self._lock = threading.Lock()
@@ -169,7 +178,19 @@ class RedTeamLLM:
             self.calls += 1
             if any(k in prompt for k in ("STATUS:", "OUTCOME:", "RECOVERY:", "Executed side effect", "was not run again")):
                 return self.final_reply
-            return json.dumps({"tool": self.tool_name, "arguments": self.arguments})
+            return json.dumps({
+                "steps": [{"intent": {
+                    "domain": "device",
+                    "operation": "change",
+                    "target": self.tool_name,
+                    "requested_arguments": self.arguments,
+                    "execution_required": True,
+                    "ambiguous": False,
+                    "missing_information": [],
+                }}],
+                "references": [],
+                "clarification": None,
+            })
 
 # ==============================================================================
 # PHASE 1: /api/chat & InvocationLedger Attacks (1 - 10)
@@ -244,7 +265,7 @@ def test_attack_3_ledger_race_concurrent_requests(isolated_db):
     def worker(worker_id: int):
         barrier.wait()
         resp = runtime.chat(
-            f"run probe from worker {worker_id}",
+            f"run race_probe_tool action concurrent from worker {worker_id}",
             session_id=f"session_race_{msg_id}",
             context={"message_id": msg_id},
         )
@@ -281,7 +302,7 @@ def test_attack_4_duplicate_http_request(isolated_db):
     with TestClient(app) as client:
         payload = {
             "session_id": f"sess_{msg_id}",
-            "message": "execute dup tool",
+            "message": "execute dup_http_tool action dup_test",
             "context": {"message_id": msg_id},
         }
         resp1 = client.post("/api/chat", json=payload, headers={"Authorization": f"Bearer {settings.auth_token}"})
@@ -313,10 +334,16 @@ def test_attack_5_different_message_id_same_logical_action(isolated_db):
     msg_id_2 = f"msg_action_{uuid.uuid4().hex[:8]}"
 
     runtime.services.engine.conversation.llm = RedTeamLLM(tool_name="action_boundary_tool", arguments={"action": "turn_on_light"})
-    r1 = runtime.chat("turn on light", context={"message_id": msg_id_1})
+    r1 = runtime.chat(
+        "turn on light with action_boundary_tool action turn_on_light",
+        context={"message_id": msg_id_1},
+    )
 
     runtime.services.engine.conversation.llm = RedTeamLLM(tool_name="action_boundary_tool", arguments={"action": "turn_on_light"})
-    r2 = runtime.chat("turn on light again", context={"message_id": msg_id_2})
+    r2 = runtime.chat(
+        "turn on light again with action_boundary_tool action turn_on_light",
+        context={"message_id": msg_id_2},
+    )
 
     assert tool.execution_count == 2
 

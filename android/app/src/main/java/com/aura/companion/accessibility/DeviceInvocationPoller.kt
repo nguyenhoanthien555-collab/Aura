@@ -73,9 +73,8 @@ class DeviceInvocationPoller(
                 val result = repository.pollDeviceInvocations(
                     deviceId(),
                     timeoutS = timeoutS,
-                    capabilities = (dispatcher as? DeviceCapabilityReporter)
-                        ?.capabilityStatus()
-                        ?: emptyMap(),
+                    capabilities = (dispatcher as? DeviceCapabilityReporter)?.capabilityStatus() ?: emptyMap(),
+                    deviceContext = (dispatcher as? DeviceCapabilityReporter)?.deviceContext(),
                 )
             ) {
                 is AuraResult.Ok -> result.value.invocations
@@ -119,6 +118,8 @@ class DeviceInvocationPoller(
                         toolCallId = invocation.toolCallId,
                         tool = invocation.tool,
                         arguments = invocation.arguments,
+                        actionContext = invocation.actionContext,
+                        invocationId = invocation.invocationId,
                     )
                 )
             } catch (cancelled: CancellationException) {
@@ -152,6 +153,7 @@ class DeviceInvocationPoller(
                 observation = report.observation?.let {
                     PROTOCOL_JSON.encodeToJsonElement(it).jsonObject
                 },
+                actionLifecycle = report.actionLifecycle,
             ).also { completedReports[invocation.invocationId] = it }
         }
 

@@ -1,5 +1,6 @@
 @echo off
-title AURA Core Launcher
+chcp 65001 >nul
+title AURA 24/7 Core — Antigravity Station
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\python.exe" (

@@ -4,6 +4,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
 
     <!--
         Runtime-requested on Android 13+, and only when the user turns
@@ -17,6 +19,9 @@
     -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!--
@@ -90,6 +95,18 @@
         android:theme="@style/Theme.Aura"
         tools:targetApi="34">
 
+        <activity android:name=".voice.LiveDuplexCallActivity" android:exported="false" />
+        <service android:name=".sync.ForegroundSyncService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".notifications.MessageReadoutService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service android:name=".voice.BackgroundWakeService" android:exported="false" android:foregroundServiceType="microphone" />
+
+        <service android:name=".notifications.AuraNotificationListener" android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -152,7 +169,7 @@
         <!-- Full-screen Lockscreen Cyber Alarm Activity -->
         <activity
             android:name=".alarm.ui.AuraAlarmActivity"
-            android:exported="false"
+            android:exported="true"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:launchMode="singleInstance"

@@ -203,21 +203,29 @@ class AuraActionExecutor(
                 }
             }
             "click" -> {
-                val node = resolvedNode ?: return false
-                clickWithRecovery(node, resolvedNodeMeta, action.nodeId ?: "unknown")
+                if (action.x != null && action.y != null) {
+                    performTapGesture(action.x, action.y).isSuccess
+                } else {
+                    val node = resolvedNode ?: return false
+                    clickWithRecovery(node, resolvedNodeMeta, action.nodeId ?: "unknown")
+                }
             }
             "long_click" -> {
-                val node = resolvedNode ?: return false
-                if (node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
-                    true
+                if (action.x != null && action.y != null) {
+                    performLongPressGesture(action.x, action.y, action.durationMs ?: 600L).isSuccess
                 } else {
-                    val parent = getClickableParent(node)
-                    if (parent != null) {
-                        val parentSuccess = parent.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
-                        parent.recycle()
-                        if (parentSuccess) return true
+                    val node = resolvedNode ?: return false
+                    if (node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                        true
+                    } else {
+                        val parent = getClickableParent(node)
+                        if (parent != null) {
+                            val parentSuccess = parent.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                            parent.recycle()
+                            if (parentSuccess) return true
+                        }
+                        false
                     }
-                    false
                 }
             }
             "input_text" -> {
@@ -281,18 +289,22 @@ class AuraActionExecutor(
                 }
             }
             "scroll_screen" -> {
-                val scrollableNode = findScrollableNode(service.rootInActiveWindow)
-                if (scrollableNode != null) {
-                    val dir = action.direction ?: "down"
-                    val success = if (dir == "down" || dir == "right") {
-                        scrollableNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                    } else {
-                        scrollableNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-                    }
-                    scrollableNode.recycle()
-                    success
+                if (action.startX != null && action.startY != null && action.endX != null && action.endY != null) {
+                    performSwipeGesture(action.startX, action.startY, action.endX, action.endY, action.durationMs ?: 300L).isSuccess
                 } else {
-                    false
+                    val scrollableNode = findScrollableNode(service.rootInActiveWindow)
+                    if (scrollableNode != null) {
+                        val dir = action.direction ?: "down"
+                        val success = if (dir == "down" || dir == "right") {
+                            scrollableNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                        } else {
+                            scrollableNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                        }
+                        scrollableNode.recycle()
+                        success
+                    } else {
+                        false
+                    }
                 }
             }
             "back" -> {
@@ -439,6 +451,106 @@ class AuraActionExecutor(
 
         return resultRef.get()
 
+    }
+
+    fun performLongPressGesture(x: Int, y: Int, durationMs: Long = 600L): GestureResult {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) {
+            Log.w("AuraActionExecutor", "Gesture API not available below API 24.")
+            return GestureResult.DispatchRejected
+        }
+
+        val path = android.graphics.Path().apply {
+            moveTo(x.toFloat(), y.toFloat())
+        }
+        val gestureDescription = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, durationMs))
+            .build()
+
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val resultRef = java.util.concurrent.atomic.AtomicReference<GestureResult>(GestureResult.Timeout)
+
+        val dispatched = try {
+            service.dispatchGesture(gestureDescription, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                    resultRef.set(GestureResult.Completed)
+                    latch.countDown()
+                }
+                override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                    resultRef.set(GestureResult.Cancelled)
+                    latch.countDown()
+                }
+            }, null)
+        } catch (e: Exception) {
+            Log.e("AuraActionExecutor", "dispatchGesture long press threw exception: $e")
+            return GestureResult.Error(e)
+        }
+
+        if (!dispatched) {
+            Log.w("AuraActionExecutor", "dispatchGesture long press returned false at ($x,$y)")
+            return GestureResult.DispatchRejected
+        }
+
+        try {
+            val timeout = durationMs + 2500L
+            val completed = latch.await(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!completed) {
+                return GestureResult.Timeout
+            }
+        } catch (e: InterruptedException) {
+            return GestureResult.Error(e)
+        }
+
+        return resultRef.get()
+    }
+
+    fun performSwipeGesture(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Long = 300L): GestureResult {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) {
+            Log.w("AuraActionExecutor", "Gesture API not available below API 24.")
+            return GestureResult.DispatchRejected
+        }
+
+        val path = android.graphics.Path().apply {
+            moveTo(startX.toFloat(), startY.toFloat())
+            lineTo(endX.toFloat(), endY.toFloat())
+        }
+        val gestureDescription = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, durationMs))
+            .build()
+
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val resultRef = java.util.concurrent.atomic.AtomicReference<GestureResult>(GestureResult.Timeout)
+
+        val dispatched = try {
+            service.dispatchGesture(gestureDescription, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                    resultRef.set(GestureResult.Completed)
+                    latch.countDown()
+                }
+                override fun onCancelled(gestureDescription: android.accessibilityservice.GestureDescription?) {
+                    resultRef.set(GestureResult.Cancelled)
+                    latch.countDown()
+                }
+            }, null)
+        } catch (e: Exception) {
+            Log.e("AuraActionExecutor", "dispatchGesture swipe threw exception: $e")
+            return GestureResult.Error(e)
+        }
+
+        if (!dispatched) {
+            return GestureResult.DispatchRejected
+        }
+
+        try {
+            val timeout = durationMs + 2500L
+            val completed = latch.await(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!completed) {
+                return GestureResult.Timeout
+            }
+        } catch (e: InterruptedException) {
+            return GestureResult.Error(e)
+        }
+
+        return resultRef.get()
     }
 
     private fun findScrollableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {

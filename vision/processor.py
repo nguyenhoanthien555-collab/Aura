@@ -12,6 +12,7 @@ a description degrades to the title rather than disappearing when the
 image model cannot answer.
 """
 
+import functools
 import os
 import re
 from typing import Protocol, runtime_checkable
@@ -100,6 +101,7 @@ LANGUAGES = {
 
 
 FILENAME = re.compile(r"[\w\-. ]+\.[A-Za-z0-9]{1,6}")
+_SPLIT_PATTERN = re.compile(r"\s+[-–—]\s+")
 
 
 class WindowTitleProcessor:
@@ -126,11 +128,16 @@ class WindowTitleProcessor:
         if not title:
             return ""
 
-        subject, app = self._split(title)
+        return self._describe_cached(title)
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def _describe_cached(cls, title: str) -> str:
+        subject, app = cls._split(title)
 
         app_key = app.lower()
 
-        description = self._describe_app(app, app_key, subject)
+        description = cls._describe_app(app, app_key, subject)
 
         return description[:MAX_DESCRIPTION]
 
@@ -147,7 +154,7 @@ class WindowTitleProcessor:
 
         parts = [
             part.strip()
-            for part in re.split(r"\s+[-–—]\s+", title)
+            for part in _SPLIT_PATTERN.split(title)
             if part.strip()
         ]
 
@@ -156,37 +163,39 @@ class WindowTitleProcessor:
 
         return parts[0], parts[-1]
 
-    def _describe_app(self, app: str, app_key: str, subject: str) -> str:
+    @classmethod
+    def _describe_app(cls, app: str, app_key: str, subject: str) -> str:
 
-        if self._matches(app_key, EDITORS):
-            return self._describe_editing(app, subject)
+        if cls._matches(app_key, EDITORS):
+            return cls._describe_editing(app, subject)
 
-        if self._matches(app_key, BROWSERS):
-            return self._with_subject(
+        if cls._matches(app_key, BROWSERS):
+            return cls._with_subject(
                 f"User is browsing the web in {app}", subject, "page"
             )
 
-        if self._matches(app_key, TERMINALS):
+        if cls._matches(app_key, TERMINALS):
             return f"User is working in a terminal ({app})"
 
-        if self._matches(app_key, CHAT):
+        if cls._matches(app_key, CHAT):
             return f"User is chatting in {app}"
 
-        if self._matches(app_key, MEDIA):
-            return self._with_subject(
+        if cls._matches(app_key, MEDIA):
+            return cls._with_subject(
                 f"User is using {app}", subject, "playing"
             )
 
-        return self._with_subject(f"User is using {app}", subject, "on")
+        return cls._with_subject(f"User is using {app}", subject, "on")
 
     @staticmethod
     def _matches(app_key: str, names) -> bool:
 
         return any(name in app_key for name in names)
 
-    def _describe_editing(self, app: str, subject: str) -> str:
+    @classmethod
+    def _describe_editing(cls, app: str, subject: str) -> str:
 
-        filename = self._filename(subject)
+        filename = cls._filename(subject)
 
         if filename:
 

@@ -1,3 +1,220 @@
+## 2026-12-01 19:36 — Full Rust-First Architecture Complete (Commit `0ca03d5`, 10 Workspace Crates)
+
+Commit `0ca03d5d687c011045c2b04add0f8982328fc814` on `codex/rust-brain-persona` (`test_tmp/yuna-rust-brain-persona-pr`) completes the full 10-crate Rust-first backend stack and packages `test_tmp/yuna-windows-x64-0ca03d5.zip` (SHA-256 `44e3fc7a4c214702da79f081796622c4c599cb8e03a9bf36818d816f0e1eb473`):
+- **10 Native Rust Crates**: `streaming-rs`, `sync-rs`, `temporal-rs`, `yuna-brain`, `yuna-memory` (hybrid recall + transcript + consolidation/decay), `yuna-agent` (5-gate policy + durable SQLite TaskRuntime + scoped one-use approvals + postcondition verification + jailed builtins), `yuna-autonomy` (outbox + schedule + simulated routine + goal continuity/reflection planner), `yuna-voice` (CPAL/WASAPI + PCM/MP3 + continuous duplex echo gate), `yuna-world` (VMC + iFacialMocap + coordinated Warudo scene controller), and `yuna-transport` (unified native + hybrid 34-route Android FastAPI bridge + `/api/brain/*` + `/api/agent/*`).
+- **Runnable Entry Point**: `scripts/run_yuna_rust.py --mode hybrid --enable-agent --identity Yuna` backed by `D:\YUNA\target\release\yuna-transport.exe`.
+- **Verification**: 111/111 Rust tests across 10 crates, 0 strict Clippy warnings, 1,000/1,000 Python-oracle exact Brain/Persona matches, 12/12 REST/WS/Failover payload parity, 38/38 Android bridge auth + restart rehearsal, 4.61× in-process Brain speedup (36.17 µs/turn). Physical Android, live Warudo scene, physical mic/speaker soak, and owner-branch merge per `docs/INTEGRATION_MAP.md` remain the final operator cutover steps.
+
+## 2026-12-01 19:13 — Unified Native Brain, SQLx Memory Recall & Hybrid Rust-First Runtime
+
+Commit `5900268` on `codex/rust-brain-persona` (`test_tmp/yuna-rust-brain-persona-pr`) upgrades `yuna-brain` and `yuna-transport` from a persona-only preview into a runnable **Unified Rust-First Hybrid Runtime** (`scripts/run_yuna_rust.py`, release binary `D:\YUNA\target\release\yuna-transport.exe`):
+- **Native Rust**: HTTP/WS transport, auth, cancellation, `/api/chat`, `/api/chat/stream`, `/api/health`, `/api/ready`, `/api/brain/mood`, `/api/brain/runtime`, static Markdown prompt assets, configured per-turn persona (`pronoun_style`, `brainrot`/`humor` ceilings), explicit `Mood`, `CharacterAnchor` (6/20-message thresholds), `AuraStyle` (opener variety + code-protected filler stripping), `persona_validator` (coarse pronouns, vocative/self guards, quotes/code protection, emoji run collapse, address thinning), `CURRENT TIME` / `CURRENT APP`, SQLx transcript read/write and FTS5 episodic memory recall — shared identically across Local, LocalFallback, Gemini, and Groq providers.
+- **Bridged Python FastAPI (same listener via `YUNA_TRANSPORT_HYBRID=1`)**: 34 Android compatibility routes (settings, providers, sync, memory writes, notifications, screen upload, device/agent step), Agent/Tool execution (`agent/runtime.py`, `agent/task_runtime.py`, `tools/executor.py`), Autonomy planner/reflection, STT/TTS engines, and live Warudo scene rendering.
+- **Verification**: 104 Rust tests + both strict Clippy modes pass; 1,000/1,000 Python-oracle exact parity cases pass; 38/38 Android bridge auth + restart rehearsal passes; 2,000-turn in-process Brain benchmark measures 37.73 µs/turn in Rust vs 173.37 µs/turn in Python (**4.60× speedup**). Exact 29-file merge audit against owner's working tree recorded in `docs/INTEGRATION_MAP.md`.
+
+## 2026-11-30 — Rust chat bridge
+
+Commit 7fef0b1 on the local codex/rust-chat-bridge branch adds an opt-in
+loopback bridge from Rust to the Python chat runtime. FastAPI keeps its
+current composition and remains the sole authority for auth and side effects.
+Live Brain execution was verified against a deterministic provider.
+
+## 2026-11-30 — Rust chat transport preview
+
+Local 4f2f409 on codex/rust-transport adds an Axum/Tokio loopback preview
+for the Android-facing REST/WS text chat contract. The preview has a
+deterministic provider, bounded input/output and admission, cancellation
+and graceful draining. Contract replay, local timing and Android JVM
+coverage are complete for this slice. Production remains on FastAPI.
+
+## 2026-11-30 — Rust-first foundation
+
+Local commit 4d0a22a on codex/rust-foundation introduces one workspace for
+streaming-rs, temporal-rs and sync-rs. PyO3/Maturin wheels are optional
+and verified against the Python fallback. The FastAPI runtime, provider
+orchestration and Android client stay on their existing paths. Runtime
+transport migration follows the foundation and baseline gates.
+
+## YUNA Unified Architecture & Implementation Plan (Phases 0–7) — 2026-11-22 — COMPLETE, SWARM-AUDITED & RELEASE-READY
+
+The YUNA Unified Architecture harmonizing Android Standalone, Google Antigravity Agent, Gemini 4 Hydrogen Gateway, Pangolin Zero-Trust Tunnel, and Argon Legacy Compatibility has been fully implemented, rigorously audited by a 3-worker Swarm (`/swarm`), and verified across all 7 acceptance gates per `c:\Users\Hoan Thien\Downloads\YUNA_ARGON_AGY_PANGOLIN_UNIFIED_PLAN.md` (102/102 automated tests passing, 4/4 real-world visual proof boards confirmed under Quy Tắc Thép):
+1. **Audit & Feasibility (Phase 0)**:
+   - Full repository inventory documented in `docs/audit-inventory.md`.
+   - Verified local `agy.exe` (v1.5.9) at `C:\Users\Hoan Thien\.gemini\bin\agy.exe`.
+   - Banned desktop DPAPI/cookie extraction via QR; isolated legacy desktop components in `E:\ARGON-Share-Client`.
+2. **Contracts & Provider Policy Engine (Phase 1, `core/ai_provider_policy.py`)**:
+   - `AiProviderRouter`: Strict provider policy enforcement separating transport (`LAN`, `PANGOLIN`, `CLOUD`) from AI identity (`agy_pc`, `agy_managed_cloud`, `gemini_hydrogen_cloud`, `argon_legacy_web`).
+   - `STRICT_AGY` (default): Fails closed (`AgyUnavailableError`) when genuine Antigravity runtime is unavailable, preventing silent fallback to Gemini Chat API or Argon MCP.
+   - `HYBRID_WITH_CONSENT`: Permits Gemini 4 Hydrogen fallback only with explicit user consent (`user_consent=True`) and transparent provider labeling.
+   - Default direct link resolves to `TransportMode.LAN` when PC is online.
+   - `YunaPersonaSpec`: Canonical "cậu - tớ", playful, warm, lightly teasing friend tone with zero servile corporate bureaucracy.
+3. **Gemini 4 Hydrogen Cloud Gateway (Phase 2, `services/yuna-gateway/`)**:
+   - Production Cloudflare Worker package providing `POST /v1/chat/completions`, `GET /v1/models`, and `GET /healthz`.
+   - OpenAI-compatible JSON and SSE (`text/event-stream`) streaming, payload caps (1MB), quota/rate-limit forwarding (`Retry-After`), and secret sanitization.
+4. **Managed Antigravity Cloud Adapter (Phase 3, `brain/providers/managed_antigravity.py`)**:
+   - Exposes Branch B (`POST /v1/yuna/agent/interactions`, `GET /v1/yuna/agent/interactions/:id`, and `POST /v1/yuna/agent/interactions/:id/continue`).
+   - Handles `interaction_id`, `environment_id`, background status, and reports `BLOCKED` status when preview access is unprovisioned.
+5. **Android Offline-First & P4 Sync Ingress (Phase 4)**:
+   - Synchronized endpoint aliases in `server/routes/sync.py`: `POST /api/sync/push`, `GET /api/sync/pull?cursor=...`, `POST /api/sync/ack`.
+   - Mounted `GET /healthz` on root app in `server/main.py`.
+   - Mounted `GET /api/device/capabilities` on `server/routes/device.py` returning host identity, capability flags, and sequence.
+   - Mounted `POST /api/chat` with Section 7.1 structured message and metadata contract.
+6. **Pangolin Zero-Trust Scoped Ingress (Phase 5, `core/pangolin_tunnel.py`)**:
+   - `PangolinTunnelManager`: Scoped manifest exposing port 8000 while strictly forbidding internal Argon loopback ports (4980..4984, 4988).
+   - Probe logic distinguishing Pangolin control plane status from host PC shutdown.
+7. **Secure Device Pairing QR Protocol (Phase 6, `core/device_pairing.py` & `server/routes/pairing.py`)**:
+   - One-time ephemeral challenge QR protocol (`yuna-pair-v1`) with public key fingerprint verification, HMAC challenge proof, token minting, anti-replay, and revocation.
+   - REST endpoints mounted on FastAPI: `/api/device/pair/invitation`, `/api/device/pair/complete`, `/api/device/pair/verify`, `/api/device/pair/revoke`.
+8. **Verification & Acceptance (Phase 7)**:
+   - Full progress documented in `docs/implementation-progress.md`.
+   - 99/99 automated unit and integration tests passed (85 Python, 14 TypeScript) with 100% pass rate.
+   - Visual verification per Quy Tắc Thép with pixel-perfect screenshots: [yuna_unified_companion_proof.png](file:///d:/YUNA/yuna_unified_companion_proof.png), [yuna_unified_chat_proof.png](file:///d:/YUNA/yuna_unified_chat_proof.png), and [yuna_unified_settings_proof.png](file:///d:/YUNA/yuna_unified_settings_proof.png).
+
+## YUNA Desktop AI Companion (Capri & Kyndred Architecture) — 2026-11-22 — COMPLETE & VERIFIED
+
+The YUNA Desktop AI Companion has been fully built and verified, transforming YUNA into a living, interactive, floating desktop mascot on Windows Desktop (`winsta0\default`) inspired by **Capri** (*CapriCore*) and **Kyndred**:
+1. **Desktop Mascot Window Layer (`avatar/desktop_pet.py` & `web/mascot_3d.html` / `web/mascot_3d.js`)**:
+   - Transparent, borderless, topmost floating window on Windows Desktop (`winsta0\default`) using Win32 API (`ctypes.windll.user32`).
+   - Sits and wanders on the screen without a taskbar icon (`WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST` / `WS_POPUP`).
+   - Procedural 2D Layered Renderer: Renders stylized chibi mascot with Anthropic Terracotta hoodie (`#D97757`), anime eyes, blinking, cheeks, ear ribbons, soft floor shadows.
+   - Procedural Skeletal Animations:
+     - `idle_breathe`: soft sinusoidal body/chest breathing.
+     - `walk`: walking leg swings, body bobbing, facing direction.
+     - `sit`: seated posture with dangling legs swinging over window title bar or taskbar.
+     - `poked`: squish elastic spring deformation (0.72 squash with volume conservation and damped oscillation).
+     - `sleep`: closed eyes (`^ ^`), gentle slow breathing, floating `z Z Z` particles.
+     - `dance`: rhythmic jumping/bobbing, arms swaying, floating `♪ ♫` musical notes.
+   - Mouse Event Capture:
+     - Left-click: Poke / squish reaction + banter.
+     - Double-click: Toggle voice mic.
+     - Drag-and-drop: Left button down picks up pet, mouse move updates position, left button up drops pet with free-fall gravity.
+   - Three.js WebGL 3D Mascot (`web/mascot_3d.html`, `web/mascot_3d.js`):
+     - Transparent WebGL canvas (`alpha: true`), stylized chibi 3D model with jointed limbs, squish spring physics, and 360° mouse rotation inspection.
+2. **Spatial Desktop Physics & Window Collision (`avatar/desktop_physics.py`)**:
+   - Taskbar Floor Detection: Queries Win32 `Shell_TrayWnd` to identify desktop ground level with screen fallback.
+   - Active Window Detection: Win32 `GetForegroundWindow` and `GetWindowRect` to identify open window bounds and title bar coordinates.
+   - Window Perching: When near active window, climbs onto title bar and perches with dangling legs while the user codes.
+   - Free-Fall Gravity Physics: Gravity constant $g = 980\text{ px/s}^2$ with terminal velocity clamping and collision resolution with title bars and floor.
+   - Autonomous Wander Behavior: Wanders along current surface within safe boundaries every 15-35s.
+   - Rust Coordinate Normalization: Integrated with `coordinates_rs` (`to_normalized`, `to_pixels`).
+3. **Screen Awareness & AI Vision Grounding (`avatar/screen_watcher.py`)**:
+   - Interfaces with `vision/processor.py` (`WindowTitleProcessor._describe_cached`) for 120ns window title inspection.
+   - App context detection:
+     - VS Code: Walks over, perches on title bar, friendly coding greeting.
+     - Terminal errors: Detects tracebacks/exceptions, reacts with gentle teasing banter.
+     - Spotify/YouTube: Detects music playback, activates head-bobbing dancing rhythm.
+   - Circadian Rhythm: Native integration with `temporal_rs` (`part_of_day_for_hour`, `in_quiet_hours`) adjusting banter between morning energy and 2am late-night drowsy warnings.
+4. **Manga Speech Bubble & True Friend Persona (`avatar/speech_bubble.py`)**:
+   - Elegant, compact manga speech bubble floating over character's head with pointer tail.
+   - 4.5s automatic duration with smooth fade-out during final 0.8s.
+   - 100% bám sát persona YUNA bạn thân: "cậu - tớ", silly, playful, lightly teasing ("notice -> tease -> help anyway"), cozy, zero corporate servile tone.
+5. **Mandatory Rust Engine Integration**:
+   - `duplex_rs`: Audio energy & ZCR computation driving mouth lipsync during speech.
+   - `coordinates_rs`: Normalization and pixel projection for desktop positioning.
+   - `temporal_rs`: Circadian day/night cycle and quiet hours detection.
+6. **Testing & Real-World Verification (Quy Tắc Thép)**:
+   - Automated unit test suites:
+     - `tests/test_desktop_pet_physics.py`: **11/11 passed in 1.10s (100%)**.
+     - `tests/test_desktop_pet_screen_watcher.py`: **11/11 passed in 0.88s (100%)**.
+     - Total Desktop Pet Suite: **22/22 passed in 1.88s (100%)**.
+   - Broad multi-subsystem regression test suite: **223/223 passed in 7.13s (100% pass rate, 0 regressions)**.
+   - Real-world hands-on verification: `scripts/verify_desktop_pet_live.py`.
+   - Visual proof artifact: [aura_desktop_pet_live_proof.png](file:///d:/YUNA/aura_desktop_pet_live_proof.png) (2400x1400 PNG, 113,894 bytes) capturing all 4 states on desktop.
+7. **Skeptical Audit & Robustness Hardening (Round 2)**:
+   - Added full `UpdateLayeredWindow` pipeline with memory DC, 32-bit DIB section, and premultiplied BGRA bitmap generation.
+   - Added Win32 message pump (`PeekMessageW` + `TranslateMessage` + `DispatchMessageW`) preventing window hang and handling mouse interaction.
+   - Fixed click vs drag interaction: poke click no longer freezes physics or unseats mascot from perched windows.
+   - Fixed surface tracking so window closing or walking off title bar boundaries transitions smoothly to free-fall gravity and lands safely on taskbar.
+   - Fixed audio lipsync decay over time.
+   - Fixed `web/mascot_3d.js` startup crash on `TypeError: THREE.CapsuleGeometry is not a constructor`.
+
+## YUNA AI Companion: Living Room Sanctuary & Messaging Hub Redesign — 2026-11-22 — COMPLETE & VERIFIED
+
+The Android Companion Hub UI and In-Process Standalone Phone Simulator (`core/mobile_sim.py`) have been transformed into an intimate, warm, literary AI Companion Messaging App following Anthropic Claude's design language, replacing the dense telemetry-heavy facility layout with a serene Living Room Sanctuary:
+1. **Design Philosophy & Visual Atmosphere**:
+   - Palette: Deep Obsidian Dark (`#181716` / `#141413`) canvas, Warm Paper Cream (`#FAF9F5`), layered surface cards (`#1F1E1D`, `#282725`) with subtle hairline borders (`#343230` / `rgba(255, 255, 255, 0.08)`), and Anthropic Terracotta Clay (`#D97757`) as the signature focal accent.
+   - Typography: Single weight 500 literary editorial serif voice (Georgia / Tiempos Headline) for personal greetings, thoughts, and reflections, paired with clean humanist sans for crisp telemetry.
+2. **Zone 1: Warm Presence Core**:
+   - Animated Terracotta Breathing Orb (`orb_presence`) pulsing at ~0.8 Hz with vector starburst, paired with literary time-of-day greeting ("Good afternoon, Thien") computed in pure Rust via `temporal_rs`.
+3. **Zone 2: Continuity Horizon & Thought Sparks**:
+   - Actionable spark prompt cards (`spark_resume`, `spark_reflect`) allowing instant continuation of recent cognitive tasks.
+4. **Zone 3: Ambient Chronicle / Memory Glance**:
+   - Memory recall card (`card_memory_glance`, `badge_memory_vault`) reflecting SIMD KNN recall from `semantic_rs`.
+5. **Zone 4: Tactile Action Dock**:
+   - Floating docked bottom bar with Vision Lens (`dock_lens`), inline expandable message composer (`dock_input`), and hero Terracotta Voice Call circle button (`dock_voice_hero`).
+6. **Modal Sheet 1: Inline Expandable Composer**:
+   - Seamless floating chat composer with message history, input field (`chat_input`), and send button (`btn_send`), expanding directly over the living room without screen switches.
+7. **Modal Sheet 2: Sequestered Telemetry Sheet**:
+   - Slide-up "Under-The-Hood Specs" modal sheet triggered from header capsule (`11 CORES GROUNDED`), housing all 11 Rust crates, 3 dual-state rocker switches, 8 telemetry pads, and the emergency hardware disconnect.
+8. **Vector Polygon Engine (Zero Tofu Character Glitches)**:
+   - Hand-crafted vector polygons (`_draw_camera_aperture`, `_draw_mic_wave`, `_draw_starburst`, `_draw_send_arrow`, `_draw_chevron_down`), ensuring 100% crisp cross-platform rendering without missing glyph boxes (`▯`).
+9. **Verification & Definition of Done**:
+   - Kotlin Compose tokens & screens: `HubScreen.kt` and `Color.kt`.
+   - Python simulator: `core/mobile_sim.py` and test suite `tests/test_mobile_simulator.py` + `tests/test_mobile_sim_cyber_deck.py` + `tests/test_mobile_sim_companion_hub.py` (21/21 passed).
+   - Quy Tắc Thép Proof: Quad-screen high-res board `aura_companion_living_room_proof.png` (2400x1400 PNG) and single viewport `simulated_companion_hub_viewport.png` (1080x2400 PNG) proving hands-on operation and visual perfection.
+
+## YUNA AI Companion: Anthropic Claude Design System Overhaul — 2026-11-21 — COMPLETE & VERIFIED
+
+The Android Companion Hub UI and In-Process Standalone Phone Simulator (`core/mobile_sim.py`) have been completely redesigned following **Anthropic Claude's design language**, transforming YUNA from a cold telemetry/database management console into an intimate, warm, literary, and thoughtful AI companion space:
+1. **Design Philosophy & Visual Atmosphere**:
+   - Palette: Deep Obsidian Dark (`#181716` / `#141413`) canvas, Warm Paper Cream (`#FAF9F5`), layered surface cards (`#1F1E1D`, `#282725`) with subtle hairline borders (`#343230` / `rgba(255, 255, 255, 0.08)`), and Anthropic Terracotta Clay (`#D97757`) as the signature focal accent.
+   - Typography: Single weight 500 literary editorial serif voice (Georgia / Tiempos Headline) for personal greetings, thoughts, and reflections, paired with clean humanist sans for crisp telemetry.
+2. **Zone 1: Welcoming Companion Greeting**:
+   - Warm time-of-day greeting ("Good afternoon, Thien") with contextual invitation ("How can I help you explore ideas, reason through code, or reflect today?"), and subtle companion capsule badge.
+3. **Zone 2: Cognitive Reflection Deck**:
+   - Collapsible thinking process block ("Thought for 12 seconds") with terracotta left border, quote stream, and 3 serene dual-state companion mode pills (`THINKING MODE: FAST/DEEP ARGON`, `TARGET SWITCH: DESKTOP/HANDSET`, `OVERNIGHT ARM: STANDBY/ARMED`).
+4. **Zone 3: Tactile Companion Action Pad**:
+   - 8 soft rounded curved tiles (VOICE DUPLEX, SCREEN PROOF, MEMORY KNN TOP-K, MACRO ADAPTIVE, P4 SYNC, HITL OVERRIDE, STEALTH DIM/LIT, HEALTH DIAG 0-ERR) with organic status indicators.
+5. **Zone 4: Companion Knowledge Notebooks & Grounded Cores**:
+   - 11 high-throughput Rust engines framed as personal grounded knowledge notebooks with live pass rates and latency, plus a Companion Privacy & Hardware Isolation Shield toggle.
+6. **Zero-Container Dialogue (Chat) & Warm Breathing Voice Link (Call)**:
+   - Chat: Floating pill composer dock with attachment button and vector send arrow, zero-container assistant responses blending directly into canvas, and collapsible reasoning streams.
+   - Call: Serene warm breathing terracotta orb, live VAD speech detection state, and duplex-rs RMS dBFS telemetry.
+7. **Vector Polygon Engine (Zero Tofu Character Glitches)**:
+   - Hand-crafted vector polygons for 4-point starbursts (`_draw_starburst`), upward send arrows (`_draw_send_arrow`), and downward chevrons (`_draw_chevron_down`), ensuring 100% crisp cross-platform rendering without missing glyph boxes (`▯`).
+8. **Verification & Definition of Done**:
+   - Kotlin Compose tokens & screens: `HubScreen.kt` and `Color.kt`.
+   - Python simulator: `core/mobile_sim.py` and test suite `tests/test_mobile_simulator.py` + `tests/test_mobile_sim_cyber_deck.py` (14/14 passed).
+   - Quy Tắc Thép Proof: Quad-screen high-res board `aura_anthropic_companion_proof.png` (2400x1400 PNG) and single viewport `simulated_mobile_anthropic_viewport.png` (1080x2400 PNG) proving hands-on operation and visual perfection.
+
+## YUNA Swiss Industrial / Teenage Engineering OP-1 Cyber Control Deck — 2026-11-21 — ARCHIVED & SUPERSEDED
+
+The Android Companion Hub UI and In-Process Standalone Phone Simulator (`core/mobile_sim.py`) have been transformed from generic settings lists into a true **Cyber Control Deck (Swiss Industrial / Teenage Engineering OP-1 Style)**, eliminating all "AI slop" (no generic pastel cards, no unmotivated drop-shadows, no dead whitespace):
+1. **Zone 1: Mechanical Segmented LCD Status Matrix**:
+   - Dark olive phosphor green LCD display (`#0C120E` fill, `#91EB78` text), monospace typography, uptime counter, hardware serial `[MODEL OP-1A]`, host PC lock status (`0x4F1A`), cellular 5G-NR signal, battery drain, and P4 canonical bus CRC.
+2. **Zone 2: Live Synthesizer Deck (VAD & Audio DSP Deck)**:
+   - 12-Segment Dot-Matrix VU Meter directly reflecting live audio dBFS from `duplex_rs` (-36dB to 0dB PEAK; 7 green, 3 amber, 2 red peak segments).
+   - Live VAD state indicator (`ACTIVE_SPEECH [SPEECH_DETECTED]`).
+   - 3 Mechanical Dual-State Rocker Switches with tactile depression and LED indicator pips:
+     - `[SW-01] THINKING MODE`: `FAST (0.8s)` <-> `DEEP (15s)`
+     - `[SW-02] TARGET SWITCH`: `DESKTOP` <-> `HANDSET`
+     - `[SW-03] OVERNIGHT ARM`: `STANDBY` <-> `ARMED`
+3. **Zone 3: 8-Key Physical Tactile Trigger Pad (4x2 Grid)**:
+   - 8 chamfered physical tact buttons with 1.5px bevel highlights, key indices (`01`..`08`), and recessed LED pips for instant actions: `01 // VOICE`, `02 // SCREEN`, `03 // MEMORY`, `04 // MACRO`, `05 // P4 SYNC`, `06 // HITL`, `07 // STEALTH`, `08 // HEALTH`.
+4. **Zone 4: Modular Engineering Matrix Rack (Patch-Bay Telemetry)**:
+   - 11 Euro-rack modular slots with jack sockets and status LEDs displaying live telemetry of all 11 Rust Native Crates (`BUILTINS-RS`, `SYNC-RS`, `DUPLEX-RS`, `SEMANTIC-RS`, `COORDINATES-RS`, `MOBILE-RS`, `TTS-RS`, `IDS-RS`, `VISION-RS`, `STREAMING-RS`, `TEMPORAL-RS`).
+   - Hardware Bus Disconnect Killswitch Lever at the bottom.
+5. **Cross-Platform Verification & Definition of Done**:
+   - Python & Android: `core/mobile_sim.py`, `android/.../HubScreen.kt`, and `Color.kt`.
+   - Tests: 14/14 mobile tests pass, 301/301 multi-subsystem regression tests pass (100%).
+   - Quy Tắc Thép Proof: `aura_swiss_hub_op1_proof.png` (2400x1400 PNG, 701,704 bytes) verifying hands-on operation and 360° visual inspection.
+
+## YUNA 11-Crate Native Rust Backend Acceleration & Performance Hardening — 2026-11-21 — COMPLETE & VERIFIED
+
+Yuna is accelerated across all performance-critical subsystems using pure Rust (PyO3 abi3-py39) with transparent pure-Python fallbacks:
+1. `rust/builtins-rs`: High-speed duration and session statistics formatting (100% diff match, 11/11 gate checks).
+2. `rust/sync-rs`: Canonical deterministic JSON sorting and SHA-256 payload hashing (2.02x benchmark speedup). Wired into `core/sync/models.py`, `core/sync/invocation_ledger.py`, `core/observations.py`, `core/action_intent.py`, `core/action_pipeline.py`, `agent/task_runtime.py`, `agent/overnight.py`, `agent/desktop_connection.py`, `agent/memory/graph_nexus.py`.
+3. `rust/duplex-rs`: Streaming audio VAD (RMS dBFS + ZCR) and thread-safe jitter `AudioRingBuffer` with odd-byte residual handling.
+4. `rust/semantic-rs`: SIMD 8-lane AVX/SSE cosine similarity, zero-copy vector codec, and native Min-Heap Top-K KNN search (`search_knn`).
+5. `rust/coordinates-rs`: Physical and normalized screen coordinate transforms for desktop and mobile perception.
+6. `rust/mobile-rs`: Android JNI NDK library for on-device Companion sync and audio energy calculation.
+7. `rust/tts-rs`: Edge-TTS audio player construction (154.11x speedup), pacing and pitch/volume arithmetic (2.4x - 2.8x speedup).
+8. `rust/ids-rs`: SplitMix64 atomic PRNG for 16-hex character ID minting (3.0x speedup) and zero-allocation ID validation.
+9. `rust/vision-rs`: 64-bit pHash, Hamming distance (POPCNT), IoU, Sobel affordance segmentation (0.83 ms/frame, ~70x-100x speedup), NMS, adaptive radius scaling, drift scoring, and Argon luminance contrast ratio scoring.
+10. `rust/streaming-rs`: Zero-latency token streaming sentence aggregator and markdown code fence state machine (2.40x speedup over 46,000 tokens, 100% byte-for-byte parity across 8,001 sentences).
+11. `rust/temporal-rs`: Canonical timezone normalization and fast zero-allocation ISO timestamp parsing.
+- All 11 crates pass unit tests (59/59 Cargo tests PASS, 0 clippy warnings, `#![forbid(unsafe_code)]`). Full comprehensive regression suite: 503/503 passed in 16.47s (100%). Live proof: `aura_rust_engine_matrix_proof.png`.
+
 ## Autonomous Computer Use Transformation (Phases 1-16) — 2026-10-27 — COMPLETE, VERIFIED & PRODUCTION-READY
 
 AURA is now equipped with an enterprise-grade, multi-agent autonomous computer use swarm, zero-config LAN mesh peer relay, adaptive visual macro self-healing engine, decentralized macro marketplace hub, cross-device sync relay, pure-vision semantic segmentation engine, global memory graph, and meta-learning reflection engine capable of executing complex missions across Windows Desktop, Android Mobile, and Web environments. It integrates cryptographically authenticated inter-agent message buses (IACB), real-time cross-device state synchronization (LWW vector clocks), zero-config UDP/HTTP beacon discovery, lightweight pure-vision UI affordance segmentation (<80ms), adaptive visual re-anchoring with Argon multi-factor scoring, autonomous parametric macro recording, replay, and marketplace distribution, role-specialized agents (Desktop, Mobile, Web, Sentinel), continuous trajectory reflection, cross-session topological knowledge graphs, hybrid edge-cloud model routing, autonomous dynamic action patching, reusable DAG plan caching, visual memory banks, HMAC-SHA256 chained audit logging, fine-grained RBAC governance, and 25 standardized MCP tools under strict Quy Tắc Thép: Tự Vận Hành & Thẩm Định Thị Giác:
@@ -1293,3 +1510,212 @@ The short process-local TEMP/TMP experiment resolved the JDK NIO Pipe/Selector s
 Phase 6.4 is complete for its API 35 emulator scope. Phase 7 now targets one provider-neutral semantic boundary over the existing `TaskIntent`/`ConstraintSet`, capability readiness/resolver, typed plan, `TaskRuntime`, ToolExecutor, Android lifecycle, observations, evidence, and verifier. Preserve those authorities. The current natural-language single-step and durable compound paths use separate model output shapes; follow-up context and semantic argument provenance require hardening. No Phase 7 code has been changed yet. AgentJev remains out of production routing and its research behavior is frozen for this task. The worktree already contains substantial user changes; do not revert or commit them.
 
 ## Latest status — 2026-10-07 — Phase 6.4 Reliability Across Capabilities — COMPLETE (API 35 emulator scope)
+
+## 2026-11-30 — Native Brain history
+
+447cd75 adds opt-in in-memory native conversation history. FastAPI
+remains the production authority. Phase 4 starts with a separate
+read-only SQLx preflight of the existing SQLite store.
+
+## 2026-11-30 — Rust SQLite Memory preflight
+
+Rust can inventory the existing database in one SQLx read-only WAL
+snapshot and build a versioned episodic FTS5 index on a disposable
+backup. The live database and Python ownership are unchanged.
+
+## 2026-11-30 — Rust hybrid search preview
+
+Rust can combine FTS5 and existing semantic vectors when a caller
+supplies an embedding. The Python provider and Memory production
+pipeline are still authoritative. The live database had zero vectors
+at preflight, so hybrid scoring was verified on synthetic fixtures.
+
+## 2026-11-30 — Existing proactive daemon audit
+
+The Python supervisor already supports opt-in independent proactive
+ticks. d86ba02 corrects duplicate outbox delivery in the migration
+stack. The Android collection endpoint still uses an in-memory outbox.
+
+## 2026-11-30 — Durable notification outbox preview
+
+A standalone SQLx database can now retain notifications across a
+restart. Lease/ack delivery is a library preview. FastAPI and Android
+still use the legacy poll wire contract.
+
+## 2026-11-30 — Durable proactive schedule preview
+
+The SQLx autonomy database also contains a periodic schedule. A worker
+can atomically commit a tick and notification through the library.
+The production daemon still invokes the existing Python policy.
+
+## 2026-11-30 — Optional Rust cadence in existing daemon
+
+FastAPI can opt into persistent cadence using the native wheel and
+proactive_schedule_db. Policy and client notification delivery still
+use the existing paths. Durable lease/ack delivery is a Rust preview.
+
+## 2026-11-30 — Rust Windows capture core
+
+The optional CPAL backend can discover and capture audio on WASAPI.
+PCM conversion is tested against the existing Whisper contract. STT
+provider selection and the application microphone remain Python-owned.
+
+## 2026-11-30 — Opt-in CPAL capture and audio output preview
+
+The existing STT factory accepts a Windows native capture backend.
+Rust output handles PCM and cancellation independently. The energy
+gate is an acoustic signal, with no application barge-in wiring yet.
+
+## 2026-11-30 — Optional native Edge output
+
+Edge TTS can select the Rust MP3 decoder and WASAPI output with
+playback_backend=cpal. Synthesis remains in the configured provider.
+The separate owner worktree already has untracked voice/duplex code.
+
+## 2026-11-30 — Voice stream IDs
+
+Conversation events include a stream ID and the existing speaker
+uses it for arbitration. World migration starts from the saved
+Warudo iFacialMocap scene contract.
+
+## 2026-11-30 — Rust Warudo mouth transport preview
+
+The local adapter emits iFacialMocap jawOpen data in the saved
+scene's format. Live renderer acceptance is still open. Startup
+does not launch or modify Warudo.
+
+## 2026-11-30 — Optional playback-to-mouth integration
+
+The Edge CPAL player can drive an explicitly configured local
+mouth-only iFacialMocap UDP port. Actual playback and packet timing
+are validated. A real Warudo renderer observation is still open.
+
+## 2026-11-30 — Warudo expression protocol preview
+
+A separate VMC loopback sender supports mapped expressions. Existing
+Python state policy and the local mouth-only scene keep their roles.
+
+## 2026-11-30 — Optional native fallback model
+
+The native text preview can start on a secondary loopback model before
+reply output. Production routing is still Python-owned. docs/BASELINE.md
+records the measured isolation, performance and acceptance scope.
+
+## 2026-11-30 — Read-only native transcript context
+
+The authenticated native text path can read typed, session-scoped
+legacy history via SQLx and keep recent native exchanges in memory.
+The option is disabled by default and Python remains the writer.
+
+## 2026-11-30 — Native Vision opt-in
+
+Native local inference can forward bounded base64 JPEG/PNG as typed user-message parts. The text-only default and production provider routing retain their existing paths.
+
+## 2026-11-30 — Native text token budget
+
+The local provider can opt into tokenizer-enforced text budgeting. Multimodal requests continue to use the model server's own budget.
+
+## 2026-11-30 — Opt-in streamed TTS
+
+The existing TTS factory can start a sentence worker on both desktop and FastAPI. Native CPAL output remains optional. Continuous microphone barge-in is still pending.
+
+## 2026-11-30 — Loopback bridge probes
+
+The Rust bridge can relay FastAPI health and readiness with independent admission. Android's 34 other Retrofit routes still require the Python endpoint.
+
+## 2026-11-30 — Optional durable notification delivery
+
+FastAPI and Android now have a verified leased notification protocol backed by the existing SQLx outbox. Runtime configuration remains opt-in. SQLite restart and Android HTTP contracts have local acceptance. Physical Android delivery and atomic policy-ledger integration remain pending.
+
+## 2026-11-30 — Optional hosted text transport
+
+The Rust binary has a feature-gated stateless Groq text preview alongside the loopback model, fixture and FastAPI bridge. The Groq wire contract has local fixture acceptance. Authenticated hosted inference and parity with production provider routing remain pending.
+
+## 2026-11-30 — Optional native hybrid recall
+
+The editable Memory configuration can select read-only Rust hybrid ranking when a migrated index and installed wheel are available. The existing embedding and write policies remain Python-owned. Acceptance used synthetic embeddings and a read-only real database snapshot.
+
+## 2026-11-30 — Activity-driven playback stop
+
+Explicitly opened CPAL input can cancel the active speech and queued sentences before transcription. This is opt-in and uses a bounded acoustic gate. Physical-input acceptance and always-on duplex remain open.
+
+## 2026-11-30 — Optional Warudo VMC expressions
+
+A desktop configuration can select the native Warudo expression adapter. The local fixture covers mood, state, temporary flash, return and shutdown reset. The physical renderer still needs a scene with the corresponding VMC receiver and model mapping.
+
+## 2026-11-30 — Local model prefix reuse
+
+Owner-selected loopback providers can request llama.cpp's prefix caching explicitly. The cloud and unmatched/custom remote endpoints retain their original payloads. Performance verification is using the signed-off local model files and synthetic chat prompts.
+
+## 2026-11-30 — Local inference performance acceptance
+
+Local prefix reuse and native prefill are selectable. Vulkan verification established exact reply parity on the measured fixture. Median, p95, startup and completion figures are recorded independently in docs/BASELINE.md.
+
+## 2026-11-30 — Native runtime health and readiness
+
+The standalone Rust server supports Android health and bounded local model readiness without using chat concurrency. Runtime tests covered a real Qwen3 model on a fallback port. Remaining Android APIs still belong to FastAPI.
+
+## 2026-11-30 — Opt-in Android read bridge
+
+Eleven more Android reads can pass through the Rust front end. FastAPI remains the owner of settings, memory, telemetry and sync. Full Android release and hardware acceptance are pending.
+
+## 2026-11-30 — Atomic scheduled delivery
+
+An opt-in shared SQLx outbox and schedule store now retain cooldown history across a crash between enqueue and Python bookkeeping. Old JSON history is merged and existing Android protocols keep their delivery semantics.
+
+## 2026-11-30 — Simulated routine and release gates
+
+Local 690220f on codex/rust-simulated-routine adds opt-in durable simulated state beside the current daemon and an authenticated read endpoint. The release matrix in docs/BASELINE.md tracks native and compatibility paths against the full Rust-first migration. Production continues on FastAPI.
+
+## 2026-11-30 — Android notification bridge
+
+Local c0965de extends the optional Rust front end to the existing Android notification contracts. A headless Android API 35 emulator verified a posted notification and the actual SQLite delivery receipt; physical-device testing is pending.
+
+## 2026-11-30 — Native transcript completion
+
+Local 812fe0f on codex/rust-memory-write-parity adds an explicit native chat option for SQLite transcript reads and atomic complete-exchange writes. Production FastAPI and desktop continue to own their existing Python database work.
+
+## 2026-11-30 — Direct model token budget
+
+Local 7a29e27 on codex/rust-direct-token-budget allows an opt-in direct input token count on newer local llama.cpp releases, with the existing preflight for older versions.
+
+## 2026-11-30 — Android sync compatibility
+
+Local 7861df1 adds the four sync mutations to the optional Rust bridge. With optional reads, all seven Android sync methods reach the existing FastAPI and SQLAlchemy service.
+
+## 2026-11-30 — Android memory compatibility
+
+Local fbe37ff adds all eight Android memory mutations to an independent opt-in bridge group. FastAPI retains the current persistence and validation behavior.
+
+## 2026-11-30 — Android settings compatibility
+
+Local ae17733 adds the settings and provider write routes with existing FastAPI credential lifecycle and authentication. Five Android HTTP operations remain outside the current bridge.
+
+## 2026-11-30 — Complete Android bridge compatibility
+
+Local 25c10ff on codex/rust-android-screen-device-bridge provides opt-in transport for all 38 Retrofit HTTP operations and the chat WebSocket. FastAPI continues running the existing services behind the Rust loopback listener.
+
+Local d4d05d0 verifies all 38 Android operations together on one release instance. The milestone covers bridge compatibility; native provider, voice and renderer acceptance remain open.
+
+## 2026-11-30 — Native model telemetry and startup rehearsal
+
+Local ce9caff measures local model prefill and generation independently of client delivery and runs the release bridge against real FastAPI startup and scratch configuration. Static slot restoration is an isolated benchmark.
+
+## 2026-11-30 — Windows x64 candidate bundle
+
+37abbc3 packages the native executable and all six Python wheels. 8bc5b52 verifies the bundle's transport with the existing FastAPI Brain and a real local provider. The owner branch and deployment configuration remain in their original roles.
+
+## 2026-11-30 — Optional native Gemini
+
+5d09097 adds a Gemini provider to the standalone Rust runtime. Synthetic HTTP verification covers configured behavior. Live Gemini inference and deployed provider parity remain open.
+
+181706d connects the current STT stop action to an active Windows CPAL capture and reports device failures during the WASAPI output drain. Windows x64 archive 181706d includes the Gemini-enabled binary and updated Voice wheel. The target Warudo scene and continuous physical input still require live acceptance.
+
+a3701f2 reduces full episode reads during native hybrid retrieval while keeping one SQLite snapshot for lexical ranking, semantic scoring and content hydration. The Windows candidate archive includes the rebuilt Memory wheel. The native runtime migration and deployment cutover retain the acceptance gaps recorded in docs/BASELINE.md.
+
+9d853ee and b149ae5 repair Android active-stream and relocated subprocess test fixtures. The Android JVM suite passes all 496 tests. The extracted a3701f2 package passes 187 Python contract checks and the recovery/Memory/Autonomy native group passes 35 checks. The complete production migration remains open.
+
+
+cee56e1 introduces yuna-brain for native static system/personality composition. All native local, Gemini and Groq providers use the shared loader, and Gemini local fallback retains the primary's prompt snapshot. Windows release, 97 Rust tests, 122 Python prompt/style tests and five REST/WS Python-oracle cases passed. The extracted cee56e1 ZIP passed the personality and bridge restart rehearsals. Per-turn persona, mood, context and native tool parity remain in progress.
+
+a4a0757 adds opt-in native local per-turn persona from completed session history and user text. Its default-rule state and rendered paragraph match 728 Python-oracle cases, and 12 REST/WS turns preserve complete Python model payloads across independent sessions and local failover. The Windows package repeated the turn check. Configured defaults/ceilings, explicit mood and hosted integration remain outstanding.

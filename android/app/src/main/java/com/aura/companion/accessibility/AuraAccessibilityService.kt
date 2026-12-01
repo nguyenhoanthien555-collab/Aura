@@ -62,7 +62,11 @@ class AuraAccessibilityService : AccessibilityService() {
         // Reconnection cannot create a duplicate because the previous job is
         // cancelled before replacement, and service teardown cancels scope.
         devicePollerJob?.cancel()
-        val dispatcher = AccessibilityToolDispatcher(this)
+        val dispatcher = AccessibilityToolDispatcher(
+            service = this,
+            actionLifecycle = container.deviceActionLifecycle,
+            requireActionLifecycleContext = true,
+        )
         val poller = devicePoller ?: DeviceInvocationPoller(repository, settings, dispatcher)
             .also { devicePoller = it }
         devicePollerJob = scope.launch(Dispatchers.IO) {
@@ -158,6 +162,8 @@ class AuraAccessibilityService : AccessibilityService() {
         object Unverified : ExecutionResult
         /** Action execution itself failed (click didn't work, node not found, etc). */
         object Failed : ExecutionResult
+        /** The fresh UI observation proves the requested node is absent. */
+        object NodeNotFound : ExecutionResult
         /** Action was blocked by SafetyGuard. */
         object Blocked : ExecutionResult
     }
@@ -206,7 +212,11 @@ class AuraAccessibilityService : AccessibilityService() {
         agentJob = scope.launch {
             // Server AgentRuntime is now the only reasoning loop. This
             // service only captures fresh state and executes directives.
-            val dispatcher = AccessibilityToolDispatcher(this@AuraAccessibilityService)
+            val dispatcher = AccessibilityToolDispatcher(
+                service = this@AuraAccessibilityService,
+                actionLifecycle = (application as AuraApplication).container.deviceActionLifecycle,
+                requireActionLifecycleContext = true,
+            )
             val driver = AgentRunDriver(
                 repository = repository,
                 dispatcher = dispatcher,
@@ -530,7 +540,12 @@ class AuraAccessibilityService : AccessibilityService() {
     internal suspend fun executeActionForProtocol(
         action: AgentAction,
         oldTree: Map<String, AccessibilityNode>,
-    ): ExecutionResult = executeActionWithRecovery(action, oldTree)
+        lifecycleGoverned: Boolean = false,
+    ): ExecutionResult = executeActionWithRecovery(
+        action,
+        oldTree,
+        maxAttempts = if (lifecycleGoverned) 1 else 2,
+    )
 
     /** Owner-controlled screenshot gate used by android.screenshot. */
     internal fun screenshotToolAllowed(): Boolean =
@@ -551,10 +566,10 @@ class AuraAccessibilityService : AccessibilityService() {
 
     private suspend fun executeActionWithRecovery(
         action: AgentAction,
-        oldTree: Map<String, AccessibilityNode>
+        oldTree: Map<String, AccessibilityNode>,
+        maxAttempts: Int,
     ): ExecutionResult {
         var attempt = 0
-        val maxAttempts = 2
 
         while (attempt < maxAttempts) {
             attempt++
@@ -616,6 +631,15 @@ class AuraAccessibilityService : AccessibilityService() {
             // Log diagnostics for the target node
             if (targetNodeId != null) {
                 executor.logNodeDiagnostics("AuraActionExecutor", targetNodeId, resolvedNode, resolvedNodeMeta)
+            }
+
+            if (resolvedNode == null && action.action in setOf("click", "long_click", "input_text", "clear_text")) {
+                val isCoordinateGesture = (action.action == "click" || action.action == "long_click") && action.x != null && action.y != null
+                if (!isCoordinateGesture) {
+                    freshNodeMap.values.forEach { it.recycle() }
+                    execRoot?.recycle()
+                    return ExecutionResult.NodeNotFound
+                }
             }
 
             // Run SafetyGuard check on the resolved node

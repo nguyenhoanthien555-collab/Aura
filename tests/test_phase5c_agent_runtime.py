@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -345,47 +346,61 @@ async def test_empty_steps_creates_empty_container(task_runtime, test_registry):
 
 
 @pytest.mark.asyncio
-async def test_none_steps_triggers_planner(task_runtime, test_registry):
+async def test_none_steps_persist_typed_clarification_without_raw_planner(task_runtime, test_registry, monkeypatch):
     configure_device_registry(test_registry)
 
     class MockPlanner:
         def __init__(self):
-            self.planned = False
+            self.called = False
 
         def plan_from_goal(self, goal, llm, tools_catalogue=None, metadata=None):
-            self.planned = True
-            return TaskPlan(
-                goal=goal,
-                status="PLANNED",
-                steps=[{
-                    "step_id": "step_0",
-                    "name": "echo_step",
-                    "tool": "mock_echo",
-                    "capability": "test.echo",
-                    "arguments": {"message": "from_none"},
-                    "depends_on": [],
-                    "side_effect": "READ_ONLY",
-                    "timeout_seconds": 30.0,
-                    "retry_policy": {"max_attempts": 3, "backoff": 1.0},
-                    "idempotent": True,
-                    "verification_required": False,
-                }],
-            )
+            self.called = True
+            raise AssertionError("untyped LLM plans must not reach execution")
 
     planner_mock = MockPlanner()
     task_runtime.planner = planner_mock
 
-    # Calling with steps=None MUST trigger planner
+    class SemanticIntentLLM:
+        called = False
+
+        def generate(self, prompt):
+            self.called = True
+            return json.dumps({
+                "steps": [{"intent": {
+                    "domain": "unknown",
+                    "operation": "unknown",
+                    "target": "",
+                    "requested_arguments": {},
+                    "execution_required": None,
+                    "ambiguous": True,
+                    "missing_information": [],
+                }}],
+                "references": [],
+                "clarification": {
+                    "code": "AMBIGUOUS_REFERENCE",
+                    "question": "Which app do you mean?",
+                },
+            })
+
+    semantic_llm = SemanticIntentLLM()
+    monkeypatch.setattr("server.routes.agent._resolve_llm", lambda: semantic_llm)
+
+    # Natural language is interpreted as semantic intent, persisted as a
+    # non-executable typed clarification, and never passed to the legacy planner.
     req = CreateTaskRequest(
-        goal="echo from_none",
+        goal="Open the app",
         session_id="s1",
         steps=None,
         run_async=False,
     )
-    res = await create_durable_task(req, token="valid_token")
-    assert planner_mock.planned is True
-    assert res["status"] == TaskStatus.COMPLETED.value
-    assert len(res["steps"]) == 1
+    result = await create_durable_task(req, token="valid_token")
+    assert result["status"] == "WAITING_FOR_CLARIFICATION"
+    assert result["metadata"]["task_schema_version"] == 1
+    assert result["metadata"]["task_plan_kind"] == "typed_semantic"
+    assert result["metadata"]["task_plan_state"] == "awaiting_clarification"
+    assert result["steps"] == []
+    assert semantic_llm.called is True
+    assert planner_mock.called is False
 
 
 @pytest.mark.asyncio
@@ -579,7 +594,7 @@ def test_honest_user_response_failed(task_runtime):
 # 3. VERIFICATION ENFORCEMENT & ANDROID POSTCONDITION PROBING (Objectives G & I)
 # ===========================================================================
 
-def test_verification_required_fails_if_no_probe_and_no_evidence(task_runtime, test_executor):
+def test_verification_required_is_unknown_if_no_probe_and_no_evidence(task_runtime, test_executor):
     task = task_runtime.create_task(
         goal="strict verification",
         session_id="s1",
@@ -591,9 +606,10 @@ def test_verification_required_fails_if_no_probe_and_no_evidence(task_runtime, t
         }],
     )
     task = task_runtime.execute_compound_task(task.task_id, test_executor)
-    assert task.status == TaskStatus.FAILED.value
+    assert task.status == TaskStatus.UNKNOWN.value
     step = task.steps[0]
-    assert step.status == StepStatus.FAILED.value
+    assert step.status == StepStatus.UNKNOWN.value
+    # The mutation ran; absent proof cannot establish either success or failure.
     assert "required postcondition verification, but tool 'mock_no_probe_mutating' has no verification probe" in task.last_error
 
 
@@ -747,25 +763,77 @@ def test_flow_2_compound_result_chaining(task_runtime, test_executor):
 # ===========================================================================
 
 @pytest.mark.asyncio
-async def test_api_intent_durable_execution(task_runtime, test_registry):
-    configure_device_registry(test_registry)
+async def test_api_intent_durable_uses_the_shared_typed_runtime(monkeypatch):
+    import server.routes.agent as agent_routes
+    from agent.runtime import AgentRuntime
+    from server.routes.agent import configure_intent_runtime
+    from core.action_intent import (
+        ActionEffect,
+        CapabilitySemantics,
+        IntentDomain,
+        IntentOperation,
+    )
+    from core.action_pipeline import ActionDecisionPipeline
+    from tools.executor import ToolExecutor, ToolPolicy
 
-    class MockPlanner:
-        def plan_from_goal(self, goal, llm, tools_catalogue=None, metadata=None):
-            return TaskPlan(
-                goal=goal,
-                status="PLANNED",
-                steps=[{
-                    "step_id": "step_0",
-                    "name": "echo_step",
-                    "tool": "mock_echo",
-                    "arguments": {"message": "intent_verified"},
-                    "depends_on": [],
-                    "side_effect": "READ_ONLY",
-                }],
+    class TypedMockEchoTool(MockEchoTool):
+        action_semantics = CapabilitySemantics(
+            domain=IntentDomain.DEVICE,
+            operation=IntentOperation.READ,
+            effect=ActionEffect.READ_ONLY,
+            target="echo",
+            argument_bindings=(("message", "message"),),
+        )
+
+    class SemanticLLM:
+        def __init__(self):
+            self.semantic_calls = 0
+            self.round_tools = []
+
+        def generate(self, _prompt):
+            self.semantic_calls += 1
+            return (
+                '{"steps":[{"intent":{"domain":"device","operation":"read",'
+                '"target":"echo","requested_arguments":{"message":"intent_verified"},'
+                '"execution_required":true,"ambiguous":false,'
+                '"missing_information":[]}}],"references":[],"clarification":null}'
             )
 
-    task_runtime.planner = MockPlanner()
+        def generate_with_tools(self, _system, _messages, tools):
+            self.round_tools.append(tools)
+            return type("Turn", (), {
+                "is_empty": False,
+                "wants_tools": False,
+                "text": "Echo completed from the tool result: intent_verified.",
+                "tool_calls": (),
+            })()
+
+    registry = ToolRegistry([TypedMockEchoTool()])
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(
+            enabled=True,
+            allowed=frozenset({"mock_echo"}),
+            auto_approve=frozenset({ToolRisk.SAFE}),
+        ),
+    )
+    llm = SemanticLLM()
+    runtime = AgentRuntime(
+        llm=llm,
+        executor=executor,
+        registry=registry,
+        action_decision=ActionDecisionPipeline(
+            registry,
+            executor,
+            availability=lambda name: name in executor.available(),
+        ),
+        deferred=False,
+    )
+    persisted = []
+    monkeypatch.setattr(agent_routes, "_intent_runtime", None)
+    monkeypatch.setattr(agent_routes, "_agent_runtime", None)
+    monkeypatch.setattr(runtime, "_persist_run", lambda run: persisted.append(run.run_id))
+    configure_intent_runtime(runtime)
 
     req = IntentRequest(
         intent="echo intent_verified",
@@ -773,10 +841,16 @@ async def test_api_intent_durable_execution(task_runtime, test_registry):
         durable=True,
     )
     res = await agent_intent(req, token="valid_token")
-    assert res["status"] == TaskStatus.COMPLETED.value
+    assert res["status"] == "completed"
+    assert res["durable"] is True
     assert res["grounded"] is True
     assert "intent_verified" in res["reply"]
     assert res["user_response"]["state"] == "COMPLETED_VERIFIED"
+    assert res["user_response"]["verified"] is True
+    assert res["tool_calls"] == 1
+    assert llm.semantic_calls == 1
+    assert llm.round_tools == [[]]
+    assert persisted
 
 
 # ===========================================================================
@@ -988,7 +1062,8 @@ exc = ToolExecutor(registry=reg, policy=ToolPolicy(enabled=True, allowed=frozens
 
 tasks = rt.list_tasks()
 task = tasks[0]
-recovered_task = rt.execute_compound_task(task.task_id, exc)
+recovered_tasks = rt.resume_all_active(exc)
+recovered_task = next(item for item in recovered_tasks if item.task_id == task.task_id)
 assert recovered_task.status == TaskStatus.COMPLETED.value
 assert len(call_records) == 1
 sys.exit(0)

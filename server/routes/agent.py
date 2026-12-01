@@ -25,10 +25,10 @@ POST /runs/{run_id}/cancel - owner-initiated stop.
 """
 
 import time
-from typing import Optional
+from typing import Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat, StrictInt, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from brain.providers.capabilities import (
@@ -45,19 +45,122 @@ from server.auth import verify_token
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 
+class DesktopSessionRequest(BaseModel):
+    goal: str = Field(min_length=1, max_length=8000)
+    max_steps: int = Field(default=25, ge=1, le=50)
+    auto_run: bool = True
+    client_request_id: Optional[str] = Field(default=None, max_length=36)
+
+
+class DesktopConfirmationRequest(BaseModel):
+    approved: bool
+    reason: str = Field(default="", max_length=2000)
+
+
+def get_desktop_session():
+    from server.config import settings
+    from server.runtime import get_runtime
+    # Physical host control is unavailable in the general API's tokenless dev mode.
+    if not settings.auth_token:
+        raise HTTPException(503, "Configure API authentication before desktop control")
+    from agent.desktop_session import DesktopUnavailableError
+    try:
+        return get_runtime().desktop_session
+    except DesktopUnavailableError as error:
+        raise HTTPException(503, str(error))
+
+
+async def _desktop_call(method, *args, **kwargs):
+    from agent.desktop_session import DesktopBusyError, DesktopUnavailableError
+    try:
+        return await run_in_threadpool(method, *args, **kwargs)
+    except KeyError:
+        raise HTTPException(404, "Desktop session not found")
+    except PermissionError as error:
+        raise HTTPException(403, str(error))
+    except DesktopBusyError as error:
+        raise HTTPException(409, str(error))
+    except DesktopUnavailableError as error:
+        raise HTTPException(503, str(error))
+    except ValueError:
+        raise HTTPException(400, "Invalid desktop session request")
+
+
+@router.post("/computer/sessions", dependencies=[Depends(verify_token)])
+async def start_desktop_session(request: DesktopSessionRequest):
+    return await _desktop_call(get_desktop_session().start, request.goal,
+                               max_steps=request.max_steps, auto_run=request.auto_run,
+                               client_request_id=request.client_request_id)
+
+
+@router.get('/computer/recipes',dependencies=[Depends(verify_token)])
+def desktop_recipes():
+    from agent.desktop_session import DESKTOP_RECIPES
+    return {'recipes':[{'id':key,**value} for key,value in DESKTOP_RECIPES.items()]}
+
+
+@router.get("/computer/readiness", dependencies=[Depends(verify_token)])
+async def desktop_readiness():
+    return await _desktop_call(get_desktop_session().readiness)
+
+
+@router.post("/computer/probe", dependencies=[Depends(verify_token)])
+async def probe_desktop_model():
+    return await _desktop_call(get_desktop_session().probe)
+
+
+@router.get("/computer/sessions/current", dependencies=[Depends(verify_token)])
+async def current_desktop_session():
+    return await _desktop_call(get_desktop_session().current)
+
+
+@router.get("/computer/sessions/{run_id}", dependencies=[Depends(verify_token)])
+async def desktop_session_status(run_id: str):
+    return await _desktop_call(get_desktop_session().status, run_id)
+
+
+@router.post("/computer/sessions/{run_id}/advance", dependencies=[Depends(verify_token)])
+async def advance_desktop_session(run_id: str):
+    return await _desktop_call(get_desktop_session().advance, run_id)
+
+
+@router.post("/computer/sessions/{run_id}/confirm", dependencies=[Depends(verify_token)])
+async def confirm_desktop_session(run_id: str, request: DesktopConfirmationRequest):
+    return await _desktop_call(get_desktop_session().confirm, run_id, request.approved, request.reason)
+
+
+@router.post("/computer/sessions/{run_id}/cancel", dependencies=[Depends(verify_token)])
+async def cancel_desktop_session(run_id: str):
+    return await _desktop_call(get_desktop_session().cancel, run_id)
+
+
+@router.post("/computer/sessions/{run_id}/reconcile", dependencies=[Depends(verify_token)])
+async def reconcile_desktop_session(run_id: str):
+    return await _desktop_call(get_desktop_session().reconcile, run_id)
+
+
 # ----------------------------------------------------------------------
 # The runtime singleton
 # ----------------------------------------------------------------------
 
 _agent_runtime = None
+_intent_executor = None
 _device_registry = None
 
 
 def configure_agent_runtime(runtime) -> None:
-    """Install a runtime explicitly (tests, custom deployments)."""
+    """Install the one typed inline runtime used by action-facing routes."""
 
-    global _agent_runtime
+    global _agent_runtime, _intent_runtime, _intent_executor
+    if runtime is None:
+        _agent_runtime = None
+        _intent_runtime = None
+        _intent_executor = None
+        return
+    runtime = _bind_typed_action_boundary(runtime)
     _agent_runtime = runtime
+    _intent_runtime = runtime
+    _intent_executor = runtime.executor
 
 
 def get_device_registry():
@@ -104,8 +207,32 @@ def get_device_registry():
 def configure_device_registry(registry) -> None:
     """Install a registry explicitly (tests install a fake bridge)."""
 
-    global _device_registry
+    global _device_registry, _intent_executor, _intent_runtime, _agent_runtime
     _device_registry = registry
+    if getattr(_intent_runtime, "registry", None) is not registry and getattr(_agent_runtime, "registry", None) is not registry:
+        _intent_executor = None
+        _intent_runtime = None
+        _agent_runtime = None
+
+
+def _get_shared_intent_executor(registry=None):
+    """Return the single ToolExecutor shared by routes and AgentRuntime."""
+    global _intent_executor
+    from tools.base import ToolRisk
+    from tools.executor import ToolExecutor, ToolPolicy
+
+    registry = registry or get_device_registry()
+    if _intent_executor is not None and _intent_executor.registry is registry:
+        return _intent_executor
+    _intent_executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(
+            enabled=True,
+            allowed=frozenset(registry.names()),
+            auto_approve=frozenset({ToolRisk.SAFE, ToolRisk.SENSITIVE}),
+        ),
+    )
+    return _intent_executor
 
 
 class RouterToolCallingLLM:
@@ -177,39 +304,34 @@ class RouterToolCallingLLM:
 
         return turn
 
+    def generate(self, prompt: str):
+        """Expose semantic-only generation on the same configured Main LLM."""
+        generate = getattr(self.llm, "generate", None)
+        if not callable(generate):
+            raise CapabilityUnavailableError(
+                "configured Main LLM does not support semantic text generation"
+            )
+        return generate(prompt)
+
 
 def get_agent_runtime():
     """
     The agent runtime for this process, built once.
 
-    Deferred mode: tools are declared (so schemas reach the model), but
-    execution happens on the polling device. The registry is local; the
-    bridge is the phone.
+    Normal action requests share the typed inline runtime with `/intent`.
+    Android remains reachable only through ToolExecutor and its registered
+    Gateway bridge; the phone's poller handles that bridge transport.
     """
 
-    global _agent_runtime
+    global _agent_runtime, _intent_runtime
 
     if _agent_runtime is not None:
         return _agent_runtime
+    if _intent_runtime is not None:
+        _agent_runtime = _intent_runtime
+        return _agent_runtime
 
-    from agent.runtime import AgentRuntime
-
-    registry = get_device_registry()
-
-    _agent_runtime = AgentRuntime(
-        llm=_resolve_llm(),
-        registry=registry,
-        observations=ObservationStore(),
-        system_prompt=_system_prompt(),
-        deferred=True,
-        max_steps=25,
-    )
-
-    logger.info(
-        "Agent runtime initialised in deferred mode: %d tools declared",
-        len(registry),
-    )
-
+    _agent_runtime = get_intent_runtime()
     return _agent_runtime
 
 
@@ -277,6 +399,11 @@ class ToolResultIn(BaseModel):
     error: Optional[dict] = None
     postcondition: Optional[dict] = None
     observation_id: str = ""
+    # Android Device Action State is the authority for logical-action
+    # lifecycle. Preserve its bounded snapshot in the tool-result envelope
+    # so an action selector can consume it without the run or invocation
+    # model silently dropping the identity/budget boundary.
+    action_lifecycle: Optional[dict] = None
 
 
 class AgentStepRequest(BaseModel):
@@ -307,9 +434,51 @@ _intent_runtime = None
 
 
 def configure_intent_runtime(runtime) -> None:
-    """Install an intent runtime explicitly (tests, custom deployments)."""
-    global _intent_runtime
+    """Install the shared typed inline runtime (tests, custom deployments)."""
+    global _intent_runtime, _agent_runtime, _intent_executor
+    runtime = _bind_typed_action_boundary(runtime)
     _intent_runtime = runtime
+    _agent_runtime = runtime
+    _intent_executor = runtime.executor if runtime is not None else None
+
+
+def _bind_typed_action_boundary(runtime):
+    """Attach the shared deterministic boundary or reject legacy runtimes.
+
+    Route configuration is an execution boundary too: accepting a deferred
+    runtime here would re-enable model-authored tool IDs and arguments on
+    ``/api/agent/step``. Inline custom runtimes can be adapted using their
+    existing registry and ToolExecutor; no alternate execution path is made.
+    """
+
+    if runtime is None:
+        return None
+
+    if getattr(runtime, "deferred", False):
+        raise ValueError(
+            "Deferred raw tool-call runtimes cannot be installed on agent routes; "
+            "configure the typed inline action runtime."
+        )
+
+    registry = getattr(runtime, "registry", None)
+    executor = getattr(runtime, "executor", None)
+    if registry is None or executor is None or getattr(executor, "registry", None) is not registry:
+        raise ValueError(
+            "Agent routes require a runtime with one shared ToolRegistry and ToolExecutor."
+        )
+
+    if getattr(runtime, "action_decision", None) is None:
+        from core.action_pipeline import ActionDecisionPipeline
+        from core.capabilities import resolve_capability_readiness
+
+        runtime.action_decision = ActionDecisionPipeline(
+            registry=registry,
+            executor=executor,
+            availability=lambda tool_name: tool_name in executor.available(),
+            readiness=resolve_capability_readiness,
+        )
+
+    return runtime
 
 
 def get_intent_runtime():
@@ -323,47 +492,33 @@ def get_intent_runtime():
     grounded reply all happen here, bounded by a low round ceiling.
     """
 
-    global _intent_runtime
+    global _intent_runtime, _agent_runtime
 
     if _intent_runtime is not None:
         return _intent_runtime
+    if _agent_runtime is not None:
+        _intent_runtime = _agent_runtime
+        return _intent_runtime
 
     from agent.runtime import AgentRuntime
-    from tools.base import ToolRisk
-    from tools.executor import ToolExecutor, ToolPolicy
+    from core.action_pipeline import ActionDecisionPipeline
+    from core.capabilities import resolve_capability_readiness
 
     registry = get_device_registry()
-
     # Mirrors the device-invoke policy: authenticated use of these narrow
-    # Android endpoints is the approval; capability permission, health and
-    # heartbeat still gate every single call before any bridge work.
-    executor = ToolExecutor(
+    # endpoints is the approval; the exact same executor is reused by
+    # durable task routes and startup recovery.
+    executor = _get_shared_intent_executor(registry)
+
+    # Availability is re-read at each resolution, while final policy,
+    # permission, health and approval checks remain inside ToolExecutor.
+    action_decision = ActionDecisionPipeline(
         registry=registry,
-        policy=ToolPolicy(
-            enabled=True,
-            allowed=frozenset(registry.names()),
-            auto_approve=frozenset({
-                ToolRisk.SAFE, ToolRisk.SENSITIVE, ToolRisk.DANGEROUS,
-            }),
-        ),
+        executor=executor,
+        availability=lambda tool_name: tool_name in executor.available(),
+        readiness=resolve_capability_readiness,
     )
-
-    synthesis_engine = None
-    synthesis_policy = None
-    try:
-        from brain.router import BrainRouter
-        from tools.builder.builder import ToolBuilder
-        from tools.builder.policy import AutonomousSynthesisPolicy
-        from tools.builder.synthesis import ToolSynthesisEngine
-
-        synthesis_llm = BrainRouter()
-        builder = ToolBuilder(registry=registry)
-        synthesis_engine = ToolSynthesisEngine(llm=synthesis_llm, builder=builder)
-        synthesis_policy = AutonomousSynthesisPolicy()
-    except Exception as exc:
-        logger.warning("Autonomous synthesis initialization skipped: %s", exc)
-
-    _intent_runtime = AgentRuntime(
+    runtime = AgentRuntime(
         llm=_resolve_llm(),
         executor=executor,
         registry=registry,
@@ -371,12 +526,14 @@ def get_intent_runtime():
         system_prompt=_system_prompt(),
         deferred=False,
         max_steps=8,
-        synthesis_engine=synthesis_engine,
-        synthesis_policy=synthesis_policy,
+        action_decision=action_decision,
     )
 
+    _intent_runtime = runtime
+    _agent_runtime = runtime
+
     logger.info(
-        "Intent runtime initialised inline: %d tools declared",
+        "Typed action runtime initialised inline: %d tools declared",
         len(registry),
     )
 
@@ -405,28 +562,6 @@ async def agent_intent(
 
     session_id = request.session_id or new_session_id()
 
-    if request.durable:
-        from agent.task_runtime import TaskStatus
-        task_req = CreateTaskRequest(
-            goal=request.intent,
-            session_id=session_id,
-            steps=None,
-            run_async=False,
-        )
-        task_dict = await create_durable_task(task_req, token=token)
-        u_resp = task_dict.get("user_response") or {}
-        return {
-            "session_id": session_id,
-            "run_id": task_dict.get("task_id", ""),
-            "task_id": task_dict.get("task_id", ""),
-            "status": task_dict.get("status", ""),
-            "status_detail": task_dict.get("status_detail", ""),
-            "grounded": task_dict.get("status") == TaskStatus.COMPLETED.value and u_resp.get("verified", False),
-            "reply": u_resp.get("text", ""),
-            "user_response": u_resp,
-            "task": task_dict,
-        }
-
     runtime = get_intent_runtime()
 
     run = await run_in_threadpool(
@@ -449,22 +584,34 @@ async def agent_intent(
 
     reply, verifier_summary = _verify_run_reply(reply, run)
 
-    return {
+    grounded = (
+        run.status is RunStatus.COMPLETED
+        and run.stop_reason is StopReason.GOAL_VERIFIED
+    )
+    response = {
         "session_id": session_id,
         "run_id": run.run_id,
         "task_id": run.task_id,
         "status": run.status.value,
         "stop_reason": run.stop_reason.value if run.stop_reason else None,
-        "grounded": (
-            run.status is RunStatus.COMPLETED
-            and run.stop_reason is StopReason.GOAL_VERIFIED
-        ),
+        "grounded": grounded,
         "reply": reply,
         "verifier": verifier_summary,
         "rounds": run.rounds,
         "tool_calls": run.tool_call_count,
         "unverified_count": len(run.unverified),
+        "durable": bool(request.durable),
     }
+    if request.durable:
+        # AgentRun is already persisted by AgentRuntime. Keep the legacy
+        # response summary without creating a second TaskRuntime state owner.
+        response["user_response"] = {
+            "state": "COMPLETED_VERIFIED" if grounded else run.status.value.upper(),
+            "text": reply,
+            "verified": grounded,
+            "stop_reason": response["stop_reason"],
+        }
+    return response
 
 
 def _verify_run_reply(reply: str, run) -> tuple[str, dict | None]:
@@ -717,13 +864,28 @@ async def interrupt_tasks_direct(
 # Phase 5B: Durable Tasks & Dynamic Tool APIs
 # ----------------------------------------------------------------------
 
+from core.task_acceptance import ArtifactCriterion
+
+
 class CreateTaskRequest(BaseModel):
     goal: str
     session_id: str = "default"
     steps: Optional[list[dict]] = None
     metadata: dict = Field(default_factory=dict)
     run_async: bool = True
+    defer_execution: bool = False
+    acceptance_criteria: list[ArtifactCriterion] = Field(default_factory=list, max_length=5)
     durable_clarification: bool = False
+    # Absolute Unix timestamp; strict integer or finite float prevents bool,
+    # NaN, and infinity from becoming a durable execution deadline.
+    deadline_at: Optional[Union[StrictInt, FiniteFloat]] = None
+
+    @field_validator("deadline_at", mode="before")
+    @classmethod
+    def reject_boolean_deadline(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("deadline_at must be a finite Unix timestamp")
+        return value
 
 
 class ConfirmTaskRequest(BaseModel):
@@ -790,129 +952,122 @@ def get_task_runtime():
     return _task_runtime_instance
 
 
+def _get_task_executor():
+    """Return the one process ToolExecutor used by the inline typed runtime."""
+    runtime = _intent_runtime or _agent_runtime
+    if runtime is not None:
+        executor = getattr(runtime, "executor", None)
+        if executor is not None:
+            return executor
+    return _get_shared_intent_executor(get_device_registry())
+
+
 @router.post("/tasks")
 async def create_durable_task(
     request: CreateTaskRequest,
     token: str = Depends(verify_token),
 ):
-    """
-    Creates and optionally triggers a compound durable task.
-    When run_async=True, runs in background and survives connection drop.
-    """
+    """Create a durable semantic plan or a caller-authored structured task."""
     if not request.goal.strip():
         raise HTTPException(422, "goal is required")
+    criteria = [criterion.model_dump() for criterion in request.acceptance_criteria]
+    if criteria:
+        from core.task_acceptance import VERIFIER_TOOL, validate_criteria
+        try:
+            validate_criteria(criteria)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        if not request.defer_execution:
+            raise HTTPException(422, "acceptance criteria require defer_execution: true")
+        if request.steps == []:
+            raise HTTPException(422, "acceptance criteria require a nonempty execution plan")
+        if _get_task_executor().check(VERIFIER_TOOL):
+            raise HTTPException(422, "Enable verify_artifact and configure allowed read paths before preparing criteria")
 
     task_runtime = get_task_runtime()
-    steps = list(request.steps) if request.steps else []
+    goal = request.goal.strip()
 
     if request.steps is None:
+        agent_runtime = get_intent_runtime()
+        executor = _get_task_executor()
+        from core.ids import new_task_id
+        task_id = new_task_id()
+        action_pipeline = getattr(agent_runtime, "action_decision", None)
+        if action_pipeline is None:
+            raise HTTPException(503, "typed semantic planner is unavailable")
         try:
-            from brain.router import BrainRouter
-            from tools.schema import to_json_schema
-            llm = BrainRouter()
-            registry = get_device_registry()
-            catalogue = []
-            for t in registry.all():
-                if not registry.is_active(getattr(t, "name", "")):
-                    continue
-                try:
-                    p_schema = to_json_schema(t)
-                except Exception:
-                    p_schema = getattr(t, "parameters", {})
-                    if not isinstance(p_schema, dict):
-                        p_schema = {}
-                risk_val = getattr(t, "risk", "safe")
-                if hasattr(risk_val, "value"):
-                    risk_val = risk_val.value
-                side_val = getattr(t, "side_effect", "unknown")
-                if hasattr(side_val, "value"):
-                    side_val = side_val.value
-                catalogue.append({
-                    "name": getattr(t, "name", ""),
-                    "description": getattr(t, "description", ""),
-                    "capability": getattr(t, "capability", getattr(t, "name", "")),
-                    "parameters": p_schema,
-                    "risk": str(risk_val).lower(),
-                    "side_effect": str(side_val).lower(),
-                    "verification_supported": bool(hasattr(t, "verify") and callable(t.verify)),
-                })
-            plan = task_runtime.planner.plan_from_goal(
-                goal=request.goal.strip(),
-                llm=llm,
-                tools_catalogue=catalogue,
-                metadata=request.metadata or {},
+            resolution = await run_in_threadpool(
+                action_pipeline.prepare_task_plan, goal, agent_runtime.llm, task_id=task_id
             )
-            if getattr(plan, "needs_clarification", False) or getattr(plan, "status", "") == "NEEDS_CLARIFICATION":
-                is_durable = request.durable_clarification or bool(
-                    request.metadata.get("durable_clarification", False)
-                )
-                if not is_durable:
-                    return {
-                        "status": "NEEDS_CLARIFICATION",
-                        "status_detail": "WAITING_FOR_CLARIFICATION",
-                        "goal": request.goal.strip(),
-                        "questions": plan.questions,
-                        "user_response": {
-                            "state": "WAITING_FOR_CLARIFICATION",
-                            "text": f"Clarification needed: {' '.join(plan.questions)}",
-                            "verified": False,
-                            "questions": plan.questions,
-                        },
-                    }
-                else:
-                    from agent.task_runtime import TaskStatus
-                    task = task_runtime.create_task(
-                        goal=request.goal.strip(),
-                        session_id=request.session_id,
-                        metadata=request.metadata,
-                        steps=[],
-                    )
-                    task_runtime.update_task_status(
-                        task.task_id,
-                        TaskStatus.WAITING.value,
-                        error="Waiting for clarification",
-                        recovery_state="WAITING_FOR_CLARIFICATION",
-                    )
-                    clar_req = task_runtime.create_clarification_request(
-                        task_id=task.task_id,
-                        goal=request.goal.strip(),
-                        questions=plan.questions,
-                    )
-                    t_dict = task_runtime.get_task(task.task_id).to_dict()
-                    t_dict.update({
-                        "status_detail": "WAITING_FOR_CLARIFICATION",
-                        "clarification_id": clar_req.clarification_id,
-                        "questions": plan.questions,
-                    })
-                    return t_dict
-            steps = plan.steps
-        except ValueError as e:
-            raise HTTPException(400, f"Plan decomposition/validation failed: {e}")
-        except Exception as e:
-            logger.error("Planner failed for goal '%s': %s", request.goal, e)
-            raise HTTPException(500, f"Plan decomposition failed: {e}")
+        except ValueError as error:
+            raise HTTPException(422, detail={"code": "INVALID_SEMANTIC_PLAN", "message": str(error)})
 
-    task = task_runtime.create_task(
-        goal=request.goal.strip(),
-        session_id=request.session_id,
-        metadata=request.metadata,
-        steps=steps,
-    )
+        if resolution.plan is not None:
+            task = task_runtime.create_typed_task(
+                goal=goal,
+                session_id=request.session_id,
+                task_id=task_id,
+                metadata=request.metadata,
+                typed_plan=resolution.plan,
+                deadline_at=request.deadline_at,
+                initially_paused=request.defer_execution,
+                acceptance_criteria=criteria,
+            )
+        elif resolution.status.value in {"clarify", "ambiguous"}:
+            if criteria:
+                raise HTTPException(422, "Resolve the goal clarification before preparing artifact criteria")
+            task = task_runtime.create_pending_typed_task(
+                goal=goal,
+                session_id=request.session_id,
+                task_id=task_id,
+                metadata=request.metadata,
+                deadline_at=request.deadline_at,
+            )
+            clarification = task_runtime.create_clarification_request(
+                task_id=task_id,
+                goal=goal,
+                questions=[resolution.clarification or "Please clarify the missing action details."],
+            )
+            task_runtime.update_task_status(
+                task_id,
+                "WAITING",
+                error=resolution.message or "Additional information is required.",
+                recovery_state="WAITING_FOR_CLARIFICATION",
+            )
+            return {
+                **task_runtime.get_task(task_id).to_dict(),
+                "status": "WAITING_FOR_CLARIFICATION",
+                "clarification_id": clarification.clarification_id,
+                "questions": clarification.questions,
+            }
+        else:
+            raise HTTPException(422, detail={
+                "code": resolution.code or resolution.status.value.upper(),
+                "message": resolution.message or "No executable typed plan was resolved.",
+            })
+    else:
+        executor = _get_task_executor()
+        from core.ids import new_task_id
 
-    if steps:
-        from tools.base import ToolRisk
-        from tools.executor import ToolExecutor, ToolPolicy
-        registry = get_device_registry()
-        executor = ToolExecutor(
-            registry=registry,
-            policy=ToolPolicy(
-                enabled=True,
-                allowed=frozenset(registry.names()),
-                auto_approve=frozenset({
-                    ToolRisk.SAFE, ToolRisk.SENSITIVE,
-                }),
-            ),
+        task_id = new_task_id()
+        try:
+            steps = task_runtime.preflight_caller_steps(
+                list(request.steps), executor, task_id=task_id
+            )
+        except ValueError as error:
+            raise HTTPException(422, detail={"code": "INVALID_STRUCTURED_PLAN", "message": str(error)})
+        task = task_runtime.create_task(
+            goal=goal,
+            session_id=request.session_id,
+            task_id=task_id,
+            metadata=request.metadata,
+            steps=steps,
+            deadline_at=request.deadline_at,
+            initially_paused=request.defer_execution,
+            acceptance_criteria=criteria,
         )
+
+    if task.steps and not request.defer_execution:
         if request.run_async:
             task_runtime.execute_compound_task_async(task.task_id, executor)
         else:
@@ -948,6 +1103,26 @@ async def get_durable_task(
     return task.to_dict()
 
 
+@router.get("/tasks/{task_id}/recovery")
+async def get_task_recovery(task_id: str, token: str = Depends(verify_token)):
+    """Inspect recovery state without executing or probing tools."""
+    try:
+        return get_task_runtime().recovery_status(task_id)
+    except ValueError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post("/tasks/{task_id}/recover")
+async def recover_durable_task(task_id: str, token: str = Depends(verify_token)):
+    """Reconcile only this task; unknown outcomes still require evidence settlement."""
+    runtime = get_task_runtime()
+    if runtime.get_task(task_id) is None:
+        raise HTTPException(404, f"unknown task {task_id}")
+    task = await run_in_threadpool(runtime.recover_task, task_id, _get_task_executor())
+    return {"task_id": task_id, "status": task.status,
+            "recovery": runtime.recovery_status(task_id)}
+
+
 @router.post("/tasks/{task_id}/pause")
 async def pause_durable_task(
     task_id: str,
@@ -964,26 +1139,25 @@ async def resume_durable_task(
     task_id: str,
     token: str = Depends(verify_token),
 ):
+    from agent.task_runtime import TaskStatus
+
     task_runtime = get_task_runtime()
     task, steps = task_runtime.resume_task(task_id)
     if not task:
         raise HTTPException(404, f"unknown task {task_id}")
 
-    from tools.base import ToolRisk
-    from tools.executor import ToolExecutor, ToolPolicy
-    registry = get_device_registry()
-    executor = ToolExecutor(
-        registry=registry,
-        policy=ToolPolicy(
-            enabled=True,
-            allowed=frozenset(registry.names()),
-            auto_approve=frozenset({
-                ToolRisk.SAFE, ToolRisk.SENSITIVE,
-            }),
-        ),
-    )
+    if TaskStatus(task.status).is_terminal:
+        return {"resumed": False, "task_id": task_id, "status": task.status}
+    if task.status == TaskStatus.WAITING.value:
+        if task.recovery_state != "WAITING_FOR_USER":
+            return {"resumed": False, "task_id": task_id, "status": task.status}
+        try:
+            task = task_runtime.acknowledge_user_mediated_step(task_id)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+    executor = _get_task_executor()
     task_runtime.execute_compound_task_async(task_id, executor)
-    return {"resumed": True, "task_id": task_id}
+    return {"resumed": True, "task_id": task_id, "status": task.status}
 
 
 @router.post("/tasks/{task_id}/cancel")
@@ -1008,14 +1182,17 @@ async def settle_durable_step(
     Settle an ambiguous mutation step using verified late evidence or postcondition.
     """
     task_runtime = get_task_runtime()
-    step = task_runtime.settle_ambiguous_step(
-        task_id=task_id,
-        step_id=request.step_id,
-        ok=request.ok,
-        result=request.result,
-        evidence=request.evidence,
-        error=request.error,
-    )
+    try:
+        step = task_runtime.settle_ambiguous_step(
+            task_id=task_id,
+            step_id=request.step_id,
+            ok=request.ok,
+            result=request.result,
+            evidence=request.evidence,
+            error=request.error,
+        )
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     if not step:
         raise HTTPException(404, f"unknown step {request.step_id}")
     return step.to_dict()
@@ -1037,6 +1214,13 @@ async def confirm_durable_task(
     if not task:
         raise HTTPException(404, f"unknown task {task_id}")
 
+    executor = _get_task_executor()
+    schema_state, _ = task_runtime._validate_task_for_execution(
+        task, task_runtime.list_steps(task_id), executor
+    )
+    if schema_state != "ready":
+        raise HTTPException(409, "task is not a valid executable typed/structured plan")
+
     try:
         conf = task_runtime.resolve_confirmation(
             task_id=task_id,
@@ -1049,19 +1233,10 @@ async def confirm_durable_task(
         raise HTTPException(409, str(val_err))
 
     if conf.status == "APPROVED":
-        from tools.base import ToolRisk
-        from tools.executor import ToolExecutor, ToolPolicy
-        registry = get_device_registry()
-        executor = ToolExecutor(
-            registry=registry,
-            policy=ToolPolicy(
-                enabled=True,
-                allowed=frozenset(registry.names()),
-                auto_approve=frozenset({
-                    ToolRisk.SAFE, ToolRisk.SENSITIVE,
-                }),
-            ),
-        )
+        from agent.overnight import membership
+        if membership(task_runtime, task_id) is not None:
+            return {"confirmed": True, "task_id": task_id, "confirmation_id": conf.confirmation_id,
+                    "decision": "APPROVED", "status": "AWAITING_BATCH_RESUME"}
         task_runtime.execute_compound_task_async(task_id, executor)
         return {
             "confirmed": True,
@@ -1086,6 +1261,8 @@ async def clarify_durable_task(
     request: ClarifyTaskRequest,
     token: str = Depends(verify_token),
 ):
+    from agent.task_runtime import TaskStatus
+
     """
     Answers an ambiguous goal clarification request, updating the durable task
     and resuming planning / execution with the provided answers.
@@ -1094,6 +1271,22 @@ async def clarify_durable_task(
     task = task_runtime.get_task(task_id)
     if not task:
         raise HTTPException(404, f"unknown task {task_id}")
+
+    metadata = task.metadata if isinstance(task.metadata, dict) else {}
+    if (
+        metadata.get("task_schema_version") != 1
+        or metadata.get("task_plan_kind") != "typed_semantic"
+        or metadata.get("task_plan_state") != "awaiting_clarification"
+        or task.status != TaskStatus.WAITING.value
+        or task_runtime.list_steps(task_id)
+    ):
+        raise HTTPException(409, "only an unexecuted typed task awaiting clarification can be clarified")
+
+    agent_runtime = get_intent_runtime()
+    action_pipeline = getattr(agent_runtime, "action_decision", None)
+    if action_pipeline is None:
+        raise HTTPException(503, "typed semantic planner is unavailable")
+    executor = _get_task_executor()
 
     try:
         resolved_clar = task_runtime.resolve_clarification(
@@ -1105,104 +1298,83 @@ async def clarify_durable_task(
     except ValueError as val_err:
         raise HTTPException(409, str(val_err))
 
-    from brain.router import BrainRouter
-    from tools.schema import to_json_schema
-    from tools.base import ToolRisk
-    from tools.executor import ToolExecutor, ToolPolicy
-    from tools.outcome import SideEffect
-    from agent.task_runtime import TaskStatus
-
-    llm = BrainRouter()
-    registry = get_device_registry()
-    catalogue = []
-    for t in registry.all():
-        if not registry.is_active(getattr(t, "name", "")):
-            continue
-        try:
-            p_schema = to_json_schema(t)
-        except Exception:
-            p_schema = getattr(t, "parameters", {})
-            if not isinstance(p_schema, dict):
-                p_schema = {}
-        risk_val = getattr(t, "risk", "safe")
-        if hasattr(risk_val, "value"):
-            risk_val = risk_val.value
-        side_val = getattr(t, "side_effect", "unknown")
-        if hasattr(side_val, "value"):
-            side_val = side_val.value
-        catalogue.append({
-            "name": getattr(t, "name", ""),
-            "description": getattr(t, "description", ""),
-            "capability": getattr(t, "capability", getattr(t, "name", "")),
-            "parameters": p_schema,
-            "risk": str(risk_val).lower(),
-            "side_effect": str(side_val).lower(),
-            "verification_supported": bool(hasattr(t, "verify") and callable(t.verify)),
-        })
-
     if request.clarified_goal:
         combined_goal = request.clarified_goal.strip()
     else:
         ans_parts = [f"{k}: {v}" for k, v in request.answers.items()]
         combined_goal = f"{task.goal} ({'; '.join(ans_parts)})"
 
-    plan = task_runtime.planner.plan_from_goal(
-        goal=combined_goal,
-        llm=llm,
-        tools_catalogue=catalogue,
-        metadata=task.metadata,
-    )
-
-    if getattr(plan, "needs_clarification", False) or getattr(plan, "status", "") == "NEEDS_CLARIFICATION":
+    try:
+        resolution = action_pipeline.prepare_task_plan(
+            combined_goal, agent_runtime.llm, task_id=task_id
+        )
+    except ValueError as error:
+        task_runtime.update_pending_typed_task_goal(task_id, goal=combined_goal)
         new_clar = task_runtime.create_clarification_request(
             task_id=task_id,
             goal=combined_goal,
-            questions=plan.questions,
+            questions=["Please restate the requested action and any missing details."],
         )
-        task_runtime.update_task_status(task_id, TaskStatus.WAITING.value, error="Further clarification required")
+        task_runtime.update_task_status(
+            task_id,
+            TaskStatus.WAITING.value,
+            error=f"Semantic plan needs clarification: {error}",
+            recovery_state="WAITING_FOR_CLARIFICATION",
+        )
         return {
             "task_id": task_id,
             "status": "WAITING_FOR_CLARIFICATION",
             "goal": combined_goal,
             "clarification_id": new_clar.clarification_id,
-            "questions": plan.questions,
+            "questions": new_clar.questions,
         }
 
-    for idx, s in enumerate(plan.steps):
-        task_runtime.add_step(
+    if resolution.plan is None and resolution.status.value in {"clarify", "ambiguous"}:
+        task_runtime.update_pending_typed_task_goal(task_id, goal=combined_goal)
+        new_clar = task_runtime.create_clarification_request(
             task_id=task_id,
-            name=s.get("name", s.get("tool", f"step_{idx + 1}")),
-            tool=s.get("tool", ""),
-            arguments=s.get("arguments", {}),
-            side_effect=s.get("side_effect", SideEffect.UNKNOWN.value),
-            step_id=s.get("step_id"),
-            step_index=idx,
-            capability=s.get("capability", ""),
-            timeout_seconds=float(s.get("timeout_seconds", 30.0)),
-            retry_policy=s.get("retry_policy"),
-            idempotent=s.get("idempotent", False),
-            depends_on=s.get("depends_on"),
-            verification_required=s.get("verification_required", False),
+            goal=combined_goal,
+            questions=[resolution.clarification or "Please clarify the requested action."],
         )
+        task_runtime.update_task_status(
+            task_id,
+            TaskStatus.WAITING.value,
+            error=resolution.message or "Further clarification is required.",
+            recovery_state="WAITING_FOR_CLARIFICATION",
+        )
+        return {
+            "clarified": False,
+            "task_id": task_id,
+            "status": "WAITING_FOR_CLARIFICATION",
+            "clarification_id": new_clar.clarification_id,
+            "questions": new_clar.questions,
+        }
 
-    task_runtime.update_task_status(task_id, TaskStatus.READY.value)
-    executor = ToolExecutor(
-        registry=registry,
-        policy=ToolPolicy(
-            enabled=True,
-            allowed=frozenset(registry.names()),
-            auto_approve=frozenset({
-                ToolRisk.SAFE, ToolRisk.SENSITIVE,
-            }),
-        ),
-    )
+    if resolution.plan is None:
+        task_runtime.update_task_status(
+            task_id,
+            TaskStatus.FAILED.value,
+            error=resolution.message or "The clarified request could not be resolved safely.",
+            recovery_state="TYPED_PLAN_RESOLUTION_FAILED",
+        )
+        raise HTTPException(422, detail={
+            "code": resolution.code or resolution.status.value.upper(),
+            "message": resolution.message or "The clarified request could not be resolved safely.",
+        })
+
+    try:
+        task_runtime.install_typed_task_plan(
+            task_id, goal=combined_goal, typed_plan=resolution.plan
+        )
+    except ValueError as error:
+        raise HTTPException(409, str(error))
     task_runtime.execute_compound_task_async(task_id, executor)
     return {
         "clarified": True,
         "task_id": task_id,
         "clarification_id": resolved_clar.clarification_id,
         "status": "READY",
-        "steps_count": len(plan.steps),
+        "steps_count": len(resolution.plan.steps),
     }
 
 

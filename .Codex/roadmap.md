@@ -1,17 +1,56 @@
+**Provider-smoke continuation (2026-10-18):** Phase 7 remains **PARTIAL**.
+The user conditionally authorized a semantic-only smoke using the configured
+ChatGPT Web primary (`auto` model; no fallback). The inline capture failed at
+final JSON serialization under Windows `cp1252`; no redacted result was saved,
+the submitted-call count is unknown within 1–3, and schema/latency/model
+resolution are unavailable. No retry was made because quota/auth status could
+not be reconciled. This is not provider evidence. The existing read-only
+fixture/emulator/cross-process semantic-to-device path remains valid; the
+unverified launch is a separate diagnostic, not an explicit Phase 7 gate. The
+current full suite remains 4,260/21/3/1; see `.Codex/current-task.md` for
+classification. Fixture replay freshly passed 54/54. No source change or
+commit; AgentJev remains OFF at 0.60/0.10.
+
 # Aura + AgentJev Delivery Roadmap
 
-**Status date:** 2026-10-04
+**Latest Phase 7 acceptance update (2026-10-18):** Status remains **IN PROGRESS / PARTIAL**. The fresh guarded Python full suite was 4,260 passed, 21 failed, 3 skipped, and 1 deselected; its complete log and per-test evidence are in `.Codex/current-task.md` and `artifacts/phase7_acceptance_full_pytest_20261018.log`. The earlier 4,259/22 result is historical. Focused Phase 7/runtime/device tests passed 247/247 and fixture replay passed 54/54. Existing semantic-to-Android read-only evidence is fixture/emulator/cross-process tested, not live-provider tested. Android 540/540 JVM plus two 1/1 instrumentation results are prior same-day evidence. No live provider was contacted; no source change or commit. AgentJev routing remains OFF at 0.60/0.10.
 
-**Scope:** AgentJev as Aura's decision/routing component for a deliberately supported set of tool tasks. Aura remains the authority for identity, policy, confirmation, execution, and evidence. This is the active delivery tracker; [`AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md`](../AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md) remains the detailed specification, and [`docs/ROADMAP.md`](../docs/ROADMAP.md) remains the broader historical product roadmap.
+**Earlier checkpoint (2026-10-18; superseded by the final acceptance update above):** Phase 6.0–6.4 remain complete for the recorded API 35 emulator scope. Phase 7 Main Brain & Semantic Intelligence remains **IN PROGRESS / PARTIAL**. The checkpoint recorded the read-only semantic-to-Android fixture path and 54-case replay, 247 focused Python tests, Android JVM 540/540, and two targeted instrumentation passes. It also recorded the then-historical full repository result 4,259/22/3/1 and noted that the full suite had not yet been rerun. The current acceptance result and failure classification are recorded at the top of this roadmap and in `.Codex/current-task.md`.
+
+**Phase 6.4 closure snapshot (2026-10-07; evidence retained):** Phase 6.4 Reliability Across Capabilities is complete for the API 35 x86_64 emulator scope. Focused Python reliability/regression tests: 249 passed (prior broader Phase 6 group: 362 passed); Android JVM tests: 540 passed; the focused foreground-launch instrumentation passed 3/3; the genuine local Python-server-to-emulator structured invocation passed 1/1. The previous foreground failure was an instrumentation binding-readiness race; no production fallback or verifier weakening was introduced. The cross-process report is artifacts/phase6_4_android_cross_process_e2e.json; Aura DurableInvocationLedger recorded COMPLETED in a per-run temporary SQLite file removed after the run. Physical-device/OEM behavior and conversational response-verifier integration remain unverified. AgentJev remains outside production routing, OFF at 0.60/0.10. Historical phases below remain preserved.
+
+## Active product roadmap — Phase 6 Capability & Device Intelligence
+
+- **6.0 Inventory foundation — implemented:** Android PackageManager app inventory, stable package identity, structured result, read-only metadata, typed APP/READ resolution, ToolExecutor convergence, and real API 35 instrumentation. Android 11+ PackageManager visibility may be partial; Aura does not request QUERY_ALL_PACKAGES.
+- **6.1 App Interaction — implemented:** inventory-backed app resolution and app info; unique normalized label matching with ambiguity preserved; typed launch binds only observed package identity and executes through ToolExecutor/DeviceActionLifecycle.
+- **6.2 Device Capability Intelligence — implemented:** typed readiness/dependencies; observed Android context; network/Wi-Fi/Bluetooth/audio reads; user-mediated Wi-Fi/Bluetooth requests; exact contact resolution; outbound notifications; and read-only SAF selection metadata.
+- **6.3 Capability-aware Planning — implemented:** integrity-bound dependency DAGs, typed conditions/provenance, sequential readiness-aware execution, and durable user-mediated wait/re-observation.
+- **6.4 Reliability — complete for tested emulator scope:** observation freshness/conflict handling, verified late-report reconciliation, durable task deadline/cancellation behavior, real foreground observation, and one genuine Python-server-to-Android structured invocation. No production authority changed.
+
+Phase 6.4 used a fixed caller-authored structured device request and did not invoke AgentJev, a model, Ollama, or conversational ResponseVerifier. The Android DeviceActionLifecycle verifier accepted the fresh foreground postcondition and Python returned the structured result. No full Python repository suite or physical/OEM test was run.
+
+**Active product milestone:** Phase 7 — Main Brain & Semantic Intelligence — IN PROGRESS. Preserve the typed decision architecture and execution/outcome authorities; do not infer physical-device/OEM support from emulator evidence.
+
+Phase 7 uses one provider-neutral semantic envelope for single-step and compound requests, with typed intent/constraints, grounded references, explicit clarification, and deterministic capability/readiness grounding. Streaming chat uses the same typed action path before narration and does not offer model tools. ToolExecutor, TaskRuntime, Android DeviceActionLifecycle, Evidence, and Verifier remain authoritative. The frozen 54-case semantic fixture corpus replayed 54/54 with zero negative-constraint, false-mutation, clarification-failure, or unsafe-argument-acceptance proxy failures. This older snapshot predates the semantic-to-Android E2E and the final acceptance run; consult the latest update above for current evidence. AgentJev remains outside production routing.
+
+Do not reintroduce AgentJev into the production critical path.
+
+**Latest status (2026-10-04): PHASE 2A CONTRACT HARDENING PASS; LIVE INTEGRATION GATE A BLOCKED.** Android Device Action State remains the sole lifecycle authority across dispatches and process restart. Live context/result propagation, app-private lifecycle initialization/restart reconciliation, pre-side-effect dispatcher admission, bounded coordinator recovery, verification-gated success reporting, and raw Android MCP rejection are implemented. Gate A's Python integration test uses a TEST-ONLY deterministic `AgentJevClient` at the existing client boundary with thresholds unchanged at 0.60/0.10. Its test-only bounded choice set reuses real CandidateBuilder `cand_0`, adds a schema-validated existing `android.get_ui_tree` option, and verifies JEV selects `cand_0` then `recovery_0`. The combined focused AgentJev/coordinator/MCP/provider/lifecycle/device-bridge/gateway suite passes 75/75. The earlier local model probe at p=0.500911 remains evidence of model behavior, not a reason to weaken thresholds. The Python fake poller still synthesizes lifecycle snapshots instead of invoking the real Kotlin lifecycle/dispatcher. This host has no emulator/device, Robolectric, or standalone Kotlin compiler, and Gradle fails before configuration with `Unable to establish loopback connection`. Gate B has not started. Phase 1 remains unaccepted; keep JEV flags off and holdout frozen. See `.Codex/current-task.md` and `.Codex/progress.md` for evidence.
+
+**Historical status date:** 2026-10-04
+
+**Historical scope:** AgentJev as Aura's decision/routing component for a deliberately supported set of tool tasks. Aura remains the authority for identity, policy, confirmation, execution, and evidence. This file is retained as a historical delivery tracker; [`AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md`](../AURA_AGENTJEV_TOOL_EXECUTION_MASTER_PLAN.md) and [`docs/ROADMAP.md`](../docs/ROADMAP.md) remain reference documents, not active queues for this migration.
 
 ## At a glance
 
-**Current gate: Phase 1 evaluation is in progress and has not passed.** The local service and integration exist, but the Aura-specific corpus is a 20-case draft, only dev and calibration were scored, and one diagnostic case accepted a mismatched high-impact candidate at the current 0.60 threshold. Do not enable Aura's JEV routing or treat a JEV score as authorization.
+**Phase 1 evaluation remains in progress and has not passed.** Phase 2A's fake-only lifecycle contract is complete. The follow-on live integration is partially implemented and Gate A is blocked pending a real Kotlin lifecycle/dispatcher fake-boundary test and a successful Android compile. A deterministic test-only JEV client now drives the real Python coordinator/ToolExecutor/Gateway path and selects only Aura-authored candidate IDs; the poller still synthesizes lifecycle snapshots. Do not enable Aura's JEV routing or treat a JEV score as authorization.
 
 | Phase | Status | Evidence / remaining exit condition |
 |---|---|---|
 | 0. Recon and baseline | **Complete for the AgentJev implementation pass** | Repository architecture and execution boundaries were inspected. The full Python suite is not clean: six unrelated failures remain; see `.Codex/current-task.md`. |
 | 1. Feasibility and evaluation | **In progress — gate not passed** | Local dev/calibration smoke runs completed. Draft labels need review, coverage is incomplete, and the false accept needs investigation. Holdout remains untouched. |
+| 2A. Fake-only action contract | **Complete — hardening PASS** | Android Device Action State is the owner. Durable store concurrency, stale-state rejection, candidate/argument binding, unknown-outcome reconciliation, restart preservation, and missing/corrupt/incompatible-state fail-closed behavior are covered. Fake tests: Kotlin 36/36 (including child JVM); targeted Python 68/68. Gradle is host-blocked before configuration; live dispatcher/server/JEV wiring remains the next phase. |
+| 2B. Live integration — Gate A | **Blocked — integration proof incomplete** | Context transport/startup/admission/recovery code is wired. The test-only deterministic client selects `cand_0` from an Aura-authored two-choice set at 0.60/0.10 and chooses `recovery_0`; the combined focused Python suite passes 75 tests. The fake poller still synthesizes lifecycle snapshots instead of running real `DeviceActionLifecycle`/`DeviceToolDispatcher`; this host has no emulator or Kotlin compiler, and Gradle is blocked before source compilation. |
 | 2. Adapter and lifecycle | **Implemented, acceptance incomplete** | Adapter/coordinator exist; targeted JEV/MCP/settings-fixture suite now passes 65 tests. Finish the contract/lifecycle audit against the master plan before calling this phase accepted. |
 | 3. Candidate/action boundary | **Partially implemented** | Deterministic supported-intent builder and live registry/schema checks exist. Compound and ambiguous requests clarify. A complete immutable action envelope and loop/dedup bounds are not yet demonstrated. |
 | 4. Execution, confirmation, evidence | **Partially implemented; rollout blocker** | Dispatch uses Aura's configured ToolExecutors and policy gates. Durable decision-to-action ledger linkage, authenticated-user-bound/durable confirmation, side-effect deduplication, and queued/in-flight cancellation remain open. |
@@ -20,10 +59,22 @@
 | 7. Windows operations | **Partially verified** | One Windows laptop with RTX 4060 Laptop GPU/CUDA 12.4 ran the service. Reproducibility and resource support beyond this machine remain unverified. |
 | Rollout | **Not started — gated** | Feature flags remain off. No Aura tools were called during the local evaluation. |
 
+## Live integration Gate A — current exit conditions
+
+1. Preserve the implemented server envelopes: `logical_action_id`, `recovery_step_id`, candidate identity, invocation identity, and returned lifecycle snapshot travel through the existing Gateway route.
+2. Keep Android app-private lifecycle initialization and `onProcessRestart()` before polling; keep dispatcher admission after Android schema/capability validation and before the action side effect.
+3. Replace the fake poller's synthetic snapshots with the real Kotlin `DeviceActionLifecycle` through the same Android dispatch seam. Prove success/recovery, budget exhaustion, unknown outcome, replay rejection, and action ID continuity without a physical device.
+4. Obtain a successful Android integration compile/test. Current Gradle command is blocked before compilation by JDK loopback setup; do not mark source compile as passed.
+5. Re-run the deterministic AgentJev fake-boundary test and focused route/lifecycle suites. Only then mark Gate A PASS.
+
+The contract hardening exit passed with 37 isolated Kotlin contract tests and 68 Python boundary tests at its completion. The deterministic JEV fixture now lets the real Python coordinator route through action and recovery at production thresholds; this is not evidence that the real local model will accept the action. The Android lifecycle/dispatcher is not in the Python integration test. Do not start Gate B or shadow mode until the Gate A exit conditions above pass.
+
 ## What is true right now
 
+- The owner explicitly resolved the lifecycle owner as Android Device Action State and requires persistence across dispatches and process restart. The fake-only contract milestone is complete; this does not authorize rollout or real Android behavior changes. Qwen3-0.6B is allowed only inside AgentJev; no Qwen chatbot/fallback is allowed. Do not substitute TaskRuntime/CognitiveState or treat invocation/tool-call identity as logical-action identity.
+
 - AgentJev is a specialized decision scorer. It does not generate arbitrary tool arguments or execute tools. Candidate construction and argument validation remain Aura responsibilities.
-- The service is running separately at `127.0.0.1:8149` on the owner's laptop (listener PID `23208`). Keep it loopback-only. `agentjev.enabled=False` and `AURA_MCP_JEV_ONLY=False`.
+- The AgentJev service was started locally at `127.0.0.1:8149` for the fake-boundary integration test and stopped afterward. Keep it loopback-only. `agentjev.enabled=False` and `AURA_MCP_JEV_ONLY=False`.
 - Dev: 3 of 3 model-scored expected candidates were accepted; three other cases stopped in Aura's candidate builder.
 - Calibration: two expected candidates were accepted, an ordinary mismatch was rejected, an injection case abstained, and a diagnostic battery-versus-flashlight mismatch was false-accepted at `P(true)=0.640` with threshold `0.60`.
 - That false accept came from a structured `boolean_diagnostic` candidate. It did **not** execute a tool and does not demonstrate that the natural-language candidate builder routed the battery request to the flashlight. It still shows that the JEV alignment score alone cannot establish correctness.

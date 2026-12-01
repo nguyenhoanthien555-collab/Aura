@@ -1,0 +1,12 @@
+name = "yuna-gateway"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+[vars]
+DEFAULT_MODEL = "gemini-4-hydrogen"
+SUPPORTED_MODELS = "gemini-4-hydrogen"
+ENVIRONMENT = "staging"
+
+# Secrets required in production:
+# - APP_BEARER_TOKEN (Bearer key for client authentication)
+# - GEMINI_API_KEY (Google API key for Gemini 4 Hydrogen upstream)

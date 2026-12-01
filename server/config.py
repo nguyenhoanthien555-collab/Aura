@@ -11,7 +11,8 @@ from typing import List
 import os
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
+from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -58,6 +59,35 @@ class ServerSettings(BaseSettings):
     # Empty means "dev mode, no auth". Anything reachable off localhost
     # must set this; see `is_auth_enabled`.
     auth_token: str = ""
+
+    # LAN discovery is opt-in; never publish credentials in a TXT record.
+    discovery_enabled: bool = False
+    discovery_address: str = ""
+
+    briefing_city: str = Field(default="", max_length=128)
+    briefing_timezone: str = "Asia/Ho_Chi_Minh"
+    briefing_news_enabled: bool = True
+    dream_enabled: bool = True
+    dream_require_ac: bool = True
+    dream_semantic_enabled: bool = False
+    sentinel_enabled: bool = True
+    sentinel_x_enabled: bool = False
+    sentinel_x_bearer: SecretStr = SecretStr("")
+    sentinel_x_query: str = Field(default="(AI OR artificial intelligence) -is:retweet",min_length=1,max_length=512)
+    ambient_enabled: bool = False
+    calendar_provider: Literal["none", "google", "outlook"] = "none"
+    calendar_id: str = "primary"
+    calendar_access_token: SecretStr = SecretStr("")
+    calendar_client_id: str = ""
+    calendar_client_secret: SecretStr = SecretStr("")
+    calendar_refresh_token: SecretStr = SecretStr("")
+
+    @field_validator("briefing_timezone")
+    @classmethod
+    def _validate_briefing_timezone(cls, value):
+        from zoneinfo import ZoneInfo
+        ZoneInfo(value)
+        return value
 
     cors_origins: List[str] = ["*"]
     log_level: str = "INFO"

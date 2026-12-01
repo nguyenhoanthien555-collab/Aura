@@ -21,6 +21,7 @@ from server.routes.mcp import (
     get_all_mcp_tools,
     handle_jsonrpc_request,
 )
+from tools.outcome import EvidenceKind
 
 
 @pytest.fixture
@@ -71,7 +72,16 @@ class TestAgentJevMcpIsolation:
         tools = get_all_mcp_tools()
         names = [t.name for t in tools]
         assert "aura_jev_task" in names
+        assert not any(name.startswith("android.") for name in names)
         assert len(names) > 1
+
+    def test_raw_android_mcp_calls_are_hidden_and_refused(self, monkeypatch):
+        monkeypatch.setenv("AURA_JEV_ENABLED", "1")
+        monkeypatch.setenv("AURA_MCP_JEV_ONLY", "0")
+
+        assert not any(tool.name.startswith("android.") for tool in get_all_mcp_tools())
+        with pytest.raises(PermissionError, match="use aura_jev_task"):
+            execute_mcp_tool("android.tap", {"text": "Settings"})
 
     def test_mcp_tools_list_schema_under_jev_only(self, monkeypatch):
         """JSON-RPC tools/list under JEV-only returns valid MCP compliant schema."""
@@ -119,6 +129,28 @@ class TestAgentJevMcpIsolation:
 
 
 class TestAgentJevMcpCallExecution:
+
+    @pytest.mark.parametrize("kind", [EvidenceKind.POSTCONDITION, "postcondition"])
+    def test_jev_task_tool_preserves_postcondition_evidence_kind(self, mock_coordinator, kind):
+        mock_coordinator.coordinate.return_value = JevTaskResult(
+            task_id="task_evidence",
+            run_id="run_evidence",
+            status=JevTaskStatus.SUCCESS.value,
+            summary="The target is visible.",
+            tool="android.verify",
+            evidence=[{
+                "kind": kind,
+                "source": "android.postcondition",
+                "verified": True,
+                "detail": "text_visible=Target",
+            }],
+        )
+
+        result = AuraJevTaskTool().execute(intent="Verify the target")
+
+        assert result.evidence[0].kind is EvidenceKind.POSTCONDITION
+        assert result.evidence[0].verified is True
+        assert result.evidence[0].detail == "text_visible=Target"
 
     def test_mcp_tools_call_success(self, mock_coordinator):
         """Test successful execution via aura_jev_task tool call."""

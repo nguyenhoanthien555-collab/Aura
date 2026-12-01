@@ -7,12 +7,21 @@ and execution that survive network drops, client disconnects, and process restar
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from contextvars import ContextVar
+from datetime import datetime
 from enum import Enum
 import hashlib
 import json
+import math
+import re
 import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+try:
+    import sync_rs as _rust_sync
+except ImportError:
+    _rust_sync = None
 
 from core.ids import (
     new_confirmation_id,
@@ -30,7 +39,8 @@ from memory.models import (
 )
 from memory.sqlite import SessionLocal, db_lock, init_task_tables
 from tools.base import ToolResult
-from tools.executor import ToolExecutor
+from tools.executor import ToolExecutor, current_confirm_callback
+from tools.timeout import call_with_timeout, ToolTimeout
 from tools.outcome import (
     EvidenceKind,
     SideEffect,
@@ -79,6 +89,90 @@ class StepStatus(str, Enum):
     UNKNOWN = "UNKNOWN"
     SKIPPED = "SKIPPED"
     CANCELLED = "CANCELLED"
+
+
+TASK_SCHEMA_VERSION = 1
+TASK_PLAN_KIND_TYPED = "typed_semantic"
+TASK_PLAN_KIND_STRUCTURED = "caller_structured"
+TASK_PLAN_STATE_BUILDING = "building"
+TASK_PLAN_STATE_READY = "ready"
+TASK_PLAN_STATE_CLARIFICATION = "awaiting_clarification"
+
+_TASK_RESULT_REFERENCE = re.compile(r"\$\{([^}]+)\}")
+_RESUME_ALL_ACTIVE_LOCK = threading.Lock()
+
+
+def _dependency_reference_aliases(step: "DurableStep") -> set[str]:
+    """Names exposed by TaskRuntime for a declared completed dependency."""
+    aliases = {f"step_{step.step_index}", step.step_id}
+    if step.name and "." not in step.name:
+        aliases.add(step.name)
+    return aliases
+
+
+def _schema_placeholder_value(expected_type: Any) -> Any:
+    """A type-correct sentinel used only while validating deferred step results."""
+    type_name = str(expected_type).casefold()
+    sentinels = {
+        "string": "", "str": "", "integer": 0, "int": 0,
+        "number": 0.0, "float": 0.0, "boolean": False, "bool": False,
+        "object": {}, "dict": {}, "array": [], "list": [], "null": None,
+    }
+    if type_name not in sentinels:
+        raise ValueError(f"unsupported parameter type for dependency result: {expected_type}")
+    return sentinels[type_name]
+
+
+def _arguments_for_schema_preflight(
+    arguments: Dict[str, Any], tool: Any, allowed_dependency_aliases: set[str]
+) -> Dict[str, Any]:
+    """Validate reference provenance, substituting typed sentinels for exact refs.
+
+    Runtime values still pass through ToolExecutor validation immediately before
+    execution. This preflight only permits references to declared dependencies.
+    """
+    declared = getattr(tool, "parameters", ()) or ()
+    if isinstance(declared, dict):
+        properties = declared.get("properties", declared)
+        parameter_types = {
+            name: (spec.get("type", "string") if isinstance(spec, dict) else getattr(spec, "type", "string"))
+            for name, spec in properties.items()
+        }
+    else:
+        parameter_types = {
+            getattr(parameter, "name", str(parameter)): getattr(parameter, "type", "string")
+            for parameter in declared
+        }
+
+    def validate_references(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: validate_references(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [validate_references(item) for item in value]
+        if not isinstance(value, str):
+            return value
+
+        matches = list(_TASK_RESULT_REFERENCE.finditer(value))
+        if "${" in value and not matches:
+            raise ValueError("malformed dependency result reference")
+        for match in matches:
+            token = match.group(1).strip()
+            parts = token.split(".")
+            if len(parts) < 2 or not parts[0] or any(not part for part in parts[1:]):
+                raise ValueError("dependency result reference must name a field")
+            if parts[0] not in allowed_dependency_aliases:
+                raise ValueError("dependency result reference is not backed by a declared preceding dependency")
+        return value
+
+    checked = validate_references(arguments)
+    result = dict(checked)
+    for key, value in result.items():
+        if not isinstance(value, str):
+            continue
+        match = re.fullmatch(r"\$\{([^}]+)\}", value.strip())
+        if match:
+            result[key] = _schema_placeholder_value(parameter_types.get(key, "string"))
+    return result
 
 
 @dataclass
@@ -166,6 +260,14 @@ def compute_invocation_fingerprint(
     (task_id, step_id, tool, canonical_arguments_json).
     Ensures that confirmation cannot be reused for a different task, step, tool, or altered arguments.
     """
+    if _rust_sync is not None and hasattr(_rust_sync, "canonical_json"):
+        try:
+            canon = _rust_sync.canonical_json(arguments or {})
+            payload = f"{task_id}:{step_id}:{tool}:{canon}".encode("utf-8")
+            return hashlib.sha256(payload).hexdigest()
+        except Exception:
+            pass
+
     canonical_json = json.dumps(
         arguments or {},
         sort_keys=True,
@@ -1495,16 +1597,11 @@ class TaskWorkerManager:
                         if task_id in self._workers:
                             self._workers[task_id].error = str(ex)
                     try:
-                        self.runtime.update_task_status(
-                            task_id,
-                            TaskStatus.FAILED.value,
-                            error=f"Worker panic: {ex}",
-                            recovery_state="PANIC_RECOVERING",
-                        )
+                        self.runtime._record_worker_panic(task_id, str(ex))
+                        snapshot = self.runtime.get_task(task_id)
+                        panic_status = snapshot.status if snapshot else TaskStatus.FAILED.value
                         self.runtime._emit_task_event(
-                            task_id,
-                            "TASK_FAILED",
-                            status=TaskStatus.FAILED.value,
+                            task_id, f"TASK_{panic_status}", status=panic_status,
                             detail=f"Worker panic: {ex}",
                         )
                     except Exception as db_err:
@@ -1566,7 +1663,35 @@ class TaskRuntime:
         self.synthesis_policy = synthesis_policy
         self.gap_engine = gap_engine
         self.interactive_confirmation = interactive_confirmation
-        init_task_tables()
+        self._execution_lock = threading.RLock()
+        self._active_executions = set()
+        self._allow_missing_tool_synthesis = ContextVar(
+            f"task_runtime_{id(self)}_allow_missing_tool_synthesis", default=False
+        )
+        init_task_tables(bind=getattr(self._session_factory, "kw", {}).get("bind"))
+
+    def _record_worker_panic(self, task_id: str, error: str) -> None:
+        """Persist panic uncertainty without overwriting cancellation/completion."""
+        with db_lock:
+            with self._session_factory() as session:
+                task = session.get(DurableTaskRecord, task_id)
+                if task is None or task.status in {TaskStatus.COMPLETED.value, TaskStatus.FAILED.value, TaskStatus.UNKNOWN.value}:
+                    return
+                interrupted = session.query(DurableStepRecord).filter(
+                    DurableStepRecord.task_id == task_id,
+                    DurableStepRecord.status.in_({StepStatus.RUNNING.value, StepStatus.VERIFYING.value}),
+                ).all()
+                for step in interrupted:
+                    step.status = StepStatus.UNKNOWN.value
+                    step.result_json = json.dumps({"ok": False, "status": ToolStatus.UNKNOWN.value,
+                                                   "error_code": "WORKER_PANIC", "error": "Worker interrupted during dispatch or verification"})
+                    step.updated_at = timestamp_now()
+                if task.status != TaskStatus.CANCELLED.value:
+                    task.status = TaskStatus.UNKNOWN.value if interrupted else TaskStatus.FAILED.value
+                    task.last_error = f"Worker panic: {error}"
+                    task.recovery_state = "PANIC_REQUIRES_RECONCILIATION" if interrupted else "PANIC_RECOVERING"
+                    task.updated_at = timestamp_now()
+                session.commit()
 
     def _emit_task_event(
         self,
@@ -1605,27 +1730,81 @@ class TaskRuntime:
         steps: Optional[List[Dict[str, Any]]] = None,
         llm: Optional[Any] = None,
         tools_catalogue: Optional[List[Dict[str, Any]]] = None,
+        task_schema_kind: Optional[str] = None,
+        typed_plan: Optional[Dict[str, Any]] = None,
+        task_plan_state: Optional[str] = None,
+        deadline_at: Optional[float] = None,
+        initially_paused: bool = False,
+        acceptance_criteria: Optional[List[Dict[str, Any]]] = None,
+        execution_budget_seconds: Optional[int] = None,
     ) -> DurableTask:
         t_id = task_id or new_task_id()
         effective_goal = goal or intent or ""
         now = timestamp_now()
 
-        if not steps and llm is not None and effective_goal:
-            plan_obj = self.planner.plan_from_goal(
-                goal=effective_goal,
-                llm=llm,
-                tools_catalogue=tools_catalogue,
-                metadata=metadata,
+        if llm is not None:
+            raise ValueError(
+                "raw model-generated executable steps are disabled; resolve a typed semantic plan first"
             )
-            steps = plan_obj.steps
-            metadata = plan_obj.metadata
+
+        if task_schema_kind not in (None, TASK_PLAN_KIND_TYPED, TASK_PLAN_KIND_STRUCTURED):
+            raise ValueError("unsupported durable task plan kind")
+        if deadline_at is not None and (
+            isinstance(deadline_at, bool)
+            or not isinstance(deadline_at, (int, float))
+            or not math.isfinite(deadline_at)
+        ):
+            raise ValueError("deadline_at must be a finite Unix timestamp")
+        task_schema_kind = task_schema_kind or TASK_PLAN_KIND_STRUCTURED
+        if execution_budget_seconds is not None and (type(execution_budget_seconds) is not int or not 1<=execution_budget_seconds<=43200):
+            raise ValueError("execution_budget_seconds must be between 1 second and 12 hours")
+        task_metadata = dict(metadata or {})
+        from core.task_acceptance import ACCEPTANCE_KEY, VERIFIER_TOOL, validate_criteria
+        task_metadata.pop(ACCEPTANCE_KEY, None)
+        criteria = validate_criteria([] if acceptance_criteria is None else acceptance_criteria)
+        if criteria:
+            if not initially_paused or not steps:
+                raise ValueError("acceptance criteria require a prepared, initially PAUSED execution plan")
+            steps = [dict(step) for step in steps]
+            for step in steps:
+                step.setdefault("step_id", new_step_id())
+            dependencies = [step["step_id"] for step in steps]
+            check_ids = []
+            for criterion in criteria:
+                check_id = new_step_id()
+                steps.append({"step_id": check_id, "name": "acceptance:" + criterion["id"],
+                    "tool": VERIFIER_TOOL, "capability": "filesystem.read", "arguments": {"criterion": criterion},
+                    "side_effect": SideEffect.READ_ONLY.value, "depends_on": dependencies,
+                    "idempotent": True, "timeout_seconds": 15, "retry_policy": {"max_attempts": 1, "backoff": 0}})
+                check_ids.append(check_id)
+                dependencies = [check_id]
+            task_metadata[ACCEPTANCE_KEY] = {"schema_version": 1, "criteria": criteria, "step_ids": check_ids}
+        # These reserved fields are authored by TaskRuntime, never by an API caller.
+        task_metadata.pop("task_deadline_at", None)
+        task_metadata.pop("execution_budget_seconds", None)
+        if execution_budget_seconds is not None:
+            task_metadata["execution_budget_seconds"] = execution_budget_seconds
+        if deadline_at is not None:
+            task_metadata["task_deadline_at"] = float(deadline_at)
+        task_metadata.update({
+            "task_schema_version": TASK_SCHEMA_VERSION,
+            "task_plan_kind": task_schema_kind,
+            "task_plan_state": (
+                TASK_PLAN_STATE_BUILDING if steps
+                else (task_plan_state or TASK_PLAN_STATE_BUILDING)
+            ),
+        })
+        if task_schema_kind == TASK_PLAN_KIND_TYPED:
+            task_metadata["typed_task_plan"] = typed_plan
+        else:
+            task_metadata.pop("typed_task_plan", None)
 
         task = DurableTask(
             task_id=t_id,
             session_id=session_id,
             goal=effective_goal,
-            status=TaskStatus.PENDING.value,
-            metadata=metadata or {},
+            status=TaskStatus.PAUSED.value if initially_paused else TaskStatus.PENDING.value,
+            metadata=task_metadata,
             created_at=now,
             updated_at=now,
         )
@@ -1665,21 +1844,299 @@ class TaskRuntime:
                     idempotent=s.get("idempotent", False),
                     depends_on=s.get("depends_on"),
                     verification_required=s.get("verification_required", False),
+                    seal_manifest=False,
                 )
+
+        if task_plan_state == TASK_PLAN_STATE_CLARIFICATION:
+            # This is a durable request awaiting more information; it has no
+            # executable plan and cannot enter the execution loop.
+            pass
+        elif typed_plan is not None or steps:
+            self._seal_task_manifest(t_id)
 
         logger.info("Created durable task %s: %s", t_id, effective_goal)
         return self.get_task(t_id) or task
 
+    def create_typed_task(
+        self,
+        *,
+        goal: str,
+        session_id: str,
+        typed_plan,
+        task_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        deadline_at: Optional[float] = None,
+        initially_paused: bool = False,
+        acceptance_criteria: Optional[List[Dict[str, Any]]] = None,
+    ) -> DurableTask:
+        """Persist a preflighted semantic plan as ordinary TaskRuntime steps."""
+        from core.action_pipeline import TypedTaskPlan
+
+        if not isinstance(typed_plan, TypedTaskPlan) or not typed_plan.is_intact():
+            raise ValueError("a valid typed semantic task plan is required")
+        task_id = task_id or new_task_id()
+        if typed_plan.request_fingerprint != _task_fingerprint({"request": goal}):
+            raise ValueError("typed task plan does not match the persisted request")
+        steps = []
+        for step in typed_plan.steps:
+            steps.append({
+                "step_id": step.step_id,
+                "name": f"{step.intent.domain.value}:{step.intent.operation.value}",
+                "tool": step.typed_action.capability_id,
+                "capability": step.typed_action.capability_id,
+                "arguments": dict(step.typed_action.arguments),
+                "side_effect": step.tool_side_effect,
+                "depends_on": list(step.depends_on),
+                "verification_required": step.typed_action.verification_required,
+            })
+        return self.create_task(
+            goal=goal,
+            session_id=session_id,
+            task_id=task_id,
+            metadata=metadata,
+            steps=steps,
+            task_schema_kind=TASK_PLAN_KIND_TYPED,
+            typed_plan=typed_plan.as_dict(),
+            task_plan_state=TASK_PLAN_STATE_READY,
+            deadline_at=deadline_at,
+            initially_paused=initially_paused,
+            acceptance_criteria=acceptance_criteria,
+        )
+
+    def preflight_caller_steps(
+        self, steps: List[Dict[str, Any]], executor: ToolExecutor, *, task_id: str
+    ) -> List[Dict[str, Any]]:
+        """Validate a caller-authored structured plan without executing it."""
+        if not isinstance(steps, list) or len(steps) > 12:
+            raise ValueError("structured task must contain at most 12 steps")
+        if not steps:
+            return []
+        if executor is None or getattr(executor, "registry", None) is None:
+            raise ValueError("shared ToolExecutor is required for structured task preflight")
+
+        allowed_fields = {
+            "name", "tool", "arguments", "side_effect", "step_id", "step_index",
+            "capability", "timeout_seconds", "retry_policy", "idempotent", "depends_on",
+            "verification_required", "expected_output", "success_condition",
+            "failure_condition", "recovery_strategy",
+        }
+        planned_ids: list[str] = []
+        for index, raw in enumerate(steps):
+            if not isinstance(raw, dict) or set(raw) - allowed_fields:
+                raise ValueError(f"structured step {index} has unsupported fields")
+            proposed_id = raw.get("step_id")
+            if proposed_id is None:
+                tool_name = raw.get("tool", "")
+                arguments = raw.get("arguments", {})
+                proposed_id = f"step_{_task_fingerprint({'task_id': task_id, 'index': index, 'tool': tool_name, 'arguments': arguments})[:20]}"
+            if not isinstance(proposed_id, str) or not proposed_id or proposed_id in planned_ids:
+                raise ValueError("structured step IDs must be unique non-empty strings")
+            planned_ids.append(proposed_id)
+        index_by_id = {step_id: index for index, step_id in enumerate(planned_ids)}
+
+        normalized: list[dict[str, Any]] = []
+        for index, raw in enumerate(steps):
+            if not isinstance(raw, dict) or set(raw) - allowed_fields:
+                raise ValueError(f"structured step {index} has unsupported fields")
+            tool_name = raw.get("tool")
+            arguments = raw.get("arguments", {})
+            if not isinstance(tool_name, str) or not tool_name.strip() or not isinstance(arguments, dict):
+                raise ValueError(f"structured step {index} requires a tool name and argument object")
+            tool_name = tool_name.strip()
+            tool = executor.registry.get(tool_name)
+            if tool is None or executor.check(tool_name):
+                raise ValueError(f"structured step {index} is not an active ToolExecutor capability")
+
+            step_id = planned_ids[index]
+
+            if "depends_on" in raw:
+                dependencies = raw["depends_on"]
+                if not isinstance(dependencies, list) or not all(isinstance(value, str) for value in dependencies):
+                    raise ValueError(f"structured step {index} dependencies must be step IDs")
+            else:
+                dependencies = [planned_ids[index - 1]] if index else []
+            if (
+                len(set(dependencies)) != len(dependencies)
+                or any(dep not in index_by_id or dep == step_id for dep in dependencies)
+            ):
+                raise ValueError(f"structured step {index} has a missing, duplicate, or self dependency")
+
+            dependency_aliases: set[str] = set()
+            for dependency in dependencies:
+                dependency_index = index_by_id[dependency]
+                dependency_raw = steps[dependency_index]
+                dependency_tool = str(dependency_raw.get("tool", ""))
+                dependency_name = str(dependency_raw.get("name") or dependency_tool)
+                dependency_aliases.update({f"step_{dependency_index}", dependency})
+                if dependency_name and "." not in dependency_name:
+                    dependency_aliases.add(dependency_name)
+            try:
+                preflight_arguments = _arguments_for_schema_preflight(
+                    arguments, tool, dependency_aliases
+                )
+                problem = executor._validate(tool, preflight_arguments)
+            except Exception as error:
+                problem = str(error)
+            if problem:
+                raise ValueError(f"structured step {index} failed schema validation: {problem}")
+
+            side_effect = getattr(tool, "side_effect", SideEffect.UNKNOWN)
+            if hasattr(side_effect, "value"):
+                side_effect = side_effect.value
+            semantics = getattr(tool, "action_semantics", None)
+            verify_required = bool(raw.get("verification_required", False))
+            verify_required = verify_required or bool(getattr(semantics, "verification_required", False))
+            timeout = raw.get("timeout_seconds", 30.0)
+            retry_policy = raw.get("retry_policy") or {"max_attempts": 3, "backoff": 1.0}
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+                raise ValueError(f"structured step {index} timeout_seconds must be positive")
+            if not isinstance(retry_policy, dict):
+                raise ValueError(f"structured step {index} retry_policy must be an object")
+            try:
+                attempts = int(retry_policy.get("max_attempts", 3))
+                backoff = float(retry_policy.get("backoff", 1.0))
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"structured step {index} retry policy is invalid") from error
+            if not 1 <= attempts <= 3 or backoff < 0:
+                raise ValueError(f"structured step {index} retry policy is outside supported bounds")
+
+            normalized.append({
+                "step_id": step_id,
+                "step_index": index,
+                "name": str(raw.get("name") or tool_name),
+                "tool": tool_name,
+                "arguments": dict(arguments),
+                "side_effect": str(side_effect),
+                "capability": getattr(tool, "capability", "") or "",
+                "timeout_seconds": float(timeout),
+                "retry_policy": {"max_attempts": attempts, "backoff": backoff},
+                "idempotent": bool(raw.get("idempotent", False)),
+                "depends_on": list(dependencies),
+                "verification_required": verify_required,
+                "expected_output": raw.get("expected_output") or {},
+                "success_condition": str(raw.get("success_condition") or ""),
+                "failure_condition": str(raw.get("failure_condition") or ""),
+                "recovery_strategy": str(raw.get("recovery_strategy") or ""),
+            })
+        _validate_dependency_graph(
+            [step["step_id"] for step in normalized],
+            [step["depends_on"] for step in normalized],
+        )
+        return normalized
+
+    def create_pending_typed_task(
+        self, *, goal: str, session_id: str, task_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        deadline_at: Optional[float] = None,
+    ) -> DurableTask:
+        return self.create_task(
+            goal=goal,
+            session_id=session_id,
+            task_id=task_id,
+            metadata=metadata,
+            steps=[],
+            task_schema_kind=TASK_PLAN_KIND_TYPED,
+            typed_plan=None,
+            task_plan_state=TASK_PLAN_STATE_CLARIFICATION,
+            deadline_at=deadline_at,
+        )
+
+    def install_typed_task_plan(self, task_id: str, *, goal: str, typed_plan) -> DurableTask:
+        """Install a resolved clarification only before the task has executed."""
+        from core.action_pipeline import TypedTaskPlan
+
+        task = self.get_task(task_id)
+        if not task or not isinstance(typed_plan, TypedTaskPlan) or not typed_plan.is_intact():
+            raise ValueError("task or typed plan is invalid")
+        if (
+            task.metadata.get("task_schema_version") != TASK_SCHEMA_VERSION
+            or task.metadata.get("task_plan_kind") != TASK_PLAN_KIND_TYPED
+            or task.metadata.get("task_plan_state") != TASK_PLAN_STATE_CLARIFICATION
+            or self.list_steps(task_id)
+        ):
+            raise ValueError("only an unexecuted typed task awaiting clarification can be replanned")
+        if typed_plan.request_fingerprint != _task_fingerprint({"request": goal}):
+            raise ValueError("typed clarification plan does not match the clarified request")
+
+        metadata = dict(task.metadata)
+        metadata["typed_task_plan"] = typed_plan.as_dict()
+        metadata["task_plan_state"] = TASK_PLAN_STATE_READY
+        with db_lock:
+            with self._session_factory() as session:
+                record = session.get(DurableTaskRecord, task_id)
+                if not record:
+                    raise ValueError(f"Unknown task: {task_id}")
+                record.goal = goal
+                record.metadata_json = json.dumps(metadata, ensure_ascii=False)
+                record.status = TaskStatus.PENDING.value
+                record.last_error = ""
+                record.recovery_state = ""
+                record.updated_at = timestamp_now()
+                session.commit()
+        for index, step in enumerate(typed_plan.steps):
+            self.add_step(
+                task_id=task_id,
+                step_id=step.step_id,
+                name=f"{step.intent.domain.value}:{step.intent.operation.value}",
+                tool=step.typed_action.capability_id,
+                capability=step.typed_action.capability_id,
+                arguments=dict(step.typed_action.arguments),
+                side_effect=step.tool_side_effect,
+                step_index=index,
+                depends_on=list(step.depends_on),
+                verification_required=step.typed_action.verification_required,
+                seal_manifest=False,
+            )
+        self._seal_task_manifest(task_id)
+        return self.get_task(task_id) or task
+
+    def update_pending_typed_task_goal(self, task_id: str, *, goal: str) -> DurableTask:
+        """Advance a clarification request without creating executable steps."""
+        task = self.get_task(task_id)
+        if not task or not isinstance(task.metadata, dict):
+            raise ValueError("typed clarification task is unavailable")
+        if (
+            task.metadata.get("task_schema_version") != TASK_SCHEMA_VERSION
+            or task.metadata.get("task_plan_kind") != TASK_PLAN_KIND_TYPED
+            or task.metadata.get("task_plan_state") != TASK_PLAN_STATE_CLARIFICATION
+            or task.status != TaskStatus.WAITING.value
+            or self.list_steps(task_id)
+        ):
+            raise ValueError("only an unexecuted typed clarification task can be updated")
+        with db_lock:
+            with self._session_factory() as session:
+                record = session.get(DurableTaskRecord, task_id)
+                if not record:
+                    raise ValueError(f"Unknown task: {task_id}")
+                record.goal = goal
+                record.updated_at = timestamp_now()
+                session.commit()
+        return self.get_task(task_id) or task
+
+    def _seal_task_manifest(self, task_id: str) -> None:
+        task = self.get_task(task_id)
+        if not task:
+            return
+        steps = self.list_steps(task_id)
+        manifest = _task_step_manifest(steps)
+        metadata = dict(task.metadata)
+        metadata["step_manifest"] = manifest
+        metadata["step_manifest_fingerprint"] = _task_fingerprint(manifest)
+        metadata["task_plan_state"] = TASK_PLAN_STATE_READY
+        with db_lock:
+            with self._session_factory() as session:
+                record = session.get(DurableTaskRecord, task_id)
+                if record:
+                    record.metadata_json = json.dumps(metadata, ensure_ascii=False)
+                    record.updated_at = timestamp_now()
+                    session.commit()
+
     def create_from_plan(
         self, plan: TaskPlan, session_id: str = "default"
     ) -> DurableTask:
-        """Create a durable task from a verified compound TaskPlan."""
-        self.planner.validate_plan(plan)
-        return self.create_task(
-            goal=plan.goal,
-            session_id=session_id,
-            metadata=plan.metadata,
-            steps=plan.steps,
+        """Reject legacy plans whose model output already names executable tools."""
+        raise ValueError(
+            "raw model-generated executable steps are disabled; persist a typed semantic plan"
         )
 
     def get_task(self, task_id: str) -> Optional[DurableTask]:
@@ -1778,6 +2235,7 @@ class TaskRuntime:
         failure_condition: str = "",
         recovery_strategy: str = "",
         verification_required: bool = False,
+        seal_manifest: bool = True,
     ) -> DurableStep:
         s_id = step_id or new_step_id()
         args = arguments or {}
@@ -1830,6 +2288,11 @@ class TaskRuntime:
                 )
                 session.add(record)
                 session.commit()
+
+        if seal_manifest:
+            task = self.get_task(task_id)
+            if task and task.metadata.get("task_plan_kind") == TASK_PLAN_KIND_STRUCTURED:
+                self._seal_task_manifest(task_id)
 
         return DurableStep(
             step_id=s_id,
@@ -1990,6 +2453,8 @@ class TaskRuntime:
         ev_list = [
             {
                 "kind": e.kind.value if hasattr(e.kind, "value") else str(e.kind),
+                "source": e.source,
+                "timestamp": e.timestamp,
                 "verified": e.verified,
                 "reference": e.reference,
                 "detail": e.detail,
@@ -2076,7 +2541,8 @@ class TaskRuntime:
     ) -> DurableConfirmation:
         arguments = arguments or {}
         cid = new_confirmation_id()
-        now = timestamp_now()
+        # Multiple confirmation rounds can occur within one second after restart.
+        now = datetime.now().isoformat(timespec="microseconds")
         redacted = redact_arguments(arguments)
         fp = compute_invocation_fingerprint(task_id, step_id, tool, arguments)
 
@@ -2607,8 +3073,22 @@ class TaskRuntime:
             task_id, TaskStatus.CANCELLED.value, error=reason or "Task cancelled"
         )
         for step in self.list_steps(task_id):
-            if step.status in (StepStatus.PENDING.value, StepStatus.RUNNING.value, StepStatus.WAITING.value):
+            if step.status in (StepStatus.PENDING.value, StepStatus.WAITING.value):
                 self.update_step(step.step_id, StepStatus.SKIPPED.value)
+            elif step.status in (StepStatus.RUNNING.value, StepStatus.VERIFYING.value):
+                # Cancellation cannot establish what happened after dispatch.
+                # Preserve an unresolved step rather than erasing it as skipped.
+                self.update_step(
+                    step.step_id,
+                    StepStatus.UNKNOWN.value,
+                    result={
+                        **(step.result or {}),
+                        "ok": False,
+                        "status": ToolStatus.UNKNOWN.value,
+                        "error": "Task cancelled while this step may have been in flight; reconciliation is required.",
+                        "error_code": "CANCELLED_DURING_DISPATCH",
+                    },
+                )
 
         # Invalidate any pending confirmations or clarifications
         with db_lock:
@@ -2672,16 +3152,59 @@ class TaskRuntime:
         (e.g., after an ambiguous timeout or crash during non-idempotent action)
         using verified late evidence or operator postcondition inspection.
         """
+        task = self.get_task(task_id)
+        if not task:
+            raise ValueError(f"Unknown task: {task_id}")
+
         step = self.get_step(step_id)
         if not step:
             raise ValueError(f"Unknown step: {step_id}")
+
+        if step.task_id != task_id:
+            raise ValueError(f"step {step_id} does not belong to task {task_id}")
+
+        owner = getattr(self, "_overnight_service", None)
+        if self._is_locally_active(task_id) or (owner is not None and owner.worker_active(task_id)):
+            raise ValueError("wait for the active executor before settling an unknown effect")
 
         if step.status in (StepStatus.COMPLETED.value, StepStatus.CANCELLED.value):
             logger.info("Step %s already in terminal state %s; ignoring duplicate settlement", step_id, step.status)
             return step
 
+        cancelled_task = task.status == TaskStatus.CANCELLED.value
+        if step.status != StepStatus.UNKNOWN.value or task.status not in {
+            TaskStatus.UNKNOWN.value,
+            TaskStatus.CANCELLED.value,
+        }:
+            raise ValueError("only an unknown task step can be settled")
+
+        if not isinstance(ok, bool):
+            raise ValueError("settlement verdict must be boolean")
+
+        verified_evidence = [
+            item for item in (evidence or [])
+            if isinstance(item, dict)
+            and item.get("kind") in {"POSTCONDITION", "OBSERVATION"}
+            and item.get("verified") is ok
+            and isinstance(item.get("source"), str)
+            and bool(item["source"].strip())
+            and isinstance(item.get("reference"), str)
+            and bool(item["reference"].strip())
+        ]
+        if not verified_evidence:
+            raise ValueError(
+                "settlement requires verified postcondition or observation evidence"
+            )
+
         new_status = StepStatus.COMPLETED.value if ok else StepStatus.FAILED.value
         res_dict = dict(result or step.result or {})
+        # Manual reconciliation settles execution uncertainty, not automatic goal verification.
+        from core.task_acceptance import ACCEPTANCE_KEY
+        acceptance = task.metadata.get(ACCEPTANCE_KEY)
+        if isinstance(acceptance, dict) and step_id in acceptance.get("step_ids", []):
+            data = dict(res_dict["data"]) if isinstance(res_dict.get("data"), dict) else {}
+            data.pop("acceptance", None)
+            res_dict["data"] = data
         res_dict.update({
             "ok": ok,
             "status": ToolStatus.SUCCESS.value if ok else ToolStatus.FAILED.value,
@@ -2694,6 +3217,11 @@ class TaskRuntime:
             result=res_dict,
             evidence=evidence or step.evidence,
         )
+
+        # A verified late result may reconcile an in-flight operation after
+        # cancellation, but cancellation remains terminal for the workflow.
+        if cancelled_task:
+            return updated_step
 
         all_steps = self.list_steps(task_id)
         if ok and all(s.status == StepStatus.COMPLETED.value for s in all_steps):
@@ -2712,13 +3240,234 @@ class TaskRuntime:
             )
             self._emit_task_event(task_id, "TASK_STEP_FAILED", step_id=step_id, status=TaskStatus.FAILED.value)
         else:
+            remaining_unknown = any(s.status == StepStatus.UNKNOWN.value for s in all_steps)
+            remaining_failed = any(s.status == StepStatus.FAILED.value for s in all_steps)
             self.update_task_status(
                 task_id,
-                TaskStatus.RUNNING.value,
-                recovery_state="SETTLED",
+                TaskStatus.UNKNOWN.value if remaining_unknown else (
+                    TaskStatus.FAILED.value if remaining_failed else TaskStatus.READY.value
+                ),
+                recovery_state="REQUIRES_MANUAL_VERIFICATION" if remaining_unknown else "SETTLED",
             )
 
         return updated_step
+
+    def _block_unsupported_task_schema(
+        self, task: DurableTask, steps: List[DurableStep], reason: str
+    ) -> DurableTask:
+        """Fail closed while retaining the persisted plan and execution history."""
+        for step in steps:
+            if step.status in {StepStatus.RUNNING.value, StepStatus.VERIFYING.value}:
+                self.update_step(
+                    step.step_id,
+                    StepStatus.UNKNOWN.value,
+                    result={
+                        "ok": False,
+                        "status": ToolStatus.UNKNOWN.value,
+                        "error_code": "TASK_SCHEMA_UNSUPPORTED",
+                        "error": "Interrupted task schema is unsupported; automatic replay is blocked.",
+                    },
+                )
+        return self.update_task_status(
+            task.task_id,
+            TaskStatus.UNKNOWN.value,
+            error=reason,
+            recovery_state="TASK_SCHEMA_REQUIRES_MANUAL_REVIEW",
+        ) or task
+
+    def _validate_task_for_execution(
+        self,
+        task: DurableTask,
+        steps: List[DurableStep],
+        executor: ToolExecutor,
+    ) -> tuple[str, set[str]]:
+        """Preflight the persisted whole task before TaskRuntime can dispatch a step."""
+        metadata = task.metadata if isinstance(task.metadata, dict) else {}
+        version = metadata.get("task_schema_version")
+        kind = metadata.get("task_plan_kind")
+        if type(version) is not int or version != TASK_SCHEMA_VERSION:
+            label = "legacy" if version is None else "unsupported"
+            self._block_unsupported_task_schema(
+                task, steps,
+                f"{label} task schema cannot resume automatically; task records were preserved.",
+            )
+            return "blocked", set()
+        if kind not in {TASK_PLAN_KIND_TYPED, TASK_PLAN_KIND_STRUCTURED}:
+            self._block_unsupported_task_schema(
+                task, steps, "Task plan kind is unsupported; automatic execution is blocked."
+            )
+            return "blocked", set()
+        state = metadata.get("task_plan_state")
+        if state == TASK_PLAN_STATE_CLARIFICATION:
+            if not steps and task.status == TaskStatus.WAITING.value:
+                return "waiting", set()
+            self._block_unsupported_task_schema(
+                task, steps, "Clarification task contains executable steps before plan approval."
+            )
+            return "blocked", set()
+        if state != TASK_PLAN_STATE_READY:
+            self._block_unsupported_task_schema(
+                task, steps, "Task plan is incomplete; automatic execution is blocked."
+            )
+            return "blocked", set()
+
+        manifest = metadata.get("step_manifest")
+        manifest_fingerprint = metadata.get("step_manifest_fingerprint")
+        current_manifest = _task_step_manifest(steps)
+        if (
+            not isinstance(manifest, list)
+            or not isinstance(manifest_fingerprint, str)
+            or manifest != current_manifest
+            or _task_fingerprint(manifest) != manifest_fingerprint
+        ):
+            self._block_unsupported_task_schema(
+                task, steps, "Persisted task steps no longer match their schema fingerprint."
+            )
+            return "blocked", set()
+        if not steps:
+            self._block_unsupported_task_schema(
+                task, steps, "Task has no executable steps; automatic execution is blocked."
+            )
+            return "blocked", set()
+
+        ids = [step.step_id for step in steps]
+        index_by_id = {step.step_id: step.step_index for step in steps}
+        if len(ids) != len(set(ids)):
+            self._block_unsupported_task_schema(task, steps, "Persisted task has duplicate step IDs.")
+            return "blocked", set()
+        for step in steps:
+            if any(dep not in index_by_id or dep == step.step_id for dep in step.depends_on):
+                self._block_unsupported_task_schema(
+                    task, steps, "Persisted task dependency references a missing step or itself."
+                )
+                return "blocked", set()
+        try:
+            _ordered_steps_by_dependencies(steps)
+        except ValueError as error:
+            self._block_unsupported_task_schema(task, steps, str(error))
+            return "blocked", set()
+
+        confirmation_required: set[str] = set()
+        registry = getattr(executor, "registry", None)
+        if registry is None:
+            self._block_unsupported_task_schema(task, steps, "No registered ToolExecutor is available.")
+            return "blocked", set()
+
+        try:
+            from core.task_acceptance import acceptance_steps
+            acceptance, execution_steps = acceptance_steps(task, steps)
+            for _criterion, check_step in acceptance:
+                if check_step.status == StepStatus.COMPLETED.value:
+                    continue
+                tool = registry.get(check_step.tool)
+                if (tool is None or executor.check(check_step.tool)
+                        or executor._validate(tool, check_step.arguments)
+                        or getattr(getattr(tool, "side_effect", None), "value", None) != SideEffect.READ_ONLY.value):
+                    raise ValueError("artifact verifier is unavailable or not allowed")
+        except ValueError as error:
+            self._block_unsupported_task_schema(task, steps, str(error))
+            return "blocked", set()
+
+        if kind == TASK_PLAN_KIND_TYPED:
+            try:
+                from core.action_pipeline import PolicyDecision, PolicyPreflight, TypedTaskPlan
+
+                typed_plan = TypedTaskPlan.from_dict(metadata.get("typed_task_plan"))
+                if typed_plan.constraints.requires_confirmation:
+                    confirmation_required.update(step.step_id for _criterion, step in acceptance)
+                if typed_plan.request_fingerprint != _task_fingerprint({"request": task.goal}):
+                    raise ValueError("typed plan request fingerprint does not match the task goal")
+                if len(typed_plan.steps) != len(execution_steps):
+                    raise ValueError("typed plan step count does not match persisted task steps")
+                preflight = PolicyPreflight(registry)
+                for typed_step, durable_step in zip(typed_plan.steps, execution_steps):
+                    action = typed_step.typed_action
+                    if (
+                        typed_step.step_id != durable_step.step_id
+                        or action.capability_id != durable_step.tool
+                        or action.arguments != durable_step.arguments
+                        or typed_step.depends_on != tuple(durable_step.depends_on)
+                        or action.verification_required != durable_step.verification_required
+                        or typed_step.tool_side_effect != durable_step.side_effect
+                    ):
+                        raise ValueError("typed plan does not match its persisted ToolRuntime steps")
+                    # A completed step is historical execution evidence. Its
+                    # capability may have been removed after it ran; only the
+                    # remaining steps need to be executable under the current
+                    # registry and policy. Integrity and persisted-plan binding
+                    # above are still checked for every step.
+                    if durable_step.status == StepStatus.COMPLETED.value:
+                        continue
+                    decision = preflight.evaluate(
+                        action, typed_step.intent, typed_plan.constraints, executor
+                    )
+                    if decision.decision is PolicyDecision.BLOCK:
+                        raise ValueError(decision.message or decision.code)
+                    tool = registry.get(action.capability_id)
+                    risk = getattr(getattr(tool, "risk", None), "value", getattr(tool, "risk", ""))
+                    if (
+                        decision.decision is PolicyDecision.REQUIRE_CONFIRMATION
+                        or typed_step.requires_confirmation
+                        or str(risk).casefold() == "dangerous"
+                    ):
+                        confirmation_required.add(durable_step.step_id)
+            except Exception as error:
+                self._block_unsupported_task_schema(
+                    task, steps, f"Typed task preflight failed; no step was dispatched: {error}"
+                )
+                return "blocked", set()
+        else:
+            if metadata.get("typed_task_plan") is not None:
+                self._block_unsupported_task_schema(
+                    task, steps, "Caller-structured task contains unexpected typed plan metadata."
+                )
+                return "blocked", set()
+            step_by_id = {step.step_id: step for step in steps}
+            for step in steps:
+                # Completed steps cannot dispatch again. Requiring their old
+                # tool to remain installed would block safe continuation after
+                # an upgrade even though only later steps remain executable.
+                if step.status == StepStatus.COMPLETED.value:
+                    continue
+                tool = registry.get(step.tool)
+                if tool is None:
+                    if self._allow_missing_tool_synthesis.get():
+                        # Fresh caller-structured tasks may use Phase 5B4's
+                        # existing recovery gate before dispatch. Restart and
+                        # confirmation paths must not restart synthesis from
+                        # a persisted plan with an absent capability.
+                        continue
+                    self._block_unsupported_task_schema(
+                        task, steps,
+                        f"Caller-structured step {step.step_id} has no registered capability during recovery.",
+                    )
+                    return "blocked", set()
+                if executor.check(step.tool):
+                    self._block_unsupported_task_schema(
+                        task, steps, f"Caller-structured step {step.step_id} is not allowed by ToolExecutor."
+                    )
+                    return "blocked", set()
+                try:
+                    dependency_aliases: set[str] = set()
+                    for dependency_id in step.depends_on:
+                        dependency = step_by_id[dependency_id]
+                        dependency_aliases.update(_dependency_reference_aliases(dependency))
+                    preflight_arguments = _arguments_for_schema_preflight(
+                        step.arguments, tool, dependency_aliases
+                    )
+                    problem = executor._validate(tool, preflight_arguments)
+                except Exception as error:
+                    problem = str(error)
+                if problem:
+                    self._block_unsupported_task_schema(
+                        task, steps, f"Caller-structured step {step.step_id} failed schema validation."
+                    )
+                    return "blocked", set()
+                risk = getattr(getattr(tool, "risk", None), "value", getattr(tool, "risk", ""))
+                if str(risk).casefold() == "dangerous":
+                    confirmation_required.add(step.step_id)
+
+        return "ready", confirmation_required
 
     def resume_task(self, task_id: str) -> Tuple[Optional[DurableTask], List[DurableStep]]:
         """
@@ -2730,13 +3479,62 @@ class TaskRuntime:
         if not task:
             return None, []
 
-        if task.status in (TaskStatus.PAUSED.value, TaskStatus.WAITING.value):
+        if TaskStatus(task.status).is_terminal:
+            return task, self.list_steps(task_id)
+
+        version = task.metadata.get("task_schema_version") if isinstance(task.metadata, dict) else None
+        if type(version) is not int or version != TASK_SCHEMA_VERSION:
+            task = self._block_unsupported_task_schema(
+                task, self.list_steps(task_id),
+                "Legacy or unsupported task schema cannot be resumed automatically.",
+            )
+            return task, self.list_steps(task_id)
+        if task.metadata.get("task_plan_state") == TASK_PLAN_STATE_CLARIFICATION:
+            return task, self.list_steps(task_id)
+
+        if task.status == TaskStatus.PAUSED.value:
             self.update_task_status(task_id, TaskStatus.READY.value)
             self._emit_task_event(task_id, "TASK_RESUMED", status=TaskStatus.READY.value)
             task = self.get_task(task_id)
 
         steps = self.list_steps(task_id)
         return task, steps
+
+    def acknowledge_user_mediated_step(self, task_id: str) -> DurableTask:
+        """Settle the system-UI handoff after the caller explicitly returns.
+
+        This marks only the request-to-open-system-UI step as complete. A
+        later observation step must still establish the requested device state.
+        """
+        task = self.get_task(task_id)
+        if (
+            task is None
+            or task.status != TaskStatus.WAITING.value
+            or task.recovery_state != "WAITING_FOR_USER"
+            or not task.current_step_id
+        ):
+            raise ValueError("task is not waiting for a user-mediated step")
+        step = self.get_step(task.current_step_id)
+        if (
+            step is None
+            or step.status != StepStatus.WAITING.value
+            or not _requires_user_action(step.result)
+        ):
+            raise ValueError("persisted user-mediated handoff is missing or malformed")
+        self.update_step(
+            step.step_id,
+            StepStatus.COMPLETED.value,
+            result={**step.result, "user_returned": True, "handoff_completed": True},
+            evidence=step.evidence,
+        )
+        self.update_task_status(
+            task_id, TaskStatus.READY.value, error="", recovery_state="", current_step_id="",
+        )
+        self._emit_task_event(
+            task_id, "TASK_USER_MEDIATED_RETURNED", step_id=step.step_id,
+            status=TaskStatus.READY.value,
+        )
+        return self.get_task(task_id) or task
 
     def execute_compound_task_async(
         self,
@@ -2751,6 +3549,24 @@ class TaskRuntime:
         """
         return self.workers.submit(task_id, executor, interactive=interactive)
 
+    def _fail_plan_condition(self, task_id: str, step: DurableStep, reason: str) -> DurableTask:
+        result = {
+            "ok": False,
+            "status": ToolStatus.FAILED.value,
+            "error": reason,
+            "error_code": "PLAN_CONDITION_NOT_SATISFIED",
+            "execution": "not_attempted",
+        }
+        self.update_step(step.step_id, StepStatus.FAILED.value, result=result)
+        self.update_task_status(
+            task_id,
+            TaskStatus.FAILED.value,
+            error=f"Step '{step.name}' was not dispatched: {reason}",
+            current_step_id=step.step_id,
+        )
+        self._emit_task_event(task_id, "TASK_STEP_BLOCKED_BY_CONDITION", step_id=step.step_id, status=TaskStatus.FAILED.value)
+        return self.get_task(task_id)  # type: ignore
+
     def run_all_ready_steps(self, executor: ToolExecutor) -> int:
         """Dispatch ready durable tasks without replaying already-running work."""
         if executor is None:
@@ -2758,6 +3574,10 @@ class TaskRuntime:
 
         dispatched = 0
         for task in self.list_active_tasks():
+            # The batch coordinator owns member admission and interactive HITL.
+            from agent.overnight import membership
+            if membership(self, task.task_id) is not None:
+                continue
             if task.status not in {
                 TaskStatus.CREATED.value,
                 TaskStatus.PENDING.value,
@@ -2771,158 +3591,212 @@ class TaskRuntime:
         return dispatched
 
     def resume_all_active(self, executor: ToolExecutor) -> List[DurableTask]:
-        """
-        On restart:
-        1. Load all active/unfinished tasks from SQLite.
-        2. Inspect current steps.
-        3. Never blindly replay completed or mutating unknown steps.
-        4. Probe postconditions for interrupted mutating steps before declaring UNKNOWN.
-        5. Safely continue uncompleted tasks.
-        """
-        active_tasks = self.list_active_tasks()
+        """Serialize restart reconciliation within this server process."""
+        with _RESUME_ALL_ACTIVE_LOCK:
+            return self._resume_all_active_locked(executor)
+
+    def recover_task(self, task_id: str, executor: ToolExecutor) -> DurableTask:
+        """Reconcile one inactive task without touching unrelated task records."""
+        with _RESUME_ALL_ACTIVE_LOCK:
+            task = self.get_task(task_id)
+            if task is None:
+                raise ValueError(f"Unknown task: {task_id}")
+            if TaskStatus(task.status).is_terminal or task.status == TaskStatus.PAUSED.value:
+                return task
+            results = self._resume_all_active_locked(executor, tasks=[task])
+            return results[0] if results else (self.get_task(task_id) or task)
+
+    def _is_locally_active(self, task_id: str) -> bool:
+        with self._execution_lock:
+            return task_id in self._active_executions or self.workers.is_running(task_id)
+
+    def recovery_status(self, task_id: str) -> Dict[str, Any]:
+        """Read-only recovery projection; never expose raw arguments or result data."""
+        task = self.get_task(task_id)
+        if task is None:
+            raise ValueError(f"Unknown task: {task_id}")
+        active = self._is_locally_active(task_id)
+        steps = self.list_steps(task_id)
+        if active:
+            next_action = "WAIT_FOR_ACTIVE_WORKER"
+        elif task.status == TaskStatus.UNKNOWN.value or any(x.status == StepStatus.UNKNOWN.value for x in steps):
+            next_action = "RECONCILE_WITH_EVIDENCE"
+        elif TaskStatus(task.status).is_terminal:
+            next_action = "NONE"
+        elif task.status == TaskStatus.PAUSED.value:
+            next_action = "RESUME_EXPLICITLY"
+        elif task.recovery_state == "WAITING_FOR_USER" and task.status == TaskStatus.WAITING.value:
+            next_action = "RETURN_FROM_USER_ACTION"
+        elif task.status == TaskStatus.WAITING.value:
+            next_action = "RESOLVE_PENDING_INPUT"
+        else:
+            next_action = "RECOVER"
+        return {
+            "task_id": task_id, "status": task.status, "worker_active": active,
+            "next_action": next_action,
+            "steps": [self._step_recovery_status(x) for x in steps],
+        }
+
+    @staticmethod
+    def _step_recovery_status(step) -> Dict[str, Any]:
+        policy = step.retry_policy if isinstance(step.retry_policy, dict) else {}
+        result = step.result if isinstance(step.result, dict) else {}
+        due = result.get("retry_not_before")
+        maximum = policy.get("max_attempts", 3)
+        return {
+            "step_id": step.step_id, "status": step.status, "attempts": step.attempt,
+            "max_attempts": maximum if type(maximum) is int and 1 <= maximum <= MAX_MAX_ATTEMPTS else None,
+            "retry_not_before": due if type(due) in (int, float) and math.isfinite(due) else None,
+        }
+
+    @staticmethod
+    def _completed_step_context(steps) -> Dict[str, Any]:
+        context = {}
+        for step in steps:
+            if step.status != StepStatus.COMPLETED.value:
+                continue
+            payload = {}
+            for key in ("data", "output"):
+                if isinstance(step.result.get(key), dict):
+                    payload.update(step.result[key])
+            payload.update(step.result)
+            for alias in (f"step_{step.step_index}", step.name, step.step_id):
+                context[alias] = payload
+        return context
+
+    @staticmethod
+    def _probe_verdict(value) -> Optional[bool]:
+        if type(value) is bool:
+            return value
+        if isinstance(value, ToolResult):
+            observed = {e.verified for e in value.evidence
+                        if getattr(e.kind, "value", e.kind) in {"POSTCONDITION", "OBSERVATION"}
+                        and type(e.verified) is bool}
+            if len(observed) == 1:
+                return next(iter(observed))
+            if len(observed) > 1:
+                return None
+            if value.status == ToolStatus.SUCCESS.value:
+                return True
+            # A failed observation transport does not prove the postcondition false.
+        return None
+
+    def _resume_all_active_locked(self, executor: ToolExecutor, *, tasks=None) -> List[DurableTask]:
+        """Reconcile crash windows before the existing execution claim admits work."""
         resumed = []
-
-        for task in active_tasks:
+        for task in self.list_active_tasks() if tasks is None else tasks:
+            from agent.overnight import membership
+            if membership(self, task.task_id) is not None:
+                # Batch startup settles interrupted effects without replay. Manual
+                # evidence settlement remains available through the existing API.
+                resumed.append(task)
+                continue
+            if self._is_locally_active(task.task_id):
+                resumed.append(self.get_task(task.task_id) or task)
+                continue
             steps = self.list_steps(task.task_id)
-            has_ambiguous_mutation = False
-
+            inflight = any(x.status in {StepStatus.RUNNING.value, StepStatus.VERIFYING.value} for x in steps)
+            if not inflight and self._expire_task_if_needed(task.task_id, task=task):
+                resumed.append(self.get_task(task.task_id) or task)
+                continue
+            schema_state, _ = self._validate_task_for_execution(task, steps, executor)
+            if schema_state != "ready":
+                resumed.append(self.get_task(task.task_id) or task)
+                continue
+            if task.status == TaskStatus.WAITING.value and task.recovery_state == "WAITING_FOR_USER":
+                resumed.append(task)
+                continue
+            ambiguous = any(x.status == StepStatus.UNKNOWN.value for x in steps)
+            failed = any(x.status == StepStatus.FAILED.value for x in steps)
             for step in steps:
-                if step.status == StepStatus.RUNNING.value:
-                    # The server crashed while this step was running!
-                    se_val = step.side_effect
-                    if se_val.startswith("SideEffect."):
-                        se_val = se_val.split(".", 1)[1]
-                    se_enum = (
-                        SideEffect(se_val)
-                        if se_val in SideEffect._value2member_map_
-                        else SideEffect.UNKNOWN
-                    )
-
-                    if not se_enum.repeatable:
-                        # Mutating action was in flight when process crashed!
-                        # Check if tool provides a postcondition verify observer probe
-                        tool_obj = executor.registry.get(step.tool) if (executor and executor.registry) else None
-                        probe_verified = None
-                        if tool_obj and hasattr(tool_obj, "verify") and callable(tool_obj.verify):
-                            try:
-                                v_res = tool_obj.verify(**step.arguments)
-                                if isinstance(v_res, bool):
-                                    probe_verified = v_res
-                                elif hasattr(v_res, "ok"):
-                                    probe_verified = bool(v_res.ok)
-                            except Exception as v_err:
-                                logger.warning("Recovery postcondition probe error: %s", v_err)
-                                probe_verified = None
-
-                        if probe_verified is True:
-                            logger.info("Interrupted step %s verified as COMPLETED via postcondition probe", step.step_id)
-                            res_dict = dict(step.result or {})
-                            res_dict.update({
-                                "ok": True,
-                                "status": ToolStatus.SUCCESS.value,
-                                "verified_by_probe": True,
-                            })
-                            if hasattr(v_res, "data") and isinstance(v_res.data, dict):
-                                res_dict["data"] = v_res.data
-                            self.update_step(
-                                step.step_id,
-                                StepStatus.COMPLETED.value,
-                                result=res_dict,
-                                evidence=[{
-                                    "kind": EvidenceKind.POSTCONDITION.value,
-                                    "verified": True,
-                                    "reference": f"{step.tool}.verify",
-                                    "detail": "Verified by postcondition probe during recovery",
-                                }],
-                            )
-                        elif probe_verified is False:
-                            logger.info("Interrupted step %s verified as FAILED via postcondition probe", step.step_id)
-                            self.update_step(
-                                step.step_id,
-                                StepStatus.FAILED.value,
-                                result={"error": "Postcondition verification confirmed step was not applied."},
-                            )
-                            has_ambiguous_mutation = True
-                        else:
-                            # Outcome is genuinely UNKNOWN. Do NOT replay!
-                            self.update_step(
-                                step.step_id,
-                                StepStatus.UNKNOWN.value,
-                                result={"error": "Interrupted during execution; outcome unknown."},
-                            )
-                            has_ambiguous_mutation = True
+                if step.status in {StepStatus.RUNNING.value, StepStatus.VERIFYING.value}:
+                    side_effect = str(getattr(step.side_effect, "value", step.side_effect)).split(".")[-1]
+                    repeatable = side_effect in SideEffect._value2member_map_ and SideEffect(side_effect).repeatable
+                    if repeatable and step.status != StepStatus.VERIFYING.value:
+                        self.update_step(step.step_id, StepStatus.PENDING.value)
+                        continue
+                    verdict, probe = None, None
+                    tool = executor.registry.get(step.tool) if executor and executor.registry else None
+                    if tool is not None and callable(getattr(tool, "verify", None)):
+                        try:
+                            context = self._completed_step_context(steps)
+                            arguments = CompoundTaskPlanner.substitute_parameters(step.arguments, context)
+                            arguments = _resolve_step_output_references(arguments, context)
+                            probe = call_with_timeout(lambda: tool.verify(**arguments), min(step.timeout_seconds, 30.0), step.tool + ".verify")
+                            verdict = self._probe_verdict(probe)
+                        except Exception as error:
+                            logger.warning("Recovery probe for %s inconclusive: %s", step.step_id, error)
+                    if verdict is True:
+                        result = dict(step.result or {})
+                        result.update({"ok": True, "status": ToolStatus.SUCCESS.value, "verified_by_probe": True})
+                        if isinstance(probe, ToolResult):
+                            result.update({"data": probe.data, "output": probe.output})
+                        self.update_step(step.step_id, StepStatus.COMPLETED.value, result=result, evidence=[{
+                            "kind": EvidenceKind.POSTCONDITION.value, "source": step.tool + ".verify",
+                            "verified": True, "reference": step.step_id,
+                            "detail": "Postcondition observed during restart reconciliation",
+                        }])
+                        steps = self.list_steps(task.task_id)
+                    elif verdict is False:
+                        self.update_step(step.step_id, StepStatus.FAILED.value,
+                                         result={"ok": False, "status": ToolStatus.FAILED.value, "error": "Recovery postcondition was false"})
+                        failed = True
                     else:
-                        # Safe / repeatable action: reset to PENDING to retry safely
-                        self.update_step(step.step_id, StepStatus.PENDING.value)
+                        self.update_step(step.step_id, StepStatus.UNKNOWN.value,
+                                         result={"ok": False, "status": ToolStatus.UNKNOWN.value, "error": "Interrupted execution requires evidence reconciliation"})
+                        ambiguous = True
                 elif step.status == StepStatus.WAITING.value:
-                    # Check if step is waiting for confirmation
-                    step_conf = self.get_confirmation_for_step(step.step_id)
-                    if step_conf is not None and step_conf.status == "PENDING":
-                        # Remains waiting for human confirmation across restart
-                        continue
-                    elif step_conf is not None and step_conf.status == "APPROVED":
-                        # Was approved before crash; transition to PENDING so it can execute
+                    confirmation = self.get_confirmation_for_step(step.step_id)
+                    if confirmation is not None:
+                        if confirmation.status == "APPROVED":
+                            self.update_step(step.step_id, StepStatus.PENDING.value)
+                        elif confirmation.status in {"REJECTED", "EXPIRED", "CANCELLED", "INVALIDATED", "CONSUMED"}:
+                            self.update_step(step.step_id, StepStatus.FAILED.value)
+                            failed = True
+                    elif self.get_pending_clarification_for_task(task.task_id) is None:
+                        # Existing capability synthesis can be retried through its normal validator.
                         self.update_step(step.step_id, StepStatus.PENDING.value)
-                        continue
-                    elif step_conf is not None and step_conf.status == "REJECTED":
-                        self.update_step(step.step_id, StepStatus.FAILED.value)
-                        continue
-
-                    # Task was waiting for capability synthesis when process crashed.
-                    # Check if the tool was promoted before crash and rehydrated into registry:
-                    cap_query = (step.capability or step.tool or step.name or "").strip()
-                    target_name = cap_query.replace(".", "_").replace("-", "_").lower()
-                    if executor and executor.registry and (executor.registry.has(step.tool) or executor.registry.has(target_name)):
-                        if not step.tool or not executor.registry.has(step.tool):
-                            step.tool = target_name
-                            self._update_step_tool_name(step.step_id, target_name)
-                    # Reset step to PENDING so execute_compound_task can continue seamlessly
-                    self.update_step(step.step_id, StepStatus.PENDING.value)
-
+            if ambiguous or failed:
+                self.update_task_status(task.task_id, TaskStatus.UNKNOWN.value if ambiguous else TaskStatus.FAILED.value,
+                                        error="Interrupted task requires manual verification and evidence reconciliation" if ambiguous else "Recovery confirmed a failed step",
+                                        recovery_state="REQUIRES_MANUAL_VERIFICATION" if ambiguous else "RECOVERY_FAILED")
+                resumed.append(self.get_task(task.task_id))
+                continue
             if task.status == TaskStatus.WAITING.value:
-                # If task is waiting for a confirmation or clarification, DO NOT transition to READY!
-                pending_conf = self.get_pending_confirmation_for_task(task.task_id)
-                pending_clar = self.get_pending_clarification_for_task(task.task_id)
-                if pending_conf is not None:
-                    self.update_task_status(
-                        task.task_id,
-                        TaskStatus.WAITING.value,
-                        recovery_state="WAITING_FOR_CONFIRMATION",
-                        current_step_id=pending_conf.step_id,
-                    )
+                pending = self.get_pending_confirmation_for_task(task.task_id)
+                clarification = self.get_pending_clarification_for_task(task.task_id)
+                if pending is not None or clarification is not None:
                     resumed.append(self.get_task(task.task_id))
                     continue
-                elif pending_clar is not None:
-                    self.update_task_status(
-                        task.task_id,
-                        TaskStatus.WAITING.value,
-                        recovery_state="WAITING_FOR_CLARIFICATION",
-                    )
-                    resumed.append(self.get_task(task.task_id))
-                    continue
-                self.update_task_status(task.task_id, TaskStatus.READY.value, recovery_state="")
-
-            if has_ambiguous_mutation:
-                self.update_task_status(
-                    task.task_id,
-                    TaskStatus.UNKNOWN.value,
-                    error="Task was interrupted during a mutating step. Outcome is UNKNOWN; manual verification required.",
-                    recovery_state="REQUIRES_MANUAL_VERIFICATION",
-                )
-                resumed.append(self.get_task(task.task_id))  # type: ignore
-            else:
-                refreshed_steps = self.list_steps(task.task_id)
-                if refreshed_steps and all(s.status == StepStatus.COMPLETED.value for s in refreshed_steps):
-                    logger.info("Task %s all steps already completed; reconciling task status to COMPLETED", task.task_id)
-                    self.update_task_status(task.task_id, TaskStatus.COMPLETED.value, recovery_state="ALL_STEPS_COMPLETED")
-                    self._emit_task_event(task.task_id, "TASK_COMPLETED", status=TaskStatus.COMPLETED.value, detail="All steps already completed")
-                    resumed.append(self.get_task(task.task_id))
-                    continue
-
-                updated_task = self.execute_compound_task(task.task_id, executor)
-                resumed.append(updated_task)
-
+            refreshed = self.list_steps(task.task_id)
+            if refreshed and all(x.status == StepStatus.COMPLETED.value for x in refreshed):
+                self.update_task_status(task.task_id, TaskStatus.COMPLETED.value, recovery_state="ALL_STEPS_COMPLETED")
+                self._emit_task_event(task.task_id, "TASK_COMPLETED", status=TaskStatus.COMPLETED.value)
+            elif not self._expire_task_if_needed(task.task_id):
+                if task.status in {TaskStatus.RUNNING.value, TaskStatus.VERIFYING.value, TaskStatus.RECOVERING.value, TaskStatus.WAITING.value}:
+                    self.update_task_status(task.task_id, TaskStatus.READY.value)
+                self.execute_compound_task(task.task_id, executor)
+            resumed.append(self.get_task(task.task_id) or task)
         return resumed
+
+    def _wait_for_step_retry(self, task_id: str, step: DurableStep) -> bool:
+        due = step.result.get("retry_not_before", 0) if isinstance(step.result, dict) else None
+        if (isinstance(due, bool) or not isinstance(due, (float, int))
+                or not math.isfinite(due) or due > time.time() + MAX_BACKOFF):
+            self.update_task_status(task_id, TaskStatus.UNKNOWN.value, error="Invalid durable retry deadline", recovery_state="REQUIRES_MANUAL_VERIFICATION")
+            return False
+        while True:
+            task = self.get_task(task_id)
+            if not self._overnight_allowed(task_id, pause=True):
+                return False
+            if task is None or TaskStatus(task.status).is_terminal or task.status == TaskStatus.PAUSED.value:
+                return False
+            if self._expire_task_if_needed(task_id, task=task):
+                return False
+            remaining = due - time.time()
+            if remaining <= 0:
+                return True
+            time.sleep(min(remaining, 0.05))
 
     def _update_step_tool_name(self, step_id: str, tool_name: str) -> None:
         with db_lock:
@@ -3153,7 +4027,26 @@ class TaskRuntime:
             if lock_acquired and self.synthesis_policy is not None and hasattr(self.synthesis_policy, "release_synthesis_lock"):
                 self.synthesis_policy.release_synthesis_lock(cap_name)
 
-    def execute_compound_task(
+    def execute_compound_task(self, task_id: str, executor: ToolExecutor,
+                              interactive: Optional[bool] = None) -> DurableTask:
+        with self._execution_lock:
+            already_active = task_id in self._active_executions
+            if not already_active:
+                self._active_executions.add(task_id)
+        if already_active:
+            # Never read SQLite while holding the execution-set lock: reporting
+            # holds db_lock while checking worker activity in the other order.
+            task = self.get_task(task_id)
+            if task is None:
+                raise ValueError(f"Unknown task: {task_id}")
+            return task
+        try:
+            return self._execute_compound_task_owned(task_id, executor, interactive)
+        finally:
+            with self._execution_lock:
+                self._active_executions.discard(task_id)
+
+    def _execute_compound_task_owned(
         self,
         task_id: str,
         executor: ToolExecutor,
@@ -3171,13 +4064,76 @@ class TaskRuntime:
         if TaskStatus(task.status).is_terminal:
             return task
 
-        self.update_task_status(task_id, TaskStatus.RUNNING.value)
-        self._emit_task_event(task_id, "TASK_STARTED", status=TaskStatus.RUNNING.value)
+        if not self._overnight_allowed(task_id):
+            return task
+        from agent.overnight import membership, dispatch_deadline
+        overnight = membership(self, task_id) is not None
+        if overnight:
+            interactive = True
+
+        # A second caller that observes RUNNING must not join or repeat the
+        # active execution. Process-restart recovery explicitly transitions a
+        # reconciled task to READY before entering this method again.
+        if task.status == TaskStatus.RUNNING.value:
+            return task
+
+        if self._expire_task_if_needed(task_id, task=task):
+            return self.get_task(task_id) or task
+
+        if task.status not in {
+            TaskStatus.CREATED.value,
+            TaskStatus.PENDING.value,
+            TaskStatus.READY.value,
+        }:
+            return task
+
         steps = self.list_steps(task_id)
+        synthesis_token = self._allow_missing_tool_synthesis.set(not overnight)
+        try:
+            schema_state, confirmation_steps = self._validate_task_for_execution(
+                task, steps, executor
+            )
+        finally:
+            self._allow_missing_tool_synthesis.reset(synthesis_token)
+        if schema_state != "ready":
+            return self.get_task(task_id) or task
+
+        if any(s.status in {StepStatus.RUNNING.value, StepStatus.VERIFYING.value, StepStatus.UNKNOWN.value} for s in steps):
+            self.update_task_status(task_id, TaskStatus.UNKNOWN.value,
+                                    error="Unresolved step state requires recovery before dispatch",
+                                    recovery_state="REQUIRES_MANUAL_VERIFICATION")
+            return self.get_task(task_id) or task
+        if any(s.status == StepStatus.FAILED.value for s in steps):
+            self.update_task_status(task_id, TaskStatus.FAILED.value, error="A persisted step already failed")
+            return self.get_task(task_id) or task
+        if not self._claim_task_execution(task_id):
+            return self.get_task(task_id) or task
+        self._emit_task_event(task_id, "TASK_STARTED", status=TaskStatus.RUNNING.value)
+        steps = _ordered_steps_by_dependencies(self.list_steps(task_id))
+
+        typed_step_by_id: dict[str, Any] = {}
+        if task.metadata.get("task_plan_kind") == TASK_PLAN_KIND_TYPED:
+            try:
+                from core.action_pipeline import TypedTaskPlan
+
+                typed_plan = TypedTaskPlan.from_dict(task.metadata.get("typed_task_plan"))
+                typed_step_by_id = {item.step_id: item for item in typed_plan.steps}
+            except Exception as error:
+                return self._block_unsupported_task_schema(
+                    task, steps, f"Typed plan could not be restored before execution: {error}"
+                )
 
         # Context accumulator for inter-step parameter substitution: ${step_0.field}
         step_context: Dict[str, Any] = {}
         for s in steps:
+            current_task = self.get_task(task_id)
+            if current_task and TaskStatus(current_task.status).is_terminal:
+                return current_task
+            if current_task and current_task.status == TaskStatus.PAUSED.value:
+                return current_task
+            if self._expire_task_if_needed(task_id, task=current_task):
+                return self.get_task(task_id) or current_task or task
+
             if s.status == StepStatus.COMPLETED.value:
                 payload = {}
                 if isinstance(s.result.get("data"), dict):
@@ -3192,6 +4148,8 @@ class TaskRuntime:
                 step_context[s.step_id] = payload
 
         for step in steps:
+            if not self._overnight_allowed(task_id, pause=True):
+                return self.get_task(task_id) or task
             # Check if task was paused by operator
             current_task = self.get_task(task_id)
             if current_task and current_task.status == TaskStatus.PAUSED.value:
@@ -3215,6 +4173,28 @@ class TaskRuntime:
                         self._emit_task_event(task_id, "TASK_STEP_FAILED", step_id=step.step_id, status=TaskStatus.FAILED.value)
                         return self.get_task(task_id)  # type: ignore
 
+            typed_step = typed_step_by_id.get(step.step_id)
+            if typed_step is not None:
+                context = step_context
+                if typed_step.run_if is not None:
+                    condition_value = _evaluate_plan_condition(typed_step.run_if, context)
+                    if condition_value is False:
+                        self.update_step(
+                            step.step_id, StepStatus.SKIPPED.value,
+                            result={"ok": True, "status": "SKIPPED", "reason": "run_if evaluated false"},
+                        )
+                        self._emit_task_event(task_id, "TASK_STEP_SKIPPED", step_id=step.step_id, status=StepStatus.SKIPPED.value)
+                        continue
+                    if condition_value is None:
+                        return self._fail_plan_condition(
+                            task_id, step, "Conditional branch input was missing or unknown."
+                        )
+                for condition in typed_step.preconditions:
+                    condition_value = _evaluate_plan_condition(condition, context)
+                    if condition_value is not True:
+                        reason = "Required precondition was false." if condition_value is False else "Required precondition was unknown."
+                        return self._fail_plan_condition(task_id, step, reason)
+
             self.update_task_status(task_id, TaskStatus.RUNNING.value, current_step_id=step.step_id)
             self._emit_task_event(task_id, "TASK_STEP_STARTED", step_id=step.step_id, status=StepStatus.RUNNING.value)
 
@@ -3223,7 +4203,8 @@ class TaskRuntime:
                 resolved_args = CompoundTaskPlanner.substitute_parameters(
                     step.arguments, step_context
                 )
-            except UnresolvedParameterError as err:
+                resolved_args = _resolve_step_output_references(resolved_args, step_context)
+            except (UnresolvedParameterError, ValueError, KeyError, IndexError, TypeError) as err:
                 res_dict = {
                     "ok": False,
                     "status": ToolStatus.FAILED.value,
@@ -3247,7 +4228,7 @@ class TaskRuntime:
             )
 
             if not tool_available:
-                if self.synthesis_engine is not None:
+                if self.synthesis_engine is not None and not overnight:
                     recovered, reason = self._maybe_recover_step_capability(
                         task, step, executor, resolved_args=resolved_args
                     )
@@ -3271,7 +4252,9 @@ class TaskRuntime:
                 )
             )
             existing_conf = self.get_confirmation_for_step(step.step_id)
-            requires_confirmation = False
+            renew_restart_confirmation = bool(overnight and existing_conf is not None
+                and existing_conf.status == "INVALIDATED" and existing_conf.decision == "OVERNIGHT_RESTART")
+            requires_confirmation = step.step_id in confirmation_steps
             if tool_risk is not None and tool_risk not in executor.policy.auto_approve:
                 if is_interactive:
                     requires_confirmation = True
@@ -3280,7 +4263,8 @@ class TaskRuntime:
                 requires_confirmation = True
 
             if requires_confirmation:
-                conf = existing_conf if existing_conf is not None else self.get_confirmation_for_step(step.step_id)
+                conf = None if renew_restart_confirmation else (
+                    existing_conf if existing_conf is not None else self.get_confirmation_for_step(step.step_id))
                 if conf is None:
                     desc = getattr(tool_obj, "description", "")
                     risk_str = getattr(tool_risk, "value", str(tool_risk))
@@ -3389,9 +4373,22 @@ class TaskRuntime:
             max_attempts = int(step.retry_policy.get("max_attempts", 3))
             backoff_sec = float(step.retry_policy.get("backoff", 1.0))
             success = False
-            last_res = None
+            last_res = ToolResult(ok=False, tool=step.tool, status=ToolStatus.FAILED.value,
+                                  error="Durable retry budget exhausted", error_code="RETRY_BUDGET_EXHAUSTED")
+            cancelled_during_dispatch = False
 
             while step.attempt < max_attempts and not success:
+                if not self._wait_for_step_retry(task_id, self.get_step(step.step_id) or step):
+                    return self.get_task(task_id) or task
+                current_task = self.get_task(task_id)
+                if self._expire_task_if_needed(
+                    task_id, task=current_task, step_id=step.step_id
+                ):
+                    return self.get_task(task_id) or current_task or task
+
+                if not self._overnight_allowed(task_id, pause=True):
+                    return self.get_task(task_id) or task
+
                 new_attempt = step.attempt + 1
                 self.update_step(step.step_id, StepStatus.RUNNING.value, attempt=new_attempt)
                 step.attempt = new_attempt
@@ -3403,28 +4400,72 @@ class TaskRuntime:
                     self._emit_task_event(task_id, "TASK_CANCELLED", step_id=step.step_id, status=TaskStatus.CANCELLED.value)
                     return current_task
 
+                cancelled_during_dispatch = False
+                confirmation_token = None
                 try:
                     if requires_confirmation:
-                        orig_confirm = executor.confirm
-                        executor.confirm = lambda t, a: True
+                        confirmation_token = current_confirm_callback.set(
+                            lambda tool, args: tool.name == step.tool and args == resolved_args
+                        )
+                    timeout = step.timeout_seconds
+                    deadline = current_task.metadata.get("task_deadline_at") if current_task else None
+                    if isinstance(deadline, (float, int)) and not isinstance(deadline, bool):
+                        timeout = min(timeout, max(0.001, deadline - time.time()))
+                    if overnight:
+                        timeout = min(timeout, max(0.001, dispatch_deadline(self, task_id) - time.time()))
+                    def invoke_step():
+                        # The timeout helper starts another thread. Recheck there,
+                        # immediately before handing anything to ToolExecutor.
+                        owner = getattr(self, "_overnight_service", None) if overnight else None
+                        if owner:
+                            owner.dispatch_started(task_id)
                         try:
-                            res = executor.execute(step.tool, resolved_args)
+                            if overnight and not self._overnight_allowed(task_id):
+                                return ToolResult(ok=False, tool=step.tool, status=ToolStatus.DENIED.value,
+                                                  error_code="OVERNIGHT_ADMISSION_REVOKED",
+                                                  error="Batch admission was revoked before dispatch")
+                            return executor.execute(step.tool, resolved_args)
                         finally:
-                            executor.confirm = orig_confirm
-                    else:
-                        res = executor.execute(step.tool, resolved_args)
-                except Exception as ex:
-                    res = ToolResult(
-                        ok=False,
-                        error=str(ex),
-                        tool=step.tool,
-                        status=ToolStatus.FAILED.value,
-                        error_code="EXECUTION_ERROR",
-                    )
+                            if owner:
+                                owner.dispatch_finished(task_id)
+                    res = call_with_timeout(invoke_step, timeout, step.tool)
+                except ToolTimeout as error:
+                    res = ToolResult(ok=False, error=str(error), tool=step.tool,
+                                     status=ToolStatus.UNKNOWN.value if overnight else ToolStatus.TIMEOUT.value,
+                                     side_effect=step.side_effect, error_code="INVOCATION_TIMEOUT")
+                except Exception as error:
+                    res = ToolResult(ok=False, error=str(error), tool=step.tool,
+                                     status=ToolStatus.UNKNOWN.value, side_effect=step.side_effect, error_code="EXECUTION_ERROR")
+                finally:
+                    if confirmation_token is not None:
+                        current_confirm_callback.reset(confirmation_token)
 
                 last_res = res
+                current_task = self.get_task(task_id)
+                if res.error_code == "OVERNIGHT_ADMISSION_REVOKED":
+                    if current_task and current_task.status != TaskStatus.CANCELLED.value:
+                        self.update_step(step.step_id, StepStatus.PENDING.value, result={
+                            "ok": False, "status": "DENIED", "execution": "not_attempted",
+                            "error_code": res.error_code,
+                        })
+                        self.pause_task(task_id)
+                    return self.get_task(task_id) or task
+                if current_task and current_task.status == TaskStatus.CANCELLED.value:
+                    # Cancellation cannot retract a dispatched side effect.
+                    # Preserve the result as unresolved and stop this task;
+                    # the transport result alone is not reconciliation.
+                    cancelled_during_dispatch = True
+                    break
                 if res.ok:
                     success = True
+                    break
+
+                result_status = getattr(res.status, "value", res.status)
+                result_status = str(result_status).upper().split(".")[-1]
+                if result_status in {ToolStatus.UNKNOWN.value, "OUTCOME_UNKNOWN"}:
+                    # UNKNOWN describes an unresolved execution boundary. It
+                    # is never a retry signal, even for otherwise repeatable
+                    # tools; dependents must wait for explicit reconciliation.
                     break
 
                 # Inspect retryability for failures
@@ -3443,13 +4484,19 @@ class TaskRuntime:
                     break
 
                 if step.attempt < max_attempts:
-                    time.sleep(backoff_sec * (2 ** (step.attempt - 1)))
+                    retry_at = time.time() + min(backoff_sec * (2 ** (step.attempt - 1)), MAX_BACKOFF)
+                    self.update_step(step.step_id, StepStatus.PENDING.value, result={
+                        "ok": False, "status": res.status, "error_code": res.error_code,
+                        "retry_not_before": retry_at,
+                    })
 
             # Serialize result & evidence
             res = last_res
             ev_list = [
                 {
                     "kind": e.kind.value if hasattr(e.kind, "value") else str(e.kind),
+                    "source": e.source,
+                    "timestamp": e.timestamp,
                     "verified": e.verified,
                     "reference": e.reference,
                     "detail": e.detail,
@@ -3466,16 +4513,113 @@ class TaskRuntime:
                 "side_effect": res.side_effect if res is not None else step.side_effect,
             }
 
+            current_task = self.get_task(task_id)
+            if cancelled_during_dispatch or (
+                current_task and current_task.status == TaskStatus.CANCELLED.value
+            ):
+                res_dict.update({
+                    "ok": False,
+                    "status": ToolStatus.UNKNOWN.value,
+                    "error": "Task was cancelled while the step was dispatched; external outcome requires reconciliation.",
+                    "error_code": "CANCELLED_DURING_DISPATCH",
+                })
+                self.update_step(
+                    step.step_id,
+                    StepStatus.UNKNOWN.value,
+                    result=res_dict,
+                    evidence=ev_list,
+                )
+                return self.get_task(task_id) or current_task or task
+
+            requires_user_action = bool(
+                success and res and res.ok and _requires_user_action(getattr(res, "data", None))
+            )
+            if (
+                success and res and res.ok and typed_step is not None
+                and typed_step.user_mediated and not requires_user_action
+                and not any(
+                    item.get("kind") == EvidenceKind.POSTCONDITION.value and item.get("verified") is True
+                    for item in ev_list
+                )
+            ):
+                error = "User-mediated capability returned without a user handoff or verified postcondition."
+                res_dict.update({"ok": False, "status": ToolStatus.UNKNOWN.value, "error": error})
+                self.update_step(step.step_id, StepStatus.UNKNOWN.value, result=res_dict, evidence=ev_list)
+                self.update_task_status(
+                    task_id, TaskStatus.UNKNOWN.value, error=error,
+                    current_step_id=step.step_id, recovery_state="OUTCOME_UNKNOWN",
+                )
+                self._emit_task_event(task_id, "TASK_UNKNOWN", step_id=step.step_id, status=TaskStatus.UNKNOWN.value)
+                return self.get_task(task_id)  # type: ignore
+
+            if requires_user_action:
+                res_dict["user_action_required"] = True
+                self.update_step(
+                    step.step_id,
+                    StepStatus.WAITING.value,
+                    result=res_dict,
+                    evidence=ev_list,
+                )
+                self.update_task_status(
+                    task_id,
+                    TaskStatus.WAITING.value,
+                    error="Waiting for user action in Android system UI; the requested state is not yet established.",
+                    current_step_id=step.step_id,
+                    recovery_state="WAITING_FOR_USER",
+                )
+                self._emit_task_event(
+                    task_id, "TASK_WAITING_FOR_USER", step_id=step.step_id,
+                    status=TaskStatus.WAITING.value,
+                )
+                return self.get_task(task_id)  # type: ignore
+
             if success and res and res.ok:
+                condition_error = ""
+                condition_unknown = False
+                if typed_step is not None:
+                    condition_context = _result_condition_context(res_dict)
+                    for condition in typed_step.postconditions:
+                        outcome = _evaluate_plan_condition(condition, {"self": condition_context})
+                        if outcome is False:
+                            condition_error = "Typed postcondition was not satisfied by the observed result."
+                            break
+                        if outcome is None:
+                            condition_unknown = True
+                            condition_error = "Typed postcondition could not be established from the observed result."
+                            break
+                if condition_error:
+                    if condition_unknown:
+                        res_dict.update({"ok": False, "status": ToolStatus.UNKNOWN.value, "error": condition_error})
+                        self.update_step(step.step_id, StepStatus.UNKNOWN.value, result=res_dict, evidence=ev_list)
+                        self.update_task_status(
+                            task_id, TaskStatus.UNKNOWN.value, error=condition_error,
+                            current_step_id=step.step_id, recovery_state="OUTCOME_UNKNOWN",
+                        )
+                        self._emit_task_event(task_id, "TASK_UNKNOWN", step_id=step.step_id, status=TaskStatus.UNKNOWN.value)
+                        return self.get_task(task_id)  # type: ignore
+                    success = False
+                    res_dict.update({"ok": False, "status": ToolStatus.FAILED.value, "error": condition_error})
                 if step.verification_required:
+                    if not success:
+                        self.update_step(step.step_id, StepStatus.FAILED.value, result=res_dict, evidence=ev_list)
+                        self.update_task_status(
+                            task_id, TaskStatus.FAILED.value, error=condition_error,
+                            current_step_id=step.step_id,
+                        )
+                        self._emit_task_event(task_id, "TASK_STEP_FAILED", step_id=step.step_id, status=TaskStatus.FAILED.value)
+                        return self.get_task(task_id)  # type: ignore
                     self.update_step(step.step_id, StepStatus.VERIFYING.value)
                     self._emit_task_event(task_id, "TASK_STEP_VERIFYING", step_id=step.step_id, status=StepStatus.VERIFYING.value)
                     tool_instance = executor.registry.get(step.tool) if (executor and executor.registry) else None
                     verify_err = ""
                     if tool_instance and hasattr(tool_instance, "verify") and callable(tool_instance.verify):
                         try:
-                            v_res = tool_instance.verify(**resolved_args)
-                            if isinstance(v_res, bool) and not v_res:
+                            v_res = call_with_timeout(lambda: tool_instance.verify(**resolved_args), min(step.timeout_seconds, 30.0), step.tool + ".verify")
+                            if self._probe_verdict(v_res) is None:
+                                success = False
+                                verify_err = "Step postcondition verification was inconclusive."
+                                res_dict["verification_unknown"] = True
+                            elif isinstance(v_res, bool) and not v_res:
                                 success = False
                                 verify_err = "Step postcondition verification failed."
                             elif hasattr(v_res, "ok") and not v_res.ok:
@@ -3491,6 +4635,7 @@ class TaskRuntime:
                         except Exception as v_err:
                             success = False
                             verify_err = f"Step postcondition verification error: {v_err}"
+                            res_dict["verification_unknown"] = True
                     else:
                         has_verified_post = any(
                             e.get("kind") in (EvidenceKind.POSTCONDITION.value, "POSTCONDITION")
@@ -3499,11 +4644,12 @@ class TaskRuntime:
                         )
                         if not has_verified_post:
                             success = False
+                            res_dict["verification_unknown"] = True
                             verify_err = f"Step '{step.name}' required postcondition verification, but tool '{step.tool}' has no verification probe or evidence."
 
                     if not success:
                         res_dict["ok"] = False
-                        res_dict["status"] = ToolStatus.FAILED.value
+                        res_dict["status"] = ToolStatus.UNKNOWN.value if res_dict.get("verification_unknown") else ToolStatus.FAILED.value
                         res_dict["error"] = verify_err
 
             if success and res and res.ok:
@@ -3544,17 +4690,13 @@ class TaskRuntime:
                 step_context[step.name] = payload
                 step_context[step.step_id] = payload
             else:
-                is_timeout = res.status == ToolStatus.TIMEOUT.value if res else False
-                se_val = res.side_effect or step.side_effect or SideEffect.UNKNOWN.value
-                if se_val.startswith("SideEffect."):
-                    se_val = se_val.split(".", 1)[1]
-                se_enum = (
-                    SideEffect(se_val)
-                    if se_val in SideEffect._value2member_map_
-                    else SideEffect.UNKNOWN
-                )
-
-                if is_timeout and not se_enum.repeatable:
+                is_timeout = res.status == ToolStatus.TIMEOUT.value if res is not None else False
+                result_status = getattr(res.status, "value", res.status) if res is not None else "UNKNOWN"
+                outcome_unknown = bool(res_dict.get("verification_unknown")) or res is None or str(result_status).upper().split(".")[-1] in {
+                    ToolStatus.UNKNOWN.value,
+                    "OUTCOME_UNKNOWN",
+                } or is_timeout
+                if outcome_unknown:
                     self.update_step(
                         step.step_id,
                         StepStatus.UNKNOWN.value,
@@ -3564,7 +4706,11 @@ class TaskRuntime:
                     self.update_task_status(
                         task_id,
                         TaskStatus.UNKNOWN.value,
-                        error=f"Step '{step.name}' timed out with status UNKNOWN. Cannot safely retry non-idempotent mutation.",
+                        error=(
+                            f"Step '{step.name}' has an unknown outcome. "
+                            "Reconciliation is required before any dependent step can run. "
+                            f"{res_dict.get('error') or ''}"
+                        ),
                         current_step_id=step.step_id,
                     )
                     self._emit_task_event(task_id, "TASK_UNKNOWN", step_id=step.step_id, status=TaskStatus.UNKNOWN.value)
@@ -3586,7 +4732,332 @@ class TaskRuntime:
                 self._emit_task_event(task_id, "TASK_STEP_FAILED", step_id=step.step_id, status=TaskStatus.FAILED.value)
                 return self.get_task(task_id)  # type: ignore
 
-        self.update_task_status(task_id, TaskStatus.COMPLETED.value)
-        self._emit_task_event(task_id, "TASK_COMPLETED", status=TaskStatus.COMPLETED.value)
-        return self.get_task(task_id)  # type: ignore
+        completed = self._complete_task_if_running(task_id)
+        if completed:
+            self._emit_task_event(task_id, "TASK_COMPLETED", status=TaskStatus.COMPLETED.value)
+            return completed
+        return self.get_task(task_id) or task
+
+    @staticmethod
+    def _task_deadline_error(task: Optional[DurableTask]) -> str:
+        if task is None or "task_deadline_at" not in task.metadata:
+            return ""
+        deadline = task.metadata.get("task_deadline_at")
+        if (
+            isinstance(deadline, bool)
+            or not isinstance(deadline, (int, float))
+            or not math.isfinite(deadline)
+        ):
+            return "Task deadline metadata is invalid; refusing stale execution."
+        if time.time() >= float(deadline):
+            return "Task deadline expired before the next dispatch."
+        return ""
+
+    def _expire_task_if_needed(
+        self,
+        task_id: str,
+        *,
+        task: Optional[DurableTask] = None,
+        step_id: Optional[str] = None,
+    ) -> bool:
+        task = task or self.get_task(task_id)
+        error = self._task_deadline_error(task)
+        if not error:
+            return False
+
+        with db_lock:
+            with self._session_factory() as session:
+                updated = (
+                    session.query(DurableTaskRecord)
+                    .filter(DurableTaskRecord.task_id == task_id)
+                    .filter(DurableTaskRecord.status.notin_({
+                        TaskStatus.COMPLETED.value,
+                        TaskStatus.FAILED.value,
+                        TaskStatus.UNKNOWN.value,
+                        TaskStatus.CANCELLED.value,
+                    }))
+                    .update(
+                        {
+                            DurableTaskRecord.status: TaskStatus.FAILED.value,
+                            DurableTaskRecord.last_error: error,
+                            DurableTaskRecord.recovery_state: "DEADLINE_EXPIRED",
+                            DurableTaskRecord.updated_at: timestamp_now(),
+                        },
+                        synchronize_session=False,
+                    )
+                )
+                if updated:
+                    session.query(DurableStepRecord).filter(
+                        DurableStepRecord.task_id == task_id,
+                        DurableStepRecord.status.in_({
+                            StepStatus.PENDING.value,
+                            StepStatus.WAITING.value,
+                        }),
+                    ).update(
+                        {
+                            DurableStepRecord.status: StepStatus.SKIPPED.value,
+                            DurableStepRecord.result_json: json.dumps({
+                                "ok": False,
+                                "status": ToolStatus.FAILED.value,
+                                "error": error,
+                                "error_code": "TASK_DEADLINE_EXPIRED",
+                            }),
+                            DurableStepRecord.updated_at: timestamp_now(),
+                        },
+                        synchronize_session=False,
+                    )
+                    if step_id:
+                        session.query(DurableStepRecord).filter_by(
+                            task_id=task_id, step_id=step_id
+                        ).filter(
+                            DurableStepRecord.status == StepStatus.RUNNING.value
+                        ).update(
+                            {
+                                DurableStepRecord.status: StepStatus.FAILED.value,
+                                DurableStepRecord.result_json: json.dumps({
+                                    "ok": False,
+                                    "status": ToolStatus.FAILED.value,
+                                    "error": error,
+                                    "error_code": "TASK_DEADLINE_EXPIRED",
+                                }),
+                                DurableStepRecord.updated_at: timestamp_now(),
+                            },
+                            synchronize_session=False,
+                        )
+                session.commit()
+        if updated:
+            self._emit_task_event(
+                task_id, "TASK_DEADLINE_EXPIRED", status=TaskStatus.FAILED.value,
+                detail=error,
+            )
+        return True
+
+    def _complete_task_if_running(self, task_id: str) -> Optional[DurableTask]:
+        """Do not let a late worker overwrite cancellation or another terminal state."""
+        with db_lock:
+            with self._session_factory() as session:
+                updated = (
+                    session.query(DurableTaskRecord)
+                    .filter(DurableTaskRecord.task_id == task_id)
+                    .filter(DurableTaskRecord.status == TaskStatus.RUNNING.value)
+                    .update(
+                        {
+                            DurableTaskRecord.status: TaskStatus.COMPLETED.value,
+                            DurableTaskRecord.updated_at: timestamp_now(),
+                        },
+                        synchronize_session=False,
+                    )
+                )
+                session.commit()
+        return self.get_task(task_id) if updated else None
+
+    def _overnight_allowed(self, task_id: str, *, pause: bool = False) -> bool:
+        from agent.overnight import admission
+        try:
+            allowed = admission(self, task_id)
+        except Exception:
+            logger.error("Durable dispatch admission could not be read; stopping task %s", task_id)
+            allowed = False
+        if not allowed and pause:
+            task = self.get_task(task_id)
+            if task and task.status in {"PENDING", "READY", "RUNNING"}:
+                self.pause_task(task_id)
+        return allowed
+
+    def _claim_task_execution(self, task_id: str) -> bool:
+        """Atomically admit one executor from a non-running durable state."""
+        with db_lock:
+            if not self._overnight_allowed(task_id):
+                return False
+            with self._session_factory() as session:
+                updated = (
+                    session.query(DurableTaskRecord)
+                    .filter(DurableTaskRecord.task_id == task_id)
+                    .filter(DurableTaskRecord.status.in_({
+                        TaskStatus.CREATED.value,
+                        TaskStatus.PENDING.value,
+                        TaskStatus.READY.value,
+                    }))
+                    .update(
+                        {
+                            DurableTaskRecord.status: TaskStatus.RUNNING.value,
+                            DurableTaskRecord.updated_at: timestamp_now(),
+                        },
+                        synchronize_session=False,
+                    )
+                )
+                if updated == 1:
+                    record=session.get(DurableTaskRecord,task_id)
+                    metadata=json.loads(record.metadata_json or "{}")
+                    budget=metadata.get("execution_budget_seconds")
+                    if type(budget) is int and 1<=budget<=43200 and "task_deadline_at" not in metadata:
+                        metadata["task_deadline_at"]=time.time()+budget
+                        record.metadata_json=json.dumps(metadata,ensure_ascii=False)
+                session.commit()
+        return updated == 1
+
+
+def _task_step_manifest(steps: List[DurableStep]) -> list[dict[str, Any]]:
+    return [
+        {
+            "step_id": step.step_id,
+            "step_index": step.step_index,
+            "name": step.name,
+            "tool": step.tool,
+            "capability": step.capability,
+            "arguments": step.arguments,
+            "side_effect": step.side_effect,
+            "timeout_seconds": step.timeout_seconds,
+            "retry_policy": step.retry_policy,
+            "idempotent": step.idempotent,
+            "depends_on": list(step.depends_on),
+            "verification_required": step.verification_required,
+        }
+        for step in steps
+    ]
+
+
+def _task_fingerprint(value: Any) -> str:
+    if _rust_sync is not None and isinstance(value, (dict, list)):
+        try:
+            return _rust_sync.compute_payload_hash(value)
+        except Exception:
+            pass
+
+    encoded = json.dumps(
+        value,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _ordered_steps_by_dependencies(steps: List[DurableStep]) -> List[DurableStep]:
+    """Return a stable topological order; reject malformed/cyclic task graphs."""
+    by_id = {step.step_id: step for step in steps}
+    if len(by_id) != len(steps):
+        raise ValueError("task dependency graph has duplicate step IDs")
+    pending: dict[str, set[str]] = {}
+    for step in steps:
+        dependencies = set(step.depends_on)
+        if step.step_id in dependencies or not dependencies.issubset(by_id):
+            raise ValueError("task dependency graph references a missing step or itself")
+        if len(dependencies) != len(step.depends_on):
+            raise ValueError("task dependency graph has duplicate dependency IDs")
+        pending[step.step_id] = dependencies
+    _validate_dependency_graph(
+        [step.step_id for step in steps],
+        [list(step.depends_on) for step in steps],
+    )
+    order: list[DurableStep] = []
+    while pending:
+        ready = sorted(
+            (step_id for step_id, dependencies in pending.items() if not dependencies),
+            key=lambda step_id: (by_id[step_id].step_index, step_id),
+        )
+        if not ready:
+            raise ValueError("task dependency graph contains a cycle")
+        for step_id in ready:
+            order.append(by_id[step_id])
+            pending.pop(step_id)
+        for dependencies in pending.values():
+            dependencies.difference_update(ready)
+    return order
+
+
+def _validate_dependency_graph(step_ids: list[str], dependency_lists: list[list[str]]) -> None:
+    if len(step_ids) != len(set(step_ids)) or len(step_ids) != len(dependency_lists):
+        raise ValueError("task dependency graph has duplicate IDs or malformed edges")
+    known = set(step_ids)
+    pending: dict[str, set[str]] = {}
+    for step_id, dependencies in zip(step_ids, dependency_lists):
+        if (
+            not isinstance(dependencies, list)
+            or len(dependencies) != len(set(dependencies))
+            or any(dep not in known or dep == step_id for dep in dependencies)
+        ):
+            raise ValueError("task dependency graph references a missing, duplicate, or self dependency")
+        pending[step_id] = set(dependencies)
+    while pending:
+        ready = {step_id for step_id, dependencies in pending.items() if not dependencies}
+        if not ready:
+            raise ValueError("task dependency graph contains a cycle")
+        for step_id in ready:
+            pending.pop(step_id)
+        for dependencies in pending.values():
+            dependencies.difference_update(ready)
+
+
+def _read_condition_path(value: Any, path: tuple[str | int, ...]) -> tuple[bool, Any]:
+    current = value
+    for part in path:
+        if isinstance(current, dict) and isinstance(part, str) and part in current:
+            current = current[part]
+        elif isinstance(current, list) and isinstance(part, int) and 0 <= part < len(current):
+            current = current[part]
+        else:
+            return False, None
+    return True, current
+
+
+def _evaluate_plan_condition(condition: Any, context: dict[str, Any]) -> bool | None:
+    """Evaluate only the bounded JSON operators allowed by TypedTaskPlan."""
+    source = condition.source_step_id
+    source_value = context.get(source)
+    present, actual = _read_condition_path(source_value, condition.path)
+    if condition.operator == "exists":
+        return present
+    if not present:
+        return None
+    if condition.operator == "eq":
+        return type(actual) is type(condition.value) and actual == condition.value
+    if condition.operator == "ne":
+        return not (type(actual) is type(condition.value) and actual == condition.value)
+    if condition.operator == "is_true":
+        return actual is True if isinstance(actual, bool) else None
+    if condition.operator == "is_false":
+        return actual is False if isinstance(actual, bool) else None
+    return None
+
+
+def _resolve_step_output_references(value: Any, context: dict[str, Any]) -> Any:
+    """Resolve exact typed references; arbitrary string interpolation is not used."""
+    if isinstance(value, dict):
+        if "$step_output" in value:
+            if set(value) != {"$step_output"}:
+                raise ValueError("typed step output reference was combined with other fields")
+            reference = value["$step_output"]
+            if (
+                not isinstance(reference, dict)
+                or set(reference) != {"step_id", "path"}
+                or not isinstance(reference.get("step_id"), str)
+                or not isinstance(reference.get("path"), list)
+            ):
+                raise ValueError("typed step output reference is malformed")
+            present, result = _read_condition_path(
+                context.get(reference["step_id"]), tuple(reference["path"]),
+            )
+            if not present:
+                raise ValueError("typed step output reference is unresolved")
+            return result
+        return {key: _resolve_step_output_references(child, context) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_resolve_step_output_references(child, context) for child in value]
+    return value
+
+
+def _result_condition_context(result: dict[str, Any]) -> dict[str, Any]:
+    return result if isinstance(result, dict) else {}
+
+
+def _requires_user_action(value: Any) -> bool:
+    if isinstance(value, dict):
+        if value.get("user_action_required") is True:
+            return True
+        return any(_requires_user_action(child) for child in value.values())
+    if isinstance(value, list):
+        return any(_requires_user_action(child) for child in value)
+    return False
 

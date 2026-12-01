@@ -15,10 +15,21 @@ import time
 import uuid
 import logging
 import threading
+from collections import deque
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+try:
+    import sync_rs as _rust_sync
+except ImportError:
+    _rust_sync = None
+
+try:
+    import ids_rs as _rust_ids
+except ImportError:
+    _rust_ids = None
 
 logger = logging.getLogger("AuraGlobalMemoryGraph")
 
@@ -69,9 +80,18 @@ class GraphNode:
         )
 
 
+def _new_edge_id() -> str:
+    if _rust_ids is not None:
+        try:
+            return f"edge_{_rust_ids.new_id('edge').split('_', 1)[1][:8]}"
+        except Exception:
+            pass
+    return f"edge_{uuid.uuid4().hex[:8]}"
+
+
 @dataclass
 class GraphEdge:
-    edge_id: str = field(default_factory=lambda: f"edge_{uuid.uuid4().hex[:8]}")
+    edge_id: str = field(default_factory=_new_edge_id)
     source_id: str = ""
     target_id: str = ""
     edge_type: EdgeType = EdgeType.CONTAINS_SCREEN
@@ -229,7 +249,14 @@ class GlobalMemoryGraph:
             ))
 
             # 3. Ensure ActionNode exists
-            action_nid = f"action:{app_id}:{action_name}:{hash(json.dumps(action_args, sort_keys=True)) & 0xFFFFFF}"
+            if _rust_sync is not None and isinstance(action_args, (dict, list)):
+                try:
+                    arg_hash = _rust_sync.compute_payload_hash(action_args)[:8]
+                except Exception:
+                    arg_hash = f"{hash(json.dumps(action_args, sort_keys=True)) & 0xFFFFFF:x}"
+            else:
+                arg_hash = f"{hash(json.dumps(action_args, sort_keys=True)) & 0xFFFFFF:x}"
+            action_nid = f"action:{app_id}:{action_name}:{arg_hash}"
             self.add_node(GraphNode(
                 node_id=action_nid,
                 node_type=NodeType.ACTION,
@@ -329,11 +356,11 @@ class GlobalMemoryGraph:
             if start_nid not in self.nodes or end_nid not in self.nodes:
                 return []
 
-            queue: List[Tuple[str, List[Dict[str, Any]]]] = [(start_nid, [])]
+            queue: deque[Tuple[str, List[Dict[str, Any]]]] = deque([(start_nid, [])])
             visited: Set[str] = {start_nid}
 
             while queue:
-                curr_nid, path = queue.pop(0)
+                curr_nid, path = queue.popleft()
                 if curr_nid == end_nid:
                     return path
 

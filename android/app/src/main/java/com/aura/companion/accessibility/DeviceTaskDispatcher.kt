@@ -1,7 +1,10 @@
 package com.aura.companion.accessibility
 
 import android.Manifest
+import com.aura.companion.notifications.NotificationReplyBridge
+import com.aura.companion.notifications.NotificationReplyOutcomeUnknown
 import android.app.ActivityManager
+import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentUris
@@ -21,6 +24,10 @@ import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.Telephony
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import kotlinx.serialization.json.JsonArray
@@ -39,6 +46,7 @@ import com.aura.companion.alarm.model.AuraAlarm
 import com.aura.companion.alarm.service.AlarmScheduler
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.text.Normalizer
 import java.util.TimeZone
 
 /**
@@ -58,6 +66,8 @@ object DeviceTaskToolCatalog {
     )
 
     val TOOLS: Map<String, TaskToolSpec> = listOf(
+        TaskToolSpec("android.notification.prepare_reply", setOf("notification_id", "message"), emptySet(), true, NotificationReplyBridge.PERMISSION),
+        TaskToolSpec("android.notification.send_reply", setOf("draft_id", "fingerprint", "package_name", "recipient", "message"), emptySet(), true, NotificationReplyBridge.PERMISSION),
         TaskToolSpec(
             name = "android.send_sms",
             required = setOf("recipient", "message"),
@@ -92,6 +102,33 @@ object DeviceTaskToolCatalog {
             optional = setOf("query", "limit"),
             mutating = false,
             requiredPermission = Manifest.permission.READ_CONTACTS,
+        ),
+        TaskToolSpec(
+            name = "android.resolve_contact",
+            required = setOf("reference"),
+            optional = emptySet(),
+            mutating = false,
+            requiredPermission = Manifest.permission.READ_CONTACTS,
+        ),
+        TaskToolSpec(
+            name = "android.get_network_state",
+            required = emptySet(), optional = emptySet(), mutating = false,
+            requiredPermission = Manifest.permission.ACCESS_NETWORK_STATE,
+        ),
+        TaskToolSpec(
+            name = "android.get_wifi_state",
+            required = emptySet(), optional = emptySet(), mutating = false,
+            requiredPermission = Manifest.permission.ACCESS_WIFI_STATE,
+        ),
+        TaskToolSpec(
+            name = "android.get_bluetooth_state",
+            required = emptySet(), optional = emptySet(), mutating = false,
+            requiredPermission = "",
+        ),
+        TaskToolSpec(
+            name = "android.get_audio_state",
+            required = emptySet(), optional = emptySet(), mutating = false,
+            requiredPermission = "",
         ),
         TaskToolSpec(
             name = "android.set_alarm",
@@ -178,11 +215,25 @@ object DeviceTaskToolCatalog {
  */
 interface DeviceTaskHandler {
     fun hasPermission(permission: String): Boolean
+    suspend fun prepareNotificationReply(notificationId: String, message: String): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("notification reply drafts are unavailable"))
+    suspend fun submitNotificationReply(arguments: JsonObject): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("notification replies are unavailable"))
     suspend fun sendSms(recipient: String, message: String): Result<JsonObject>
     suspend fun readSms(limit: Int, query: String): Result<JsonObject>
     suspend fun createCalendarEvent(title: String, startTime: String, endTime: String, description: String): Result<JsonObject>
     suspend fun listCalendarEvents(startDate: String, limit: Int): Result<JsonObject>
     suspend fun searchContacts(query: String, limit: Int): Result<JsonObject>
+    suspend fun resolveContact(reference: String): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("exact contact resolution is not implemented"))
+    suspend fun getNetworkState(): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("network observation is not implemented"))
+    suspend fun getWifiState(): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("Wi-Fi observation is not implemented"))
+    suspend fun getBluetoothState(): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("Bluetooth observation is not implemented"))
+    suspend fun getAudioState(): Result<JsonObject> =
+        Result.failure(UnsupportedOperationException("audio observation is not implemented"))
     suspend fun setAlarm(hour: Int, minute: Int, label: String, repeatDays: List<Int>): Result<JsonObject>
     suspend fun listAlarms(): Result<JsonObject>
     suspend fun cancelAlarm(alarmId: String): Result<JsonObject>
@@ -202,9 +253,15 @@ class AndroidDeviceTaskHandler(
 ) : DeviceTaskHandler {
 
     override fun hasPermission(permission: String): Boolean {
+        if (permission == NotificationReplyBridge.PERMISSION) return NotificationReplyBridge.allowed(context)
         if (permission.isBlank()) return true
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     }
+
+    override suspend fun prepareNotificationReply(notificationId: String, message: String): Result<JsonObject> =
+        runCatching { NotificationReplyBridge.prepare(context, notificationId, message) }
+    override suspend fun submitNotificationReply(arguments: JsonObject): Result<JsonObject> =
+        runCatching { NotificationReplyBridge.submit(context, arguments) }
 
     override suspend fun sendSms(recipient: String, message: String): Result<JsonObject> = runCatching {
         val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -430,6 +487,160 @@ class AndroidDeviceTaskHandler(
         }
     }
 
+    override suspend fun resolveContact(reference: String): Result<JsonObject> = runCatching {
+        val normalized = ExactContactResolution.normalize(reference)
+        require(normalized.isNotEmpty()) { "reference must not be empty" }
+        val contactRows = mutableListOf<ExactContactResolution.Identity>()
+        val projection = arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME)
+        val cursor = context.contentResolver.query(
+            ContactsContract.Contacts.CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${ContactsContract.Contacts.DISPLAY_NAME} COLLATE NOCASE ASC, ${ContactsContract.Contacts._ID} ASC",
+        ) ?: throw IllegalStateException("Contacts provider returned no cursor")
+        cursor.use { c ->
+            val idIndex = c.getColumnIndex(ContactsContract.Contacts._ID)
+            val nameIndex = c.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
+            if (idIndex < 0 || nameIndex < 0) throw IllegalStateException("Contacts provider omitted identity columns")
+            while (c.moveToNext()) {
+                val id = c.getString(idIndex)?.takeIf { it.isNotBlank() } ?: continue
+                val name = c.getString(nameIndex)?.takeIf { it.isNotBlank() } ?: continue
+                contactRows += ExactContactResolution.Identity(id, name)
+            }
+        }
+        val matches = ExactContactResolution.matches(reference, contactRows)
+        when {
+            matches.isEmpty() -> buildJsonObject {
+                put("status", "NOT_FOUND")
+                put("reference", reference.trim())
+                put("source", "ContactsContract.Contacts")
+            }
+            matches.size > 1 -> buildJsonObject {
+                put("status", "AMBIGUOUS")
+                put("reference", reference.trim())
+                put("candidates", buildJsonArray {
+                    matches.forEach { add(buildJsonObject {
+                        put("contact_id", it.id)
+                        put("display_name", it.displayName)
+                    }) }
+                })
+                put("source", "ContactsContract.Contacts")
+            }
+            else -> {
+                val match = matches.single()
+                val phoneProjection = arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                val phoneCursor = context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    phoneProjection,
+                    "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
+                    arrayOf(match.id),
+                    "${ContactsContract.CommonDataKinds.Phone.IS_PRIMARY} DESC, ${ContactsContract.CommonDataKinds.Phone._ID} ASC",
+                ) ?: throw IllegalStateException("Contacts provider returned no phone cursor")
+                val numbers = phoneCursor.use { c ->
+                    val index = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    if (index < 0) throw IllegalStateException("Contacts provider omitted phone number column")
+                    buildList { while (c.moveToNext()) c.getString(index)?.trim()?.takeIf(String::isNotEmpty)?.let(::add) }
+                        .distinct()
+                }
+                if (numbers.size > 1) buildJsonObject {
+                    put("status", "AMBIGUOUS")
+                    put("reference", reference.trim())
+                    put("contact_id", match.id)
+                    put("display_name", match.displayName)
+                    put("phone_count", numbers.size)
+                    put("source", "ContactsContract.CommonDataKinds.Phone")
+                } else buildJsonObject {
+                    put("status", "RESOLVED")
+                    put("reference", reference.trim())
+                    put("contact_id", match.id)
+                    put("display_name", match.displayName)
+                    put("phone_number", numbers.firstOrNull() ?: "")
+                    put("source", if (numbers.isEmpty()) "ContactsContract.Contacts" else "ContactsContract.CommonDataKinds.Phone")
+                    put("phone_observed", numbers.isNotEmpty())
+                }
+            }
+        }
+    }
+
+    override suspend fun getNetworkState(): Result<JsonObject> = runCatching {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+            ?: throw IllegalStateException("ConnectivityManager is unavailable")
+        val network = manager.activeNetwork
+        val capabilities = network?.let(manager::getNetworkCapabilities)
+        buildJsonObject {
+            put("available", true)
+            put("state", if (capabilities == null) "DISCONNECTED" else "CONNECTED")
+            put("wifi", capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ?: false)
+            put("cellular", capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ?: false)
+            put("ethernet", capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ?: false)
+            put("vpn", capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ?: false)
+            put("internet", capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false)
+            put("validated", capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ?: false)
+            put("metered", manager.isActiveNetworkMetered)
+            put("source", "ConnectivityManager")
+        }
+    }
+
+    override suspend fun getWifiState(): Result<JsonObject> = runCatching {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)) {
+            return@runCatching buildJsonObject {
+                put("available", false); put("state", "UNKNOWN"); put("status", "HARDWARE_UNAVAILABLE")
+                put("source", "PackageManager")
+            }
+        }
+        val manager = context.getSystemService(WifiManager::class.java)
+            ?: return@runCatching buildJsonObject {
+                put("available", false); put("state", "UNKNOWN"); put("status", "HARDWARE_UNAVAILABLE")
+                put("source", "WifiManager")
+            }
+        @Suppress("DEPRECATION")
+        val enabled = manager.isWifiEnabled
+        buildJsonObject {
+            put("available", true)
+            put("state", if (enabled) "ON" else "OFF")
+            put("enabled", enabled)
+            put("source", "WifiManager")
+        }
+    }
+
+    override suspend fun getBluetoothState(): Result<JsonObject> = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+        ) throw SecurityException("BLUETOOTH_CONNECT permission is not granted")
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+            ?: return@runCatching buildJsonObject {
+                put("available", false); put("state", "UNKNOWN"); put("status", "HARDWARE_UNAVAILABLE")
+                put("source", "BluetoothManager")
+            }
+        val enabled = adapter.isEnabled
+        buildJsonObject {
+            put("available", true)
+            put("state", if (enabled) "ON" else "OFF")
+            put("enabled", enabled)
+            put("source", "BluetoothAdapter")
+        }
+    }
+
+    override suspend fun getAudioState(): Result<JsonObject> = runCatching {
+        val manager = context.getSystemService(AudioManager::class.java)
+            ?: throw IllegalStateException("AudioManager is unavailable")
+        buildJsonObject {
+            put("available", true)
+            put("music_volume", manager.getStreamVolume(AudioManager.STREAM_MUSIC))
+            put("music_volume_max", manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            put("music_muted", manager.isStreamMute(AudioManager.STREAM_MUSIC))
+            put("ringer_mode", when (manager.ringerMode) {
+                AudioManager.RINGER_MODE_NORMAL -> "NORMAL"
+                AudioManager.RINGER_MODE_VIBRATE -> "VIBRATE"
+                AudioManager.RINGER_MODE_SILENT -> "SILENT"
+                else -> "UNKNOWN"
+            })
+            put("music_active", manager.isMusicActive)
+            put("source", "AudioManager")
+        }
+    }
+
     override suspend fun setAlarm(
         hour: Int,
         minute: Int,
@@ -599,6 +810,10 @@ class DeviceTaskDispatcher(
 
         return try {
             when (directive.tool) {
+                "android.notification.prepare_reply" -> success(directive, handler.prepareNotificationReply(
+                    directive.arguments.getValue("notification_id").jsonPrimitive.content,
+                    directive.arguments.getValue("message").jsonPrimitive.content).getOrThrow())
+                "android.notification.send_reply" -> success(directive, handler.submitNotificationReply(directive.arguments).getOrThrow())
                 "android.send_sms" -> {
                     val recipient = directive.arguments["recipient"]?.jsonPrimitive?.contentOrNull ?: ""
                     val message = directive.arguments["message"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -651,6 +866,17 @@ class DeviceTaskDispatcher(
                     val res = handler.searchContacts(query, limit).getOrThrow()
                     success(directive = directive, result = res)
                 }
+
+                "android.resolve_contact" -> {
+                    val reference = directive.arguments["reference"]?.jsonPrimitive?.contentOrNull ?: ""
+                    val res = handler.resolveContact(reference).getOrThrow()
+                    success(directive = directive, result = res)
+                }
+
+                "android.get_network_state" -> success(directive, handler.getNetworkState().getOrThrow())
+                "android.get_wifi_state" -> success(directive, handler.getWifiState().getOrThrow())
+                "android.get_bluetooth_state" -> success(directive, handler.getBluetoothState().getOrThrow())
+                "android.get_audio_state" -> success(directive, handler.getAudioState().getOrThrow())
 
                 "android.set_alarm" -> {
                     val hour = directive.arguments["hour"]?.jsonPrimitive?.intOrNull ?: 0
@@ -733,7 +959,13 @@ class DeviceTaskDispatcher(
                 else -> failure(directive, "TOOL_NOT_FOUND", "Task tool not supported: ${directive.tool}")
             }
         } catch (e: Exception) {
-            failure(directive, "EXECUTION_FAILED", e.message ?: "Task execution failed")
+            val code = when (e) {
+                is NotificationReplyOutcomeUnknown -> "OUTCOME_UNKNOWN"
+                is SecurityException -> "BLOCKED_PERMISSION"
+                is UnsupportedOperationException -> "NOT_IMPLEMENTED"
+                else -> "EXECUTION_FAILED"
+            }
+            failure(directive, code, e.message ?: "Task execution failed")
         }
     }
 
@@ -777,4 +1009,21 @@ class DeviceTaskDispatcher(
             message = message,
         ),
     )
+}
+
+internal object ExactContactResolution {
+    data class Identity(val id: String, val displayName: String)
+
+    fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFC)
+        .trim()
+        .replace(Regex("\\s+"), " ")
+        .lowercase(Locale.ROOT)
+
+    fun matches(reference: String, identities: List<Identity>): List<Identity> {
+        val exact = normalize(reference)
+        if (exact.isEmpty()) return emptyList()
+        return identities.filter { normalize(it.displayName) == exact }
+            .distinctBy { it.id }
+            .sortedWith(compareBy({ normalize(it.displayName) }, { it.id }))
+    }
 }

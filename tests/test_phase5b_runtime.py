@@ -733,7 +733,30 @@ def test_compound_task_e2e_crash_resumption(sqlite_storage):
     # New runtime instance simulates daemon restart
     restart_runtime = TaskRuntime(session_factory=sqlite_storage.session)
     registry = ToolRegistry()
-    executor = ToolExecutor(registry=registry, policy=ToolPolicy(enabled=True))
+
+    class RegisteredEchoTool(Tool):
+        name = "echo"
+        risk = ToolRisk.SAFE
+        side_effect = SideEffect.READ_ONLY
+
+        def __init__(self):
+            self.calls = 0
+            super().__init__()
+
+        def execute(self, **arguments):
+            self.calls += 1
+            return ToolResult(ok=True, output="echo", tool=self.name)
+
+    echo = RegisteredEchoTool()
+    registry.register(echo)
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(
+            enabled=True,
+            allowed=frozenset({"echo"}),
+            auto_approve=frozenset({ToolRisk.SAFE}),
+        ),
+    )
 
     resumed_tasks = restart_runtime.resume_all_active(executor)
     assert len(resumed_tasks) == 1
@@ -744,6 +767,7 @@ def test_compound_task_e2e_crash_resumption(sqlite_storage):
     step2 = restart_runtime.get_step("step_mutate")
     assert step2.status == StepStatus.UNKNOWN.value
     assert "manual verification" in restarted_task.last_error.lower()
+    assert echo.calls == 0
 
 
 def test_ambiguous_mutation_timeout_postcondition_recovery(sqlite_storage):
@@ -878,7 +902,7 @@ def test_ast_validator_advanced_security_rules():
     assert any("__code__" in e.lower() for e in errors_code)
 
 
-def test_late_report_automatic_task_step_settlement(sqlite_storage):
+def test_late_report_without_verified_postcondition_keeps_task_unknown(sqlite_storage):
     runtime = TaskRuntime(session_factory=sqlite_storage.session)
     gateway = DeviceGateway(task_runtime=runtime)
 
@@ -901,16 +925,446 @@ def test_late_report_automatic_task_step_settlement(sqlite_storage):
     )
     gateway._timed_out["inv_late_99"] = inv
 
-    # Complete the late invocation
+    # A successful transport/tool return is not postcondition evidence. In
+    # particular, user-mediated actions can return ok=true while awaiting
+    # observation and verification.
     late_report = {"tool": "android.tap", "ok": True, "result": {"tapped": True}}
     res = gateway.complete("inv_late_99", late_report)
     assert res is True
 
-    # Assert step was settled to COMPLETED in TaskRuntime
+    # Preserve the ambiguous state until an invocation-correlated verifier
+    # observation is present.
     updated_step = runtime.get_step("step_target")
+    assert updated_step.status == StepStatus.UNKNOWN.value
+    assert runtime.get_task(task.task_id).status == TaskStatus.UNKNOWN.value
+
+
+def test_late_report_settlement_requires_matching_verified_android_observation(sqlite_storage):
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    gateway = DeviceGateway(task_runtime=runtime)
+    task = runtime.create_task(
+        goal="Settle only after device verification",
+        session_id="sess_verified_late",
+        steps=[{"step_id": "step_verified", "name": "late_step", "tool": "android.tap"}],
+    )
+    runtime.update_step("step_verified", status=StepStatus.UNKNOWN.value)
+    runtime.update_task_status(task.task_id, status=TaskStatus.UNKNOWN.value, current_step_id="step_verified")
+
+    from server.device_gateway import PendingInvocation
+    inv = PendingInvocation(
+        invocation_id="inv_late_verified",
+        tool="android.tap",
+        arguments={"text": "Continue"},
+        tool_call_id="toolcall_late_verified",
+        task_id=task.task_id,
+        step_id="step_verified",
+        action_context={"logical_action_id": "logical_action_verified"},
+    )
+    gateway._timed_out[inv.invocation_id] = inv
+
+    late_report = {
+        "tool": "android.tap",
+        "ok": True,
+        "result": {"tapped": True},
+        "action_lifecycle": {
+            "logical_action_id": "logical_action_verified",
+            "status": "SUCCEEDED",
+            "verification_status": "VERIFIED",
+            "last_verification_observation_id": "obs_verified_1234567890",
+            "invocation_id": inv.invocation_id,
+            "tool_call_id": inv.tool_call_id,
+        },
+    }
+
+    assert gateway.complete(inv.invocation_id, late_report) is True
+    updated_step = runtime.get_step("step_verified")
     assert updated_step.status == StepStatus.COMPLETED.value
-    assert updated_step.result.get("tapped") is True
-    assert updated_step.result.get("ok") is True
+    assert updated_step.result["tapped"] is True
+    assert updated_step.evidence == [{
+        "kind": "POSTCONDITION",
+        "source": "android.device_action_lifecycle",
+        "verified": True,
+        "reference": "obs_verified_1234567890",
+    }]
+
+
+def test_late_report_with_mismatched_invocation_keeps_task_unknown(sqlite_storage):
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    gateway = DeviceGateway(task_runtime=runtime)
+    task = runtime.create_task(
+        goal="Reject another invocation's proof",
+        steps=[{"step_id": "step_mismatch", "name": "late_step", "tool": "android.tap"}],
+    )
+    runtime.update_step("step_mismatch", status=StepStatus.UNKNOWN.value)
+    runtime.update_task_status(task.task_id, status=TaskStatus.UNKNOWN.value, current_step_id="step_mismatch")
+
+    from server.device_gateway import PendingInvocation
+    inv = PendingInvocation(
+        invocation_id="inv_expected",
+        tool="android.tap",
+        arguments={},
+        task_id=task.task_id,
+        step_id="step_mismatch",
+    )
+    gateway._timed_out[inv.invocation_id] = inv
+    gateway.complete(inv.invocation_id, {
+        "tool": "android.tap",
+        "ok": True,
+        "result": {"tapped": True},
+        "action_lifecycle": {
+            "status": "SUCCEEDED",
+            "verification_status": "VERIFIED",
+            "last_verification_observation_id": "obs_other_1234567890",
+            "invocation_id": "inv_other",
+        },
+    })
+
+    assert runtime.get_step("step_mismatch").status == StepStatus.UNKNOWN.value
+    assert runtime.get_task(task.task_id).status == TaskStatus.UNKNOWN.value
+
+
+def test_late_report_with_wrong_logical_action_keeps_task_unknown(sqlite_storage):
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    gateway = DeviceGateway(task_runtime=runtime)
+    task = runtime.create_task(
+        goal="Reject another logical action's proof",
+        steps=[{"step_id": "step_action_mismatch", "name": "late_step", "tool": "android.tap"}],
+    )
+    runtime.update_step("step_action_mismatch", status=StepStatus.UNKNOWN.value)
+    runtime.update_task_status(task.task_id, status=TaskStatus.UNKNOWN.value, current_step_id="step_action_mismatch")
+
+    from server.device_gateway import PendingInvocation
+    inv = PendingInvocation(
+        invocation_id="inv_action_match",
+        tool="android.tap",
+        arguments={},
+        task_id=task.task_id,
+        step_id="step_action_mismatch",
+        action_context={"logical_action_id": "logical_expected"},
+    )
+    gateway._timed_out[inv.invocation_id] = inv
+    gateway.complete(inv.invocation_id, {
+        "tool": "android.tap",
+        "ok": True,
+        "result": {"tapped": True},
+        "action_lifecycle": {
+            "logical_action_id": "logical_other",
+            "status": "SUCCEEDED",
+            "verification_status": "VERIFIED",
+            "last_verification_observation_id": "obs_action_1234567890",
+            "invocation_id": inv.invocation_id,
+        },
+    })
+
+    assert runtime.get_step("step_action_mismatch").status == StepStatus.UNKNOWN.value
+    assert runtime.get_task(task.task_id).status == TaskStatus.UNKNOWN.value
+
+
+def test_settle_ambiguous_step_rejects_bare_ok_flag(sqlite_storage):
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    task = runtime.create_task(
+        goal="Bare return is not verification",
+        steps=[{"step_id": "step_bare_ok", "name": "step", "tool": "android.tap"}],
+    )
+    runtime.update_step("step_bare_ok", status=StepStatus.UNKNOWN.value)
+    runtime.update_task_status(task.task_id, status=TaskStatus.UNKNOWN.value)
+
+    with pytest.raises(ValueError, match="verified postcondition or observation evidence"):
+        runtime.settle_ambiguous_step(
+            task_id=task.task_id,
+            step_id="step_bare_ok",
+            ok=True,
+            result={"ok": True},
+        )
+
+
+def test_concurrent_task_runtime_instances_do_not_dispatch_same_step_twice(sqlite_storage):
+    import threading
+
+    registry = ToolRegistry()
+    entered = threading.Event()
+    release = threading.Event()
+    count_lock = threading.Lock()
+    calls = 0
+
+    class BlockingReadTool(Tool):
+        name = "phase64.concurrent_read"
+        capability = "system.info"
+        risk = ToolRisk.SAFE
+        side_effect = SideEffect.READ_ONLY
+        parameters = ()
+
+        def execute(self):
+            nonlocal calls
+            with count_lock:
+                calls += 1
+            entered.set()
+            release.wait(timeout=3)
+            return ToolResult(ok=True, output="observed", tool=self.name)
+
+    tool = BlockingReadTool()
+    registry.register(tool)
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(enabled=True, allowed=frozenset({tool.name})),
+    )
+    first_runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    second_runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    task = first_runtime.create_task(
+        goal="Concurrent calls must share one durable execution claim",
+        steps=[{"step_id": "phase64_once", "name": "one read", "tool": tool.name}],
+    )
+
+    barrier = threading.Barrier(2)
+    first_validate = first_runtime._validate_task_for_execution
+    second_validate = second_runtime._validate_task_for_execution
+
+    def synchronize(first, *args):
+        result = first(*args)
+        barrier.wait(timeout=3)
+        return result
+
+    first_runtime._validate_task_for_execution = lambda *args: synchronize(first_validate, *args)
+    second_runtime._validate_task_for_execution = lambda *args: synchronize(second_validate, *args)
+    results = []
+    first_thread = threading.Thread(
+        target=lambda: results.append(first_runtime.execute_compound_task(task.task_id, executor))
+    )
+    second_thread = threading.Thread(
+        target=lambda: results.append(second_runtime.execute_compound_task(task.task_id, executor))
+    )
+    first_thread.start()
+    second_thread.start()
+
+    assert entered.wait(timeout=3), "no task reached its ToolExecutor call"
+    assert release.wait(timeout=0.05) is False  # hold the first dispatch open
+    with count_lock:
+        observed_calls_while_blocked = calls
+    release.set()
+    first_thread.join(timeout=3)
+    second_thread.join(timeout=3)
+
+    assert not first_thread.is_alive() and not second_thread.is_alive()
+    assert observed_calls_while_blocked == 1
+    assert calls == 1
+    assert results
+
+
+def test_cancellation_during_dispatch_stays_terminal_and_blocks_dependents(sqlite_storage):
+    import threading
+
+    registry = ToolRegistry()
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    class BlockingMutation(Tool):
+        name = "phase64.cancel_race_mutation"
+        capability = "system.info"
+        risk = ToolRisk.SAFE
+        side_effect = SideEffect.NON_IDEMPOTENT
+        parameters = ()
+
+        def execute(self):
+            calls.append(self.name)
+            entered.set()
+            assert release.wait(timeout=3)
+            return ToolResult(ok=True, output="transport returned", tool=self.name)
+
+    class DependentMutation(Tool):
+        name = "phase64.cancel_dependent"
+        capability = "system.info"
+        risk = ToolRisk.SAFE
+        side_effect = SideEffect.NON_IDEMPOTENT
+        parameters = ()
+
+        def execute(self):
+            calls.append(self.name)
+            return ToolResult(ok=True, output="should not execute", tool=self.name)
+
+    registry.register(BlockingMutation())
+    registry.register(DependentMutation())
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(
+            enabled=True,
+            allowed=frozenset({"phase64.cancel_race_mutation", "phase64.cancel_dependent"}),
+        ),
+    )
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    task = runtime.create_task(
+        goal="Cancellation must not be overwritten by a late worker result",
+        steps=[
+            {"step_id": "phase64_cancel_running", "name": "first", "tool": "phase64.cancel_race_mutation"},
+            {"step_id": "phase64_cancel_dependent", "name": "second", "tool": "phase64.cancel_dependent"},
+        ],
+    )
+    worker = threading.Thread(target=lambda: runtime.execute_compound_task(task.task_id, executor))
+    worker.start()
+
+    assert entered.wait(timeout=3), "the first action did not enter ToolExecutor"
+    assert runtime.cancel_task(task.task_id, reason="cancel while dispatch is in flight") is True
+    release.set()
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    cancelled = runtime.get_task(task.task_id)
+    assert cancelled.status == TaskStatus.CANCELLED.value
+    assert runtime.get_step("phase64_cancel_dependent").status == StepStatus.SKIPPED.value
+    assert calls == ["phase64.cancel_race_mutation"]
+    restarted_runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    assert restarted_runtime.execute_compound_task(task.task_id, executor).status == TaskStatus.CANCELLED.value
+    assert calls == ["phase64.cancel_race_mutation"]
+
+
+def test_expired_task_deadline_survives_reload_and_blocks_execution(sqlite_storage):
+    registry = ToolRegistry()
+    calls = []
+
+    class DeadlineProbe(Tool):
+        name = "phase64.deadline_probe"
+        capability = "system.info"
+        risk = ToolRisk.SAFE
+        side_effect = SideEffect.READ_ONLY
+        parameters = ()
+
+        def execute(self):
+            calls.append(self.name)
+            return ToolResult(ok=True, output="unexpected", tool=self.name)
+
+    tool = DeadlineProbe()
+    registry.register(tool)
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(enabled=True, allowed=frozenset({tool.name})),
+    )
+    first_runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    task = first_runtime.create_task(
+        goal="An expired durable task must not dispatch",
+        deadline_at=time.time() - 1,
+        steps=[{"step_id": "phase64_deadline_step", "name": "probe", "tool": tool.name}],
+    )
+
+    reloaded_runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    reloaded = reloaded_runtime.get_task(task.task_id)
+    assert reloaded.metadata["task_deadline_at"] == task.metadata["task_deadline_at"]
+
+    result = reloaded_runtime.execute_compound_task(task.task_id, executor)
+
+    assert result.status == TaskStatus.FAILED.value
+    assert result.recovery_state == "DEADLINE_EXPIRED"
+    assert calls == []
+    assert reloaded_runtime.get_step("phase64_deadline_step").status == StepStatus.SKIPPED.value
+
+
+def test_task_deadline_request_rejects_boolean_and_nonfinite_values():
+    import math
+    from pydantic import ValidationError
+    from server.routes.agent import CreateTaskRequest
+
+    assert CreateTaskRequest(goal="bounded", deadline_at=123).deadline_at == 123
+    assert CreateTaskRequest(goal="bounded", deadline_at=123.5).deadline_at == 123.5
+    for invalid in (True, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValidationError):
+            CreateTaskRequest(goal="bounded", deadline_at=invalid)
+
+
+def test_expired_user_wait_after_reload_does_not_resume_or_dispatch(sqlite_storage):
+    registry = ToolRegistry()
+    calls = []
+
+    class UserWaitProbe(Tool):
+        name = "phase64.expired_user_wait"
+        capability = "system.info"
+        risk = ToolRisk.SAFE
+        side_effect = SideEffect.READ_ONLY
+        parameters = ()
+
+        def execute(self):
+            calls.append(self.name)
+            return ToolResult(ok=True, output="unexpected", tool=self.name)
+
+    tool = UserWaitProbe()
+    registry.register(tool)
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(enabled=True, allowed=frozenset({tool.name})),
+    )
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    task = runtime.create_task(
+        goal="A user-mediated wait expired while the server was stopped",
+        deadline_at=time.time() - 1,
+        steps=[{"step_id": "phase64_wait_expired", "name": "wait", "tool": tool.name}],
+    )
+    runtime.update_step("phase64_wait_expired", status=StepStatus.WAITING.value)
+    runtime.update_task_status(
+        task.task_id,
+        status=TaskStatus.WAITING.value,
+        recovery_state="WAITING_FOR_USER",
+    )
+    restarted_runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    resumed = restarted_runtime.resume_all_active(executor)
+
+    assert len(resumed) == 1
+    assert resumed[0].status == TaskStatus.FAILED.value
+    assert resumed[0].recovery_state == "DEADLINE_EXPIRED"
+    assert restarted_runtime.get_step("phase64_wait_expired").status == StepStatus.SKIPPED.value
+    assert calls == []
+
+
+def test_cancelled_inflight_step_can_be_reconciled_without_resuming_task(sqlite_storage):
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    task = runtime.create_task(
+        goal="Reconcile a cancelled in-flight action without resuming dependents",
+        steps=[
+            {"step_id": "phase64_cancel_reconcile", "name": "possibly applied", "tool": "android.tap"},
+            {"step_id": "phase64_cancel_reconcile_next", "name": "dependent", "tool": "android.back"},
+        ],
+    )
+    runtime.update_step("phase64_cancel_reconcile", status=StepStatus.RUNNING.value)
+    runtime.update_task_status(task.task_id, status=TaskStatus.RUNNING.value)
+    assert runtime.cancel_task(task.task_id, reason="cancel in-flight action") is True
+
+    settled = runtime.settle_ambiguous_step(
+        task_id=task.task_id,
+        step_id="phase64_cancel_reconcile",
+        ok=True,
+        result={"ok": True, "status": "SUCCESS"},
+        evidence=[{
+            "kind": EvidenceKind.POSTCONDITION.value,
+            "verified": True,
+            "source": "android.device_action_lifecycle",
+            "reference": "obs-cancel-reconciled",
+        }],
+    )
+
+    assert settled.status == StepStatus.COMPLETED.value
+    assert runtime.get_task(task.task_id).status == TaskStatus.CANCELLED.value
+    assert runtime.get_step("phase64_cancel_reconcile_next").status == StepStatus.SKIPPED.value
+
+
+def test_settle_ambiguous_step_rejects_step_from_another_task(sqlite_storage):
+    runtime = TaskRuntime(session_factory=sqlite_storage.session)
+    first = runtime.create_task(
+        goal="Owner task", steps=[{"step_id": "owned_step", "name": "step", "tool": "echo"}]
+    )
+    second = runtime.create_task(goal="Different task")
+    runtime.update_step("owned_step", status=StepStatus.UNKNOWN.value)
+    runtime.update_task_status(first.task_id, status=TaskStatus.UNKNOWN.value)
+
+    with pytest.raises(ValueError, match="does not belong to task"):
+        runtime.settle_ambiguous_step(
+            task_id=second.task_id,
+            step_id="owned_step",
+            ok=True,
+            result={"value": "wrong task"},
+            evidence=[{
+                "kind": "POSTCONDITION",
+                "source": "operator.postcondition",
+                "verified": True,
+                "reference": "obs_operator_1234567890",
+            }],
+        )
 
 
 def test_task_runtime_lifecycle_pause_resume_cancel(sqlite_storage):
@@ -1235,7 +1689,17 @@ def test_device_gateway_and_task_runtime_late_report_dedup(sqlite_storage):
 
     # First report settles the step
     gw._task_runtime = runtime
-    report = {"ok": True, "result": {"data": "verified_late"}}
+    report = {
+        "tool": "remote_tool",
+        "ok": True,
+        "result": {"data": "verified_late"},
+        "action_lifecycle": {
+            "status": "SUCCEEDED",
+            "verification_status": "VERIFIED",
+            "last_verification_observation_id": "obs_dedup_1234567890",
+            "invocation_id": inv.invocation_id,
+        },
+    }
     res1 = gw.complete("inv_dedup_1", report)
     assert res1 is True
     step_after_first = runtime.get_step("late_s1")

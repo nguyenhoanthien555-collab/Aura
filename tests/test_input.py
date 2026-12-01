@@ -34,16 +34,20 @@ from tools.builtins.input import (
     MAX_TEXT,
     POINTER_TOLERANCE,
     ClickMouseTool,
+    DragMouseTool,
+    HoverMouseTool,
     Key,
     MockInputSynthesizer,
     MoveMouseTool,
     PressKeysTool,
+    ScrollMouseTool,
     TypeTextTool,
     WindowsInputSynthesizer,
     default_input_synthesizer,
     parse_chords,
     split_typing,
 )
+from core.dpi import enable_dpi_awareness
 from tools.executor import ToolExecutor, ToolPolicy
 from tools.registry import ToolRegistry
 
@@ -1224,3 +1228,194 @@ class TestTheEventsSentToWindows:
 
         assert synthesizer.press(parse_chords("ctrl+s")[0]) == (0, 0)
         assert synthesizer.write("hello") == (0, 0)
+
+
+# ----------------------------------------------------------------------
+# Computer Use: Drag, Scroll, Hover & DPI (Phase 1)
+# ----------------------------------------------------------------------
+
+class TestDragMouseTool:
+
+    def test_metadata(self):
+        tool = DragMouseTool(MockInputSynthesizer())
+        assert tool.name == "drag_mouse"
+        assert tool.risk == ToolRisk.DANGEROUS
+        assert tool.capability == "desktop.input"
+
+    def test_drag_records_coordinates_and_moves_cursor(self):
+        synth = MockInputSynthesizer(cursor=(0, 0))
+        tool = DragMouseTool(synth)
+
+        msg = tool.execute(100, 150, 400, 500, duration_ms=250, button="left")
+
+        assert synth.drags == [(100, 150, 400, 500, 250, "left")]
+        assert synth.cursor() == (400, 500)
+        assert "dragged the mouse from 100, 150 to 400, 500" in msg
+
+    def test_drag_refuses_out_of_bounds_start(self):
+        synth = MockInputSynthesizer(bounds=(0, 0, 1920, 1080))
+        tool = DragMouseTool(synth)
+
+        with pytest.raises(ValueError, match="x=-10 is off the desktop"):
+            tool.execute(-10, 100, 200, 200)
+
+    def test_drag_refuses_out_of_bounds_end(self):
+        synth = MockInputSynthesizer(bounds=(0, 0, 1920, 1080))
+        tool = DragMouseTool(synth)
+
+        with pytest.raises(ValueError, match="y=2000 is off the desktop"):
+            tool.execute(100, 100, 200, 2000)
+
+    def test_drag_refuses_invalid_button(self):
+        synth = MockInputSynthesizer()
+        tool = DragMouseTool(synth)
+
+        with pytest.raises(ValueError, match="not a mouse button"):
+            tool.execute(100, 100, 200, 200, button="thumb")
+
+    def test_drag_guards_foreground_window(self):
+        synth = MockInputSynthesizer()
+        windows = FakeWindows(front="Notepad")
+        tool = DragMouseTool(synth, windows=windows)
+
+        with pytest.raises(RuntimeError, match="'Calculator' is not the window in front"):
+            tool.execute(100, 100, 200, 200, window="Calculator")
+
+    def test_drag_verify_fails_when_cursor_drifted(self):
+        synth = MockInputSynthesizer(cursor=(405, 500))
+        tool = DragMouseTool(synth)
+
+        res = tool.verify(100, 150, 400, 500)
+
+        assert res is not None
+        assert not res.ok
+        assert "the pointer is at 405, 500 and not at 400, 500" in res.error
+
+    def test_drag_verify_fails_when_button_stuck(self):
+        synth = MockInputSynthesizer(cursor=(400, 500), stuck=["left"])
+        tool = DragMouseTool(synth)
+
+        res = tool.verify(100, 150, 400, 500, button="left")
+
+        assert res is not None
+        assert not res.ok
+        assert "left mouse button is still held down" in res.error
+
+    def test_drag_verify_passes_when_at_destination(self):
+        synth = MockInputSynthesizer(cursor=(400, 500))
+        tool = DragMouseTool(synth)
+
+        res = tool.verify(100, 150, 400, 500)
+
+        assert res is not None
+        assert res.ok
+        assert "drag ended at 400, 500" in res.output
+
+
+class TestScrollMouseTool:
+
+    def test_metadata(self):
+        tool = ScrollMouseTool(MockInputSynthesizer())
+        assert tool.name == "scroll_mouse"
+        assert tool.risk == ToolRisk.DANGEROUS
+        assert tool.capability == "desktop.input"
+
+    def test_scroll_records_clicks_and_direction(self):
+        synth = MockInputSynthesizer()
+        tool = ScrollMouseTool(synth)
+
+        msg = tool.execute(clicks=3, direction="down")
+
+        assert synth.scrolls == [(3, "down")]
+        assert "scrolled 3 clicks down" in msg
+
+    def test_scroll_with_coordinates_positions_pointer_first(self):
+        synth = MockInputSynthesizer(cursor=(0, 0))
+        tool = ScrollMouseTool(synth)
+
+        msg = tool.execute(clicks=2, direction="up", x=300, y=400)
+
+        assert synth.moves == [(300, 400)]
+        assert synth.cursor() == (300, 400)
+        assert synth.scrolls == [(2, "up")]
+        assert "scrolled 2 clicks up at 300, 400" in msg
+
+    def test_scroll_refuses_invalid_direction(self):
+        synth = MockInputSynthesizer()
+        tool = ScrollMouseTool(synth)
+
+        with pytest.raises(ValueError, match="not a scroll direction"):
+            tool.execute(clicks=1, direction="sideways")
+
+    def test_scroll_refuses_out_of_bounds_coordinates(self):
+        synth = MockInputSynthesizer(bounds=(0, 0, 1920, 1080))
+        tool = ScrollMouseTool(synth)
+
+        with pytest.raises(ValueError, match="x=2500 is off the desktop"):
+            tool.execute(clicks=1, x=2500, y=100)
+
+    def test_scroll_guards_foreground_window(self):
+        synth = MockInputSynthesizer()
+        windows = FakeWindows(front="Explorer")
+        tool = ScrollMouseTool(synth, windows=windows)
+
+        with pytest.raises(RuntimeError, match="'Terminal' is not the window in front"):
+            tool.execute(clicks=1, window="Terminal")
+
+    def test_scroll_verify_checks_cursor_if_positioned(self):
+        synth = MockInputSynthesizer(cursor=(300, 400))
+        tool = ScrollMouseTool(synth)
+
+        res = tool.verify(clicks=1, x=300, y=400)
+        assert res is not None
+        assert res.ok
+        assert "scrolled with pointer at 300, 400" in res.output
+
+    def test_scroll_verify_returns_none_if_unpositioned(self):
+        synth = MockInputSynthesizer()
+        tool = ScrollMouseTool(synth)
+
+        assert tool.verify(clicks=1) is None
+
+
+class TestHoverMouseTool:
+
+    def test_metadata(self):
+        tool = HoverMouseTool(MockInputSynthesizer())
+        assert tool.name == "hover_mouse"
+        assert tool.risk == ToolRisk.DANGEROUS
+        assert tool.capability == "desktop.input"
+
+    def test_hover_records_coordinates_and_moves_cursor(self):
+        synth = MockInputSynthesizer(cursor=(0, 0))
+        tool = HoverMouseTool(synth)
+
+        msg = tool.execute(x=500, y=600, hover_ms=300)
+
+        assert synth.hovers == [(500, 600, 300)]
+        assert synth.cursor() == (500, 600)
+        assert "hovered the pointer at 500, 600 for 300ms" in msg
+
+    def test_hover_refuses_out_of_bounds(self):
+        synth = MockInputSynthesizer(bounds=(0, 0, 1920, 1080))
+        tool = HoverMouseTool(synth)
+
+        with pytest.raises(ValueError, match="y=-5 is off the desktop"):
+            tool.execute(x=100, y=-5)
+
+    def test_hover_verify_matches_move_mouse(self):
+        synth = MockInputSynthesizer(cursor=(500, 600))
+        tool = HoverMouseTool(synth)
+
+        res = tool.verify(x=500, y=600)
+        assert res is not None
+        assert res.ok
+        assert "pointer is at 500, 600" in res.output
+
+
+class TestDPIAwareness:
+
+    def test_enable_dpi_awareness_runs_and_returns_valid_mode(self):
+        mode = enable_dpi_awareness()
+        assert isinstance(mode, str)
+        assert mode in ("Per-Monitor V2", "Per-Monitor (shcore)", "System DPI Aware", "Non-Windows")

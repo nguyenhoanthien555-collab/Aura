@@ -15,6 +15,19 @@ import java.security.MessageDigest
  */
 object CanonicalJson {
 
+    val isNativeLoaded: Boolean = try {
+        System.loadLibrary("yuna_mobile")
+        true
+    } catch (e: Throwable) {
+        false
+    }
+
+    @JvmStatic
+    private external fun canonicalizeNative(jsonString: String): String
+
+    @JvmStatic
+    private external fun computeHashNative(jsonString: String): String
+
     /**
      * Serializes a JsonElement deterministically:
      * - Object keys are sorted alphabetically.
@@ -22,6 +35,14 @@ object CanonicalJson {
      * - Valid UTF-8, characters not escaped as ASCII unicode.
      */
     fun canonicalize(element: JsonElement): String {
+        if (isNativeLoaded) {
+            try {
+                val nativeRes = canonicalizeNative(element.toString())
+                if (nativeRes.isNotEmpty()) return nativeRes
+            } catch (e: Throwable) {
+                // Fallback to Kotlin
+            }
+        }
         val sb = StringBuilder()
         serialize(element, sb)
         return sb.toString()
@@ -91,6 +112,14 @@ object CanonicalJson {
      * Computes the SHA-256 hex digest of the canonical JSON string.
      */
     fun computeHash(payload: JsonElement): String {
+        if (isNativeLoaded) {
+            try {
+                val nativeHash = computeHashNative(payload.toString())
+                if (nativeHash.isNotEmpty()) return nativeHash
+            } catch (e: Throwable) {
+                // Fallback to Kotlin
+            }
+        }
         val canonical = canonicalize(payload)
         val digest = MessageDigest.getInstance("SHA-256")
         val bytes = digest.digest(canonical.toByteArray(Charsets.UTF_8))

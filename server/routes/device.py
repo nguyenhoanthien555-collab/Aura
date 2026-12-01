@@ -64,6 +64,7 @@ class InvokeRequest(BaseModel):
     tool_call_id: str = ""
     tool: str
     arguments: dict = Field(default_factory=dict)
+    action_context: Optional[dict] = None
     timeout_s: float = Field(default=30.0, gt=0, le=120)
 
 
@@ -73,6 +74,7 @@ class PollRequest(BaseModel):
     device_id: str = ""
     timeout_s: float = Field(default=0.0, ge=0.0, le=30.0)
     capabilities: dict = Field(default_factory=dict)
+    device_context: dict = Field(default_factory=dict)
 
 
 class ResultReport(BaseModel):
@@ -88,6 +90,7 @@ class ResultReport(BaseModel):
     # poll queue and cause an endless retry loop.
     observation_id: Optional[str] = None
     observation: Optional[dict] = None
+    action_lifecycle: Optional[dict] = None
 
 
 class ResultSubmission(BaseModel):
@@ -167,6 +170,7 @@ async def invoke(
         request.run_id,
         request.tool_call_id,
         request.timeout_s,
+        request.action_context,
     )
 
     body = {**envelope, **report, "tool": request.tool}
@@ -222,6 +226,7 @@ def _execute_scoped(
     run_id: str,
     tool_call_id: str,
     timeout_s: float,
+    action_context: Optional[dict] = None,
 ) -> dict:
     """
     Run the tool with the device scope bound, in a worker thread.
@@ -233,7 +238,7 @@ def _execute_scoped(
 
     from tools.providers.android_bridge import device_call_scope
 
-    token = device_call_scope.set((run_id, tool_call_id, timeout_s))
+    token = device_call_scope.set((run_id, tool_call_id, timeout_s, action_context))
 
     try:
         result = executor.execute(tool_name, arguments)
@@ -291,7 +296,11 @@ async def poll(
     """
 
     gateway = get_device_gateway()
-    gateway.heartbeat(request.device_id, request.capabilities)
+    gateway.heartbeat(
+        request.device_id,
+        request.capabilities,
+        request.device_context,
+    )
     pending = await run_in_threadpool(gateway.poll, request.timeout_s)
 
     if pending is None:
@@ -322,6 +331,7 @@ async def results(
             "postcondition": report.postcondition,
             "observation_id": report.observation_id,
             "observation": report.observation,
+            "action_lifecycle": report.action_lifecycle,
         }
 
         if gateway.complete(report.invocation_id, payload):
@@ -330,3 +340,31 @@ async def results(
             rejected.append(report.invocation_id)
 
     return {"accepted": accepted, "rejected": rejected}
+
+
+@router.get("/capabilities")
+async def device_capabilities(token: str = Depends(verify_token)):
+    """
+    Returns server capabilities, host instance identity, and sync state for YUNA device heartbeat.
+    """
+    from core.sync.identity import NodeIdentityManager
+    node = NodeIdentityManager.get_local_node()
+    return {
+        "status": "ok",
+        "host_instance_id": node.installation_id or node.node_id,
+        "server_version": "0.2.0",
+        "capabilities": [
+            "chat",
+            "p4_sync",
+            "computer_use",
+            "device_invocation",
+            "voice_duplex",
+            "vision_grounding",
+        ],
+        "capability_flags": {
+            "agy_pc": True,
+            "p4_sync_relay": True,
+            "zero_trust_tunnel": True,
+        },
+        "last_sync_seq": 0,
+    }

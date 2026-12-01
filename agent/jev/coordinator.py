@@ -6,6 +6,8 @@ Aura ToolPolicy and confirmation gating, and canonical ToolExecutor invocation.
 """
 
 import time
+import hashlib
+import json
 from typing import Any, Dict, List, Optional
 import threading
 
@@ -35,6 +37,34 @@ from agent.jev.models import (
     JevTaskResult,
     JevTaskStatus,
 )
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _sha256_json(value: Any) -> str:
+    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _device_candidate_set(candidates: List[ActionCandidate]) -> tuple[str, list[dict[str, Any]]]:
+    bounded = [
+        {
+            "candidate_id": candidate.candidate_id,
+            "tool": candidate.tool,
+            "canonical_args": candidate.arguments,
+        }
+        for candidate in candidates
+    ]
+    digest_items = [
+        {
+            "candidate_id": item["candidate_id"],
+            "tool": item["tool"],
+            "canonical_args_sha256": _sha256_json(item["canonical_args"]),
+        }
+        for item in sorted(bounded, key=lambda candidate: candidate["candidate_id"])
+    ]
+    return _sha256_json(digest_items), bounded
 
 
 class AgentJevCoordinator:
@@ -162,7 +192,28 @@ class AgentJevCoordinator:
 
             candidate: ActionCandidate = conf_record["candidate"]
             logger.info("Executing user-confirmed candidate '%s' for tool '%s'", candidate.candidate_id, candidate.tool)
-            return self._execute_candidate(candidate, tid, rid, sid, is_confirmed=True)
+            confirmed_result = self._execute_candidate(
+                candidate,
+                conf_record.get("task_id", tid),
+                conf_record.get("run_id", rid),
+                sid,
+                is_confirmed=True,
+                logical_action_id=conf_record.get("logical_action_id"),
+                candidate_set=conf_record.get("candidate_set", [candidate]),
+                expected_state_version=int(conf_record.get("expected_state_version", 0)),
+            )
+            return self._continue_recovery(
+                intent=str(conf_record.get("intent", "")),
+                candidate=candidate,
+                candidate_set=conf_record.get("candidate_set", [candidate]),
+                task_id=conf_record.get("task_id", tid),
+                run_id=conf_record.get("run_id", rid),
+                session_id=sid,
+                logical_action_id=conf_record.get("logical_action_id"),
+                decision_meta={"confirmation": "approved"},
+                first_result=confirmed_result,
+                approval_granted=True,
+            )
 
         # ---------------------------------------------------------
         # Case B: New intent evaluation
@@ -384,8 +435,20 @@ class AgentJevCoordinator:
         # ---------------------------------------------------------
         # Step 2: Policy & Confirmation Gate
         # ---------------------------------------------------------
+        logical_action_id = (
+            new_id("action") if chosen_candidate.tool.startswith("android.") else None
+        )
+
         if chosen_candidate.confirmation_required:
-            cid = self._create_confirmation(chosen_candidate, tid, rid, sid)
+            cid = self._create_confirmation(
+                chosen_candidate,
+                tid,
+                rid,
+                sid,
+                logical_action_id=logical_action_id,
+                candidate_set=candidates,
+                intent=intent,
+            )
             logger.info("Candidate '%s' requires confirmation. Emitting confirmation_id: %s", chosen_candidate.tool, cid)
             return JevTaskResult(
                 task_id=tid,
@@ -400,12 +463,246 @@ class AgentJevCoordinator:
                 side_effect=SideEffect.UNKNOWN.value,
                 retryable=False,
                 jev_metadata=decision_meta,
+                logical_action_id=logical_action_id,
             )
 
         # ---------------------------------------------------------
         # Step 3: Execution via ToolExecutor
         # ---------------------------------------------------------
-        return self._execute_candidate(chosen_candidate, tid, rid, sid, decision_meta=decision_meta)
+        first_result = self._execute_candidate(
+            chosen_candidate,
+            tid,
+            rid,
+            sid,
+            decision_meta=decision_meta,
+            logical_action_id=logical_action_id,
+            candidate_set=candidates,
+        )
+
+        return self._continue_recovery(
+            intent=intent,
+            candidate=chosen_candidate,
+            candidate_set=candidates,
+            task_id=tid,
+            run_id=rid,
+            session_id=sid,
+            logical_action_id=logical_action_id,
+            decision_meta=decision_meta,
+            first_result=first_result,
+            approval_granted=False,
+        )
+
+    def _continue_recovery(
+        self,
+        *,
+        intent: str,
+        candidate: ActionCandidate,
+        candidate_set: List[ActionCandidate],
+        task_id: str,
+        run_id: str,
+        session_id: str,
+        logical_action_id: Optional[str],
+        decision_meta: Optional[Dict[str, Any]],
+        first_result: JevTaskResult,
+        approval_granted: bool,
+    ) -> JevTaskResult:
+        chosen_candidate = candidate
+        candidates = candidate_set
+        tid, rid, sid = task_id, run_id, session_id
+        if not logical_action_id or first_result.error_code != "ACTION_RECOVERY_ALLOWED":
+            return first_result
+        device_error = (first_result.jev_metadata or {}).get("device_error_code")
+        if device_error != "NODE_NOT_FOUND" or not self._recovery_is_permitted(
+            first_result.action_lifecycle,
+            logical_action_id=logical_action_id,
+            logical_run_id=rid,
+        ):
+            return first_result
+
+        recovery_candidates = self.candidate_builder.build_recovery_candidates(
+            chosen_candidate, failure_code=device_error, task_id=tid
+        )
+        if not recovery_candidates:
+            return first_result
+
+        recovery_snapshot = first_result.action_lifecycle or {}
+        recovery_candidate_id: Optional[str] = None
+        recovery_probability = 0.0
+        recovery_margin = 1.0
+        recovery_answer = None
+        try:
+            recovery_state = {
+                    "intent": intent,
+                    "logical_action_id": logical_action_id,
+                    "device_error_code": device_error,
+                    "action_lifecycle": {
+                        "status": recovery_snapshot.get("status"),
+                        "state_version": recovery_snapshot.get("state_version"),
+                        "logical_action_attempts": recovery_snapshot.get("logical_action_attempts"),
+                        "recovery_budget_remaining": recovery_snapshot.get("recovery_budget_remaining"),
+                        "observation_count": recovery_snapshot.get("observation_count"),
+                        "max_observations": recovery_snapshot.get("max_observations"),
+                    },
+                    "candidates": [candidate.to_dict() for candidate in recovery_candidates],
+                }
+            if len(recovery_candidates) == 1:
+                recovery_question = BooleanQuestion(
+                    id="recovery_alignment",
+                    question="Is this Aura-authored observation the appropriate bounded recovery step for the same action?",
+                    criteria={
+                        "true": "The observation is directly relevant to resolving NODE_NOT_FOUND without changing the requested action.",
+                        "false": "The observation is irrelevant, unsafe, or does not help resolve the missing target.",
+                    },
+                )
+                recovery_decision = self.client.evaluate(
+                    state={**recovery_state, "candidate": recovery_candidates[0].to_dict()},
+                    questions=[recovery_question],
+                )
+                recovery_answer = recovery_decision.get_boolean("recovery_alignment")
+                if recovery_answer and recovery_answer.value:
+                    recovery_candidate_id = recovery_candidates[0].candidate_id
+                    recovery_probability = recovery_answer.probability
+            else:
+                recovery_question = ChoiceQuestion(
+                    id="recovery_selection",
+                    question="Which bounded observation step is the safest next step for the same logical action?",
+                    options={candidate.candidate_id: candidate.description for candidate in recovery_candidates},
+                )
+                recovery_decision = self.client.evaluate(
+                    state=recovery_state,
+                    questions=[recovery_question],
+                )
+                recovery_choice = recovery_decision.get_choice("recovery_selection")
+                if recovery_choice:
+                    recovery_candidate_id = recovery_choice.value
+                    recovery_probability = recovery_choice.top_probability
+                    recovery_margin = recovery_choice.margin
+        except Exception as exc:
+            logger.warning("AgentJev recovery decision failed closed: %s", exc)
+            first_result.jev_metadata["recovery_decision_error"] = type(exc).__name__
+            return first_result
+
+        if not recovery_candidate_id:
+            return JevTaskResult(
+                task_id=tid,
+                run_id=rid,
+                session_id=sid,
+                status=(JevTaskStatus.ABSTAINED.value if recovery_answer else JevTaskStatus.FAILED.value),
+                summary="AgentJev did not authorize a bounded recovery step; the logical action remains stopped.",
+                candidate_id=chosen_candidate.candidate_id,
+                tool=chosen_candidate.tool,
+                error_code=("JEV_RECOVERY_ABSTAINED" if recovery_answer else "JEV_RECOVERY_PROTOCOL_ERROR"),
+                jev_metadata={"initial_decision": decision_meta},
+                logical_action_id=logical_action_id,
+                action_lifecycle=recovery_snapshot,
+            )
+
+        recovery_meta = {
+            "decision_type": "recovery_choice" if len(recovery_candidates) > 1 else "recovery_alignment",
+            "winner": recovery_candidate_id,
+            "top_probability": recovery_probability,
+            "margin": recovery_margin,
+            "latency_ms": recovery_decision.latency_ms,
+        }
+        if (recovery_probability < self.confidence_threshold or
+                recovery_margin < self.margin_threshold):
+            return JevTaskResult(
+                task_id=tid,
+                run_id=rid,
+                session_id=sid,
+                status=JevTaskStatus.ABSTAINED.value,
+                summary="AgentJev chưa đủ tự tin chọn bước phục hồi an toàn; hành động dừng tại đây.",
+                candidate_id=chosen_candidate.candidate_id,
+                tool=chosen_candidate.tool,
+                error_code="JEV_RECOVERY_LOW_CONFIDENCE",
+                jev_metadata={"initial_decision": decision_meta, "recovery_decision": recovery_meta},
+                logical_action_id=logical_action_id,
+                action_lifecycle=recovery_snapshot,
+            )
+
+        recovery_candidate = next(
+            (candidate for candidate in recovery_candidates if candidate.candidate_id == recovery_candidate_id),
+            None,
+        )
+        if recovery_candidate is None:
+            return JevTaskResult(
+                task_id=tid,
+                run_id=rid,
+                session_id=sid,
+                status=JevTaskStatus.FAILED.value,
+                summary="AgentJev selected a recovery candidate outside Aura's bounded candidate set.",
+                error_code="CANDIDATE_MISMATCH",
+                jev_metadata={"initial_decision": decision_meta, "recovery_decision": recovery_meta},
+                logical_action_id=logical_action_id,
+                action_lifecycle=recovery_snapshot,
+            )
+
+        recovery_step_id = new_id("recovery")
+        recovery_result = self._execute_candidate(
+            recovery_candidate,
+            tid,
+            rid,
+            sid,
+            decision_meta={"initial_decision": decision_meta, "recovery_decision": recovery_meta},
+            logical_action_id=logical_action_id,
+            candidate_set=recovery_candidates,
+            step_kind="RECOVERY",
+            recovery_step_id=recovery_step_id,
+            expected_state_version=int(recovery_snapshot.get("state_version", -1)),
+            counts_as_observation=True,
+        )
+        post_recovery = recovery_result.action_lifecycle or {}
+        if (recovery_result.error_code != "ACTION_RECOVERY_ALLOWED" or
+                not self._recovery_is_permitted(
+                    post_recovery,
+                    logical_action_id=logical_action_id,
+                    logical_run_id=rid,
+                )):
+            return recovery_result
+
+        return self._execute_candidate(
+            chosen_candidate,
+            tid,
+            rid,
+            sid,
+            is_confirmed=approval_granted,
+            decision_meta={
+                "initial_decision": decision_meta,
+                "recovery_decision": recovery_meta,
+                "recovery_step_id": recovery_step_id,
+            },
+            logical_action_id=logical_action_id,
+            candidate_set=candidates,
+            expected_state_version=int(post_recovery.get("state_version", -1)),
+        )
+
+    @staticmethod
+    def _recovery_is_permitted(
+        snapshot: Optional[Dict[str, Any]],
+        *,
+        logical_action_id: str,
+        logical_run_id: str,
+    ) -> bool:
+        if not isinstance(snapshot, dict):
+            return False
+        try:
+            return (
+                snapshot.get("logical_action_id") == logical_action_id
+                and snapshot.get("logical_run_id") == logical_run_id
+                and snapshot.get("status") == "RECOVERY_ALLOWED"
+                and not snapshot.get("terminal", False)
+                and not snapshot.get("cancelled", False)
+                and not snapshot.get("stale", False)
+                and int(snapshot.get("recovery_budget_remaining", 0)) > 0
+                and int(snapshot.get("logical_action_attempts", 0)) <
+                    int(snapshot.get("max_logical_action_attempts", 0))
+                and int(snapshot.get("tool_invocations", 0)) <
+                    int(snapshot.get("max_tool_invocations", 0))
+                and (snapshot.get("deadline_epoch_ms") is None or
+                     int(snapshot["deadline_epoch_ms"]) > int(time.time() * 1000))
+            )
+        except (TypeError, ValueError):
+            return False
 
     def _create_confirmation(
         self,
@@ -413,6 +710,9 @@ class AgentJevCoordinator:
         task_id: str,
         run_id: str,
         session_id: str,
+        logical_action_id: Optional[str] = None,
+        candidate_set: Optional[List[ActionCandidate]] = None,
+        intent: str = "",
     ) -> str:
         cid = new_id("conf")
         with self._lock:
@@ -420,7 +720,12 @@ class AgentJevCoordinator:
                 "confirmation_id": cid,
                 "candidate": candidate,
                 "task_id": task_id,
+                "run_id": run_id,
                 "session_id": session_id,
+                "intent": intent,
+                "logical_action_id": logical_action_id,
+                "candidate_set": list(candidate_set or [candidate]),
+                "expected_state_version": 0,
                 "created_at": time.time(),
                 "expires_at": time.time() + 300.0,  # 5 minutes
             }
@@ -434,12 +739,50 @@ class AgentJevCoordinator:
         session_id: str,
         is_confirmed: bool = False,
         decision_meta: Optional[Dict[str, Any]] = None,
+        logical_action_id: Optional[str] = None,
+        candidate_set: Optional[List[ActionCandidate]] = None,
+        step_kind: str = "ACTION",
+        recovery_step_id: Optional[str] = None,
+        expected_state_version: int = 0,
+        counts_as_observation: bool = False,
     ) -> JevTaskResult:
         """
         Execute an ActionCandidate through ToolExecutor.
         """
         t0 = time.time()
         logger.info("Executing candidate tool '%s'", candidate.tool)
+
+        tool_call_id = new_id("call") if candidate.tool.startswith("android.") else ""
+        action_context = None
+        scope_token = None
+        if candidate.tool.startswith("android."):
+            if not logical_action_id:
+                return JevTaskResult(
+                    task_id=task_id,
+                    run_id=run_id,
+                    session_id=session_id,
+                    status=JevTaskStatus.FAILED.value,
+                    summary="Android dispatch refused because no logical action identity was created.",
+                    candidate_id=candidate.candidate_id,
+                    tool=candidate.tool,
+                    error_code="LOGICAL_ACTION_ID_REQUIRED",
+                )
+            bounded_candidates = candidate_set or [candidate]
+            candidate_set_hash, candidate_wire = _device_candidate_set(bounded_candidates)
+            action_context = {
+                "logical_run_id": run_id,
+                "logical_action_id": logical_action_id,
+                "recovery_step_id": recovery_step_id,
+                "kind": step_kind,
+                "candidate_set_hash": candidate_set_hash,
+                "candidate_id": candidate.candidate_id,
+                "expected_state_version": expected_state_version,
+                "canonical_args_sha256": _sha256_json(candidate.arguments),
+                "candidates": candidate_wire,
+                "counts_as_observation": counts_as_observation,
+            }
+            from tools.providers.android_bridge import device_call_scope
+            scope_token = device_call_scope.set((run_id, tool_call_id, None, action_context))
 
         try:
             if is_confirmed:
@@ -485,7 +828,12 @@ class AgentJevCoordinator:
                 arguments=candidate.arguments,
                 error_code="EXECUTION_EXCEPTION",
                 jev_metadata=decision_meta or {},
+                logical_action_id=logical_action_id,
             )
+        finally:
+            if scope_token is not None:
+                from tools.providers.android_bridge import device_call_scope
+                device_call_scope.reset(scope_token)
 
         # Process outcome
         is_ok = getattr(tool_result, "ok", False)
@@ -494,6 +842,13 @@ class AgentJevCoordinator:
         # Extract evidence
         ev_list: List[Dict[str, Any]] = []
         evidence_verification: List[Optional[bool]] = []
+
+        result_data = getattr(tool_result, "data", None)
+        if not isinstance(result_data, dict):
+            result_data = {}
+        action_lifecycle = result_data.get("action_lifecycle")
+        if not isinstance(action_lifecycle, dict):
+            action_lifecycle = None
 
         raw_evidences = getattr(tool_result, "evidence", ()) or ()
         for ev in raw_evidences:
@@ -510,6 +865,59 @@ class AgentJevCoordinator:
             if kind in (EvidenceKind.POSTCONDITION, "postcondition") or str(kind).lower().endswith("postcondition"):
                 evidence_verification.append(verified if isinstance(verified, bool) else None)
 
+        # AndroidProvider preserves the full device report in ToolResult.data.
+        # Carry its identities through the existing Evidence.reference and
+        # timestamp fields before the coordinator converts the result to its
+        # public task result. Raw arguments are deliberately not copied.
+        observation = result_data.get("observation")
+        if not isinstance(observation, dict):
+            observation = {}
+        postcondition = result_data.get("postcondition")
+        if not isinstance(postcondition, dict):
+            postcondition = {}
+        observation_id = (
+            result_data.get("observation_id")
+            or postcondition.get("observation_id")
+            or observation.get("observation_id")
+        )
+        provenance = {
+            "logical_action_id": logical_action_id or "",
+            "logical_run_id": run_id,
+            "tool_call_id": (action_lifecycle or {}).get("tool_call_id") or tool_call_id,
+            "invocation_id": (action_lifecycle or {}).get("invocation_id") or "",
+            "candidate_id": (action_lifecycle or {}).get("candidate_id") or candidate.candidate_id,
+            "candidate_set_hash": (action_lifecycle or {}).get("candidate_set_hash") or "",
+            "canonical_args_sha256": (action_lifecycle or {}).get("canonical_args_sha256") or "",
+            "state_version": (action_lifecycle or {}).get("state_version"),
+            "observation_id": observation_id or "",
+            "observation_content_hash": observation.get("content_hash") or "",
+            "observed_at": observation.get("observed_at"),
+            "postcondition_check": postcondition.get("check") or "",
+        }
+        if any(value not in (None, "") for value in provenance.values()):
+            provenance_reference = json.dumps(
+                provenance,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            for ev_dict in ev_list:
+                kind = str(ev_dict.get("kind", "")).lower()
+                if kind.endswith("postcondition") or kind.endswith("observation"):
+                    ev_dict["reference"] = provenance_reference
+                    observed_at = provenance.get("observed_at")
+                    if observed_at not in (None, ""):
+                        try:
+                            from datetime import datetime, timezone
+                            ev_dict["timestamp"] = datetime.fromtimestamp(
+                                float(observed_at), timezone.utc
+                            ).isoformat(timespec="milliseconds")
+                        except (TypeError, ValueError, OverflowError, OSError):
+                            pass
+                    check = provenance.get("postcondition_check")
+                    if check:
+                        ev_dict["detail"] = str(check)
+
         side_effect = getattr(tool_result, "side_effect", SideEffect.UNKNOWN.value)
         status_enum = ToolStatus(status_val) if status_val in ToolStatus._value2member_map_ else ToolStatus.UNKNOWN
         side_effect_enum = SideEffect(side_effect) if side_effect in SideEffect._value2member_map_ else SideEffect.UNKNOWN
@@ -519,10 +927,48 @@ class AgentJevCoordinator:
         except Exception:
             is_retryable = False
 
-        summary = tool_result.output if is_ok else (tool_result.error or f"Thực thi công cụ '{candidate.tool}' không thành công.")
-
-        final_status = JevTaskStatus.SUCCESS.value if is_ok else getattr(status_val, "value", status_val)
+        lifecycle_status = str((action_lifecycle or {}).get("status", ""))
+        result_metadata = dict(decision_meta or {})
+        if candidate.tool.startswith("android."):
+            raw_device_error = getattr(tool_result, "error_code", None)
+            if raw_device_error is None and isinstance(result_data, dict):
+                error_payload = result_data.get("error")
+                if isinstance(error_payload, dict):
+                    raw_device_error = error_payload.get("code")
+            if raw_device_error:
+                result_metadata["device_error_code"] = raw_device_error
         verified = True if True in evidence_verification else (False if False in evidence_verification else None)
+
+        if candidate.tool.startswith("android."):
+            if action_lifecycle is None:
+                is_ok = False
+                final_status = JevTaskStatus.FAILED.value
+                error_code = "ACTION_LIFECYCLE_MISSING"
+                summary = "Android result did not carry authoritative Device Action Lifecycle state."
+            elif lifecycle_status == "SUCCEEDED":
+                is_ok = True
+                final_status = JevTaskStatus.SUCCESS.value
+                verified = True
+                error_code = None
+                summary = tool_result.output
+            else:
+                is_ok = False
+                final_status = JevTaskStatus.FAILED.value
+                error_code = {
+                    "RECOVERY_ALLOWED": "ACTION_RECOVERY_ALLOWED",
+                    "OUTCOME_UNKNOWN": "ACTION_OUTCOME_UNKNOWN",
+                    "AWAITING_VERIFICATION": "ACTION_VERIFICATION_PENDING",
+                    "BUDGET_EXHAUSTED": "ACTION_BUDGET_EXHAUSTED",
+                    "CANCELLED": "ACTION_CANCELLED",
+                    "EXPIRED": "ACTION_EXPIRED",
+                    "STALE": "ACTION_STALE",
+                }.get(lifecycle_status, "ACTION_NOT_SUCCEEDED")
+                summary = f"Android action lifecycle is {lifecycle_status or 'unknown'}; completion is not verified."
+                verified = False if lifecycle_status == "RECOVERY_ALLOWED" else None
+        else:
+            summary = tool_result.output if is_ok else (tool_result.error or f"Thực thi công cụ '{candidate.tool}' không thành công.")
+            final_status = JevTaskStatus.SUCCESS.value if is_ok else getattr(status_val, "value", status_val)
+            error_code = getattr(tool_result, "error_code", None) if not is_ok else None
 
         return JevTaskResult(
             task_id=task_id,
@@ -537,8 +983,10 @@ class AgentJevCoordinator:
             verified=verified,
             side_effect=side_effect,
             retryable=is_retryable,
-            error_code=getattr(tool_result, "error_code", None) if not is_ok else None,
-            jev_metadata=decision_meta or {},
+            error_code=error_code,
+            jev_metadata=result_metadata,
+            logical_action_id=logical_action_id,
+            action_lifecycle=action_lifecycle,
         )
 
 
@@ -654,6 +1102,7 @@ class AuraJevTaskTool(Tool):
         "Trả về kết quả có cấu trúc bao gồm trạng thái, tóm tắt và bằng chứng thực thi xác thực."
     )
     risk = ToolRisk.SAFE
+    capability = "agentjev.coordination"
     parameters = (
         Parameter("intent", "Câu lệnh hoặc ý định tác vụ bằng ngôn ngữ tự nhiên từ người dùng.", required=False, type="string"),
         Parameter("session_id", "ID phiên hội thoại tùy chọn.", required=False, type="string"),
@@ -684,12 +1133,17 @@ class AuraJevTaskTool(Tool):
         ev_tuples = []
         for ev in task_res.evidence:
             try:
-                raw_kind = str(ev.get("kind", EvidenceKind.OBSERVATION.value)).upper()
+                raw_kind_value = ev.get("kind", EvidenceKind.OBSERVATION.value)
+                raw_kind = str(
+                    getattr(raw_kind_value, "value", raw_kind_value)
+                ).strip().upper()
                 kind_enum = EvidenceKind(raw_kind) if raw_kind in EvidenceKind._value2member_map_ else EvidenceKind.OBSERVATION
                 ev_tuples.append(Evidence(
                     kind=kind_enum,
                     source=ev.get("source", "jev_task"),
                     verified=ev.get("verified"),
+                    timestamp=ev.get("timestamp", ""),
+                    reference=ev.get("reference", ""),
                     detail=ev.get("detail", ""),
                 ))
             except Exception:

@@ -41,7 +41,13 @@ from brain.verify.ledger import EvidenceLedger, ledger_from_transcript
 from brain.verify.repair import repair_claims
 from brain.verify.rules import verify_claim
 from brain.verify.status import ClaimState, VerifierDecision
-from tools.base import Tool, ToolResult, ToolRisk, fail, ok
+from core.action_intent import (
+    ActionEffect,
+    CapabilitySemantics,
+    IntentDomain,
+    IntentOperation,
+)
+from tools.base import Parameter, Tool, ToolResult, ToolRisk, fail, ok
 from tools.executor import ToolExecutor, ToolPolicy
 from tools.outcome import Evidence, EvidenceKind, ToolStatus
 from tools.registry import ToolRegistry
@@ -54,6 +60,24 @@ from tools.registry import ToolRegistry
 def _no_capabilities(words):
     """A registry that knows nothing. Never matches, never assumes."""
     return "UNKNOWN", False, ""
+
+
+def semantic_email_intent():
+    return json.dumps({
+        "steps": [{
+            "intent": {
+                "domain": "messaging",
+                "operation": "send",
+                "target": "email",
+                "requested_arguments": {"to": "alex"},
+                "execution_required": True,
+                "ambiguous": False,
+                "missing_information": [],
+            },
+        }],
+        "references": [],
+        "clarification": None,
+    })
 
 
 class FakeStore:
@@ -109,8 +133,16 @@ class FailingEmailTool(Tool):
     capability = "test.email"
     description = "Send an email"
     risk = ToolRisk.SAFE
+    action_semantics = CapabilitySemantics(
+        domain=IntentDomain.MESSAGING,
+        operation=IntentOperation.SEND,
+        effect=ActionEffect.COMMUNICATION,
+        target="email",
+        argument_bindings=(("to", "to"),),
+    )
+    parameters = (Parameter("to", type="string", required=True),)
 
-    def execute(self, **kwargs) -> ToolResult:
+    def execute(self, to="") -> ToolResult:
         return fail("SMTP connection refused", tool=self.name)
 
 
@@ -121,8 +153,10 @@ class OkEmailTool(Tool):
     capability = "test.email"
     description = "Send an email"
     risk = ToolRisk.SAFE
+    action_semantics = FailingEmailTool.action_semantics
+    parameters = FailingEmailTool.parameters
 
-    def execute(self, **kwargs) -> ToolResult:
+    def execute(self, to="") -> ToolResult:
         return ok("email handed to the mail server", tool=self.name)
 
 
@@ -182,7 +216,7 @@ def test_a_failed_tool_cannot_reach_the_user_as_success():
     """The end-to-end shape of the original hallucination class."""
 
     llm = ScriptedLLM(
-        json.dumps({"tool": "email.send", "arguments": {"to": "alex"}}),
+        semantic_email_intent(),
         "I sent the email successfully. Python is a programming language.",
     )
     manager = make_manager(llm, make_executor(FailingEmailTool))
@@ -204,7 +238,7 @@ def test_a_success_without_postcondition_is_delivered_as_inference():
     """SUCCESS + RETURN_VALUE is INFERRED - qualified, never asserted."""
 
     llm = ScriptedLLM(
-        json.dumps({"tool": "email.send", "arguments": {"to": "alex"}}),
+        semantic_email_intent(),
         "I sent the email successfully.",
     )
     manager = make_manager(llm, make_executor(OkEmailTool))
@@ -221,7 +255,7 @@ def test_a_verified_tool_result_leaves_a_matching_claim_alone():
     """SUCCESS + verified postcondition is the only path to VERIFIED."""
 
     llm = ScriptedLLM(
-        json.dumps({"tool": "email.send", "arguments": {"to": "alex"}}),
+        semantic_email_intent(),
         "I sent the email successfully.",
     )
 
@@ -241,7 +275,7 @@ def test_without_a_verifier_the_pipeline_is_exactly_as_before():
     """`verifier=None` must restore the pre-Phase-4 behaviour."""
 
     llm = ScriptedLLM(
-        json.dumps({"tool": "email.send", "arguments": {"to": "alex"}}),
+        semantic_email_intent(),
         "I sent the email successfully.",
     )
     manager = ConversationManager(

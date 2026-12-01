@@ -124,6 +124,7 @@ data class LlmConfigDto(
     @SerialName("xai_model") val xaiModel: String = "",
     @SerialName("deepseek_model") val deepseekModel: String = "",
     @SerialName("qwen_model") val qwenModel: String = "",
+    @SerialName("antigravity_model") val antigravityModel: String = "",
     /**
      * The owner's own endpoint, and the model on it.
      *

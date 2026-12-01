@@ -23,6 +23,7 @@ from enum import Enum
 from typing import Protocol, runtime_checkable
 
 from core.logger import logger
+from core.action_intent import CapabilitySemantics
 from tools.outcome import (
     Evidence,
     EvidenceKind,
@@ -480,6 +481,16 @@ class Tool(ABC):
     description: str = ""
     risk: ToolRisk = ToolRisk.DANGEROUS
     capability: str = None
+
+    # These calls require a fresh decision about the exact arguments. Stored
+    # tool-level grants and auto-approval policy cannot authorize them.
+    confirm_each_call: bool = False
+
+    # Semantic action metadata used by the typed request boundary. This is
+    # separate from risk (approval) and SideEffect (retry safety). Missing
+    # metadata means semantic resolution fails closed for natural-language
+    # execution; it is never inferred from the tool name.
+    action_semantics: CapabilitySemantics | None = None
 
     # The retry question, distinct from `risk` (the permission question).
     # UNKNOWN is the honest default and is treated as unsafe to repeat:

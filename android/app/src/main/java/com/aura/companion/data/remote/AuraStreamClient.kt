@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
@@ -83,6 +84,7 @@ class AuraStreamClient(
         }
 
         val webSocketRef = AtomicReference<WebSocket?>(null)
+        val terminal = java.util.concurrent.atomic.AtomicBoolean(false)
 
         val socket = client().newWebSocket(
             Request.Builder().url(url).build(),
@@ -109,6 +111,7 @@ class AuraStreamClient(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (terminal.get()) return
 
                     // Check for Phone Egress Relay request from server
                     val parsedJson = runCatching { ApiFactory.json.parseToJsonElement(text) as? JsonObject }.getOrNull()
@@ -193,6 +196,10 @@ class AuraStreamClient(
 
                     val event = parse(text)
 
+                    if (event is StreamEvent.Complete || event is StreamEvent.Failed) {
+                        if (!terminal.compareAndSet(false,true)) return
+                    }
+
                     trySend(event)
 
                     // `complete` and `error` are both terminal in the
@@ -212,7 +219,7 @@ class AuraStreamClient(
                     response: Response?,
                 ) {
                     activeWebSocket.set(null)
-                    trySend(StreamEvent.Failed(errorFor(t, response)))
+                    if (!terminal.getAndSet(true)) trySend(StreamEvent.Failed(errorFor(t, response)))
                     close()
                 }
 
@@ -271,10 +278,6 @@ class AuraStreamClient(
             ?.newBuilder()
             ?.addPathSegments(STREAM_PATH)
             ?.apply {
-                settings.current.authToken
-                    .takeIf { it.isNotBlank() }
-                    ?.let { addQueryParameter("token", it) }
-
                 sessionId
                     ?.takeIf { it.isNotBlank() }
                     ?.let { addQueryParameter("session_id", it) }
@@ -319,6 +322,7 @@ class AuraStreamClient(
                 requestId = str("request_id").orEmpty(),
                 toolName = str("tool_name").orEmpty(),
                 toolDescription = str("tool_description").orEmpty(),
+                requiresExplicitConfirmation = (frame["requires_explicit_confirmation"] as? JsonPrimitive)?.booleanOrNull ?: false,
             )
 
             "reaction" -> StreamEvent.Reaction(
@@ -414,6 +418,7 @@ sealed interface StreamEvent {
         val requestId: String,
         val toolName: String,
         val toolDescription: String,
+        val requiresExplicitConfirmation: Boolean = false,
     ) : StreamEvent
 
     /**

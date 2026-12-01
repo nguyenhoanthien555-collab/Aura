@@ -1,0 +1,21 @@
+[package]
+name = "mobile-rs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Android Mobile Native Bridge in Rust for Yuna (JNI / NDK)"
+
+[lib]
+name = "yuna_mobile"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
+[profile.release]
+lto = true
+opt-level = 3
+codegen-units = 1

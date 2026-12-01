@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pytest
 from fastapi.testclient import TestClient
 
+from core.action_intent import ActionEffect, CapabilitySemantics, IntentDomain, IntentOperation
 from core.capabilities import registry as cap_registry
 from core.capabilities.models import Capability, CapabilityState
 from core.logger import logger
@@ -97,10 +98,21 @@ class ForensicProbeTool(Tool):
     risk = ToolRisk.SAFE
     capability = "test.forensic_probe"
     side_effect = SideEffect.MUTATING
+    parameters = (
+        Parameter(name="action", type="string", required=True),
+        Parameter(name="target", type="string", required=False),
+    )
 
     def __init__(self, name: str = "forensic_probe"):
         self.name = name
         super().__init__()
+        self.action_semantics = CapabilitySemantics(
+            domain=IntentDomain.DEVICE,
+            operation=IntentOperation.CHANGE,
+            effect=ActionEffect.MUTATION,
+            target=name,
+            argument_bindings=(("action", "action"), ("target", "target")),
+        )
         self.call_count = 0
         self.last_arguments = None
         self.with_evidence = True
@@ -138,7 +150,7 @@ class ForensicProbeTool(Tool):
 
 
 class ControlledLLM:
-    """Mock LLM that emits a tool call in Round 1 and final text in Round 2."""
+    """Mock LLM that emits typed intent before the final user-facing reply."""
 
     def __init__(self, tool_name: str, arguments: dict, final_reply: str):
         self.tool_name = tool_name
@@ -150,7 +162,19 @@ class ControlledLLM:
     def generate(self, prompt: str, **kwargs) -> str:
         self.turn += 1
         if self.turn == 1:
-            return json.dumps({"tool": self.tool_name, "arguments": self.arguments})
+            return json.dumps({
+                "steps": [{"intent": {
+                    "domain": "device",
+                    "operation": "change",
+                    "target": self.tool_name,
+                    "requested_arguments": self.arguments,
+                    "execution_required": True,
+                    "ambiguous": False,
+                    "missing_information": [],
+                }}],
+                "references": [],
+                "clarification": None,
+            })
         return self.final_reply
 
 
@@ -196,7 +220,7 @@ def test_real_api_chat_tool_invocation_ledger_parity(tmp_path):
             "/api/chat",
             headers={"Authorization": f"Bearer {settings.auth_token}"},
             json={
-                "message": "please run forensic probe",
+                "message": "please run forensic_probe action probe_verify target system",
                 "session_id": session_id,
                 "context": {"message_id": msg_id},
             },
@@ -271,7 +295,7 @@ def test_anti_fake_ledger_bypass_detection():
     runtime.services.engine.conversation.llm = mock_llm
 
     msg_id = f"spy_msg_{uuid.uuid4().hex[:8]}"
-    runtime.chat("run probe", session_id="spy_session", context={"message_id": msg_id})
+    runtime.chat("run forensic_probe_spy action test_spy", session_id="spy_session", context={"message_id": msg_id})
 
     # If /api/chat bypassed the ledger, these assertions would fail!
     assert spy.check_replay_called == 1
@@ -311,7 +335,7 @@ def test_anti_fake_executor_bypass_detection():
         runtime.services.engine.conversation.llm = mock_llm
 
         msg_id = f"exec_spy_{uuid.uuid4().hex[:8]}"
-        runtime.chat("run probe", session_id="exec_spy_session", context={"message_id": msg_id})
+        runtime.chat("run forensic_probe_exec action test_executor_spy", session_id="exec_spy_session", context={"message_id": msg_id})
 
         # Proves canonical ToolExecutor.execute was called exactly once
         assert len(execution_calls) == 1
@@ -346,7 +370,7 @@ def test_anti_fake_evidence_and_verifier_bypass_detection():
 
     msg_id = f"ev_spy_{uuid.uuid4().hex[:8]}"
     response = runtime.chat(
-        "delete file",
+        "run forensic_probe_ev action unverified_op",
         session_id="ev_spy_session",
         context={"message_id": msg_id},
     )
@@ -401,9 +425,9 @@ def test_real_chat_crash_window_prevents_duplicate_side_effect():
     # LLM requests the same tool call; if ConversationManager yields recovery outcome, LLM reports it
     class CrashRecoveryLLM(ControlledLLM):
         def generate(self, prompt: str, **kwargs) -> str:
+            if self.turn == 0:
+                return super().generate(prompt, **kwargs)
             self.turn += 1
-            if self.turn == 1:
-                return json.dumps({"tool": self.tool_name, "arguments": self.arguments})
             if "RECOVERY" in prompt or "ambiguous" in prompt.lower():
                 return "AMBIGUOUS_CRASH_RECOVERY: duplicate execution prevented."
             return self.final_reply
@@ -417,7 +441,7 @@ def test_real_chat_crash_window_prevents_duplicate_side_effect():
 
     # Client retries the request after restart
     res = runtime.chat(
-        "reboot",
+        "run forensic_probe_crash action reboot_device",
         session_id="crash_session",
         context={"message_id": msg_id},
     )
@@ -478,7 +502,7 @@ def test_real_chat_completed_replay_returns_cached():
     runtime.services.engine.conversation.llm = mock_llm
 
     res = runtime.chat(
-        "read sensor",
+        "run forensic_probe_cached action read_sensor",
         session_id="cache_session",
         context={"message_id": msg_id},
     )

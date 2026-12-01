@@ -1,7 +1,7 @@
 {
-  "active": "chatgpt_web",
+  "active": "antigravity",
   "chain": [
-    "chatgpt_web",
+    "antigravity",
     "gemini"
   ],
   "cooldowns": {},
@@ -13,6 +13,12 @@
       "healthy": false,
       "in_chain": false,
       "state": "unconfigured"
+    },
+    "antigravity": {
+      "configured": true,
+      "healthy": true,
+      "in_chain": true,
+      "state": "active"
     },
     "cerebras": {
       "configured": false,
@@ -28,31 +34,9 @@
     },
     "chatgpt_web": {
       "configured": true,
-      "diagnostics": {
-        "access_token_cached": false,
-        "access_token_expires_in_s": 0,
-        "auth_mode": "cookie->bearer",
-        "base_url": "https://chatgpt.com",
-        "bridge_active": false,
-        "bridge_url": "http://127.0.0.1:8765",
-        "enabled": true,
-        "endpoints": {
-          "conversation": "/backend-api/conversation",
-          "requirements": "/backend-api/sentinel/chat-requirements",
-          "session": "/api/auth/session"
-        },
-        "last_auth_reason": null,
-        "last_error_at": null,
-        "last_http_status": null,
-        "provider": "chatgpt_web",
-        "token_fingerprint": "sha256:5706676ba0bc",
-        "token_length": 4006,
-        "token_present": true,
-        "token_source": "env"
-      },
-      "healthy": true,
-      "in_chain": true,
-      "state": "active"
+      "healthy": false,
+      "in_chain": false,
+      "state": "idle"
     },
     "custom": {
       "configured": false,
@@ -116,5 +100,5 @@
     }
   },
   "ready": true,
-  "requested": "chatgpt_web"
+  "requested": "antigravity"
 }

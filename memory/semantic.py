@@ -56,6 +56,11 @@ from memory.sqlite import SessionLocal, db_lock, init_database, init_pipeline_ta
 
 from core.trace import emit_trace
 
+try:
+    import semantic_rs as _rust_semantic
+except ImportError:
+    _rust_semantic = None
+
 
 # Statuses of one memory's semantic half. `stored` is implicit - the
 # episodic row exists before any of these can be recorded; the point of
@@ -135,6 +140,11 @@ def cosine(left: list[float], right: list[float]) -> float:
     checks metadata before comparing), so it scores as "no similarity"
     rather than raising through a retrieval path that must not fail.
     """
+    if _rust_semantic is not None and hasattr(_rust_semantic, "cosine"):
+        try:
+            return _rust_semantic.cosine(left, right)
+        except Exception:
+            pass
 
     if len(left) != len(right) or not left:
         return 0.0
@@ -151,16 +161,54 @@ def cosine(left: list[float], right: list[float]) -> float:
 
 def encode_vector(vector: list[float]) -> bytes:
     """float32 little-endian blob. float64 loses nothing real here."""
+    if _rust_semantic is not None and hasattr(_rust_semantic, "encode_vector"):
+        try:
+            return _rust_semantic.encode_vector(vector)
+        except Exception:
+            pass
 
     return array.array("f", [float(value) for value in vector]).tobytes()
 
 
 def decode_vector(blob: bytes) -> list[float]:
+    if _rust_semantic is not None and hasattr(_rust_semantic, "decode_vector"):
+        try:
+            return _rust_semantic.decode_vector(blob)
+        except Exception:
+            pass
+
     # array.frombytes mutates and returns None - build on a named array
     # or the result of the expression is None and .tolist() explodes.
     result = array.array("f")
     result.frombytes(blob)
     return result.tolist()
+
+
+def search_knn(
+    query: list[float],
+    candidates: list[list[float]],
+    k: int,
+) -> list[tuple[int, float]]:
+    """
+    Native Top-K KNN Search using SIMD-aligned cosine similarity and a min-heap.
+    Returns list of (candidate_index, similarity) tuples sorted descending by similarity.
+    """
+    if _rust_semantic is not None and hasattr(_rust_semantic, "search_knn"):
+        try:
+            return _rust_semantic.search_knn(query, candidates, k)
+        except Exception:
+            pass
+
+    if not query or not candidates or k <= 0:
+        return []
+
+    scored: list[tuple[int, float]] = []
+    for idx, candidate in enumerate(candidates):
+        sim = cosine(query, candidate)
+        scored.append((idx, sim))
+
+    scored.sort(key=lambda item: (item[1], -item[0]), reverse=True)
+    return [(idx, sim) for idx, sim in scored[:k]]
 
 
 # ----------------------------------------------------------------------
@@ -529,32 +577,29 @@ class SemanticRetriever:
 
         now = self.clock()
 
+        valid_items = [
+            (vector_row, episode)
+            for vector_row, episode in rows
+            if RankedRetriever._valid_now(episode, now)
+        ]
+
+        if not valid_items or limit <= 0:
+            self._trace(query, 0, started, "")
+            return []
+
+        candidate_vectors = [decode_vector(vr.vector) for vr, ep in valid_items]
+        top_k = search_knn(query_vector, candidate_vectors, len(candidate_vectors))
+
         scored: list[tuple] = []
-
-        for vector_row, episode in rows:
-
-            if not RankedRetriever._valid_now(episode, now):
-                # A future-dated memory is not recalled as though it
-                # had happened - the same temporal rule lexical recall
-                # applies. Reaching past it semantically would break
-                # an invariant the lexical path already enforces.
-                continue
-
-            similarity = cosine(decode_vector(vector_row.vector), query_vector)
-
-            if similarity < self.min_similarity:
-                continue
-
-            scored.append((similarity, episode.id, episode))
-
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for idx, sim in top_k:
+            if sim < self.min_similarity:
+                break
+            _vr, episode = valid_items[idx]
+            scored.append((episode, round(sim, 6), now))
 
         self._trace(query, len(scored), started, "")
 
-        return [
-            (episode, round(similarity, 6), now)
-            for similarity, _id, episode in scored[: max(0, int(limit))]
-        ]
+        return scored[: max(0, int(limit))]
 
     def search(self, query: str, limit: int = 3) -> list[str]:
         """Rendered lines, best first. Satisfies Retriever."""

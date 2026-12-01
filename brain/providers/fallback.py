@@ -88,6 +88,24 @@ class FallbackProvider:
     def supports_vision(self) -> bool:
         return any(getattr(p, "supports_vision", False) for p in self.providers)
 
+    def generate_data(self, prompt: str) -> str:
+        # Reuse the existing cooldown/retry/failover path, with a narrow adapter
+        # that cannot lose the data-only contract when generate() is retried.
+        class DataOnly:
+            def __init__(self, wrapped): self.wrapped = wrapped
+            def __getattr__(self, name): return getattr(self.wrapped, name)
+            def generate(self, value):
+                method = getattr(self.wrapped, "generate_data", None)
+                if not callable(method):
+                    raise ProviderUnavailableError("Provider has no data-only inference contract")
+                return method(value)
+        chain = FallbackProvider([DataOnly(provider) for provider in self.providers], self.provider_name, self.cooldowns)
+        try:
+            return chain.generate(prompt)
+        finally:
+            self.attempts.extend(chain.attempts)
+            self.active_provider_name = chain.active_provider_name
+
     def generate(self, prompt: str) -> str:
         last_error = None
         for index, provider in enumerate(self.providers):

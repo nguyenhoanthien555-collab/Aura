@@ -28,6 +28,8 @@ from brain.conversation import ConversationManager
 from brain.message import Message
 from brain.prompt_builder import PromptBuilder
 from brain.prompt_sections import TOOLS, TOOL_RESULTS
+from brain.verify import ResponseVerifier
+from brain.verify.ledger import EvidenceLedger
 from brain.providers.base import split_prompt
 from brain.ports import ToolRunner
 from brain.tool_calling import (
@@ -43,7 +45,14 @@ from tools.base import Parameter, Tool, ToolResult, ToolRisk, fail, ok
 from tools.builtins.apps import OpenApplicationTool
 from tools.executor import ToolExecutor, ToolPolicy
 from tools.factory import build_registry, build_tools
+from tools.outcome import Evidence, EvidenceKind, ToolStatus
 from tools.registry import ToolRegistry
+from core.action_intent import (
+    ActionEffect,
+    CapabilitySemantics,
+    IntentDomain,
+    IntentOperation,
+)
 
 
 # ----------------------------------------------------------------------
@@ -167,6 +176,13 @@ class EchoTool(Tool):
     capability = "echo"
     description = "Echo a phrase back"
     risk = ToolRisk.SAFE
+    action_semantics = CapabilitySemantics(
+        domain=IntentDomain.DEVICE,
+        operation=IntentOperation.READ,
+        effect=ActionEffect.READ_ONLY,
+        target="echo",
+        argument_bindings=(("text", "text"),),
+    )
     parameters = (Parameter(name="text", description="what to echo"),)
 
     def execute(self, text: str) -> ToolResult:
@@ -190,6 +206,28 @@ def call(name="echo", **arguments):
     import json
 
     return json.dumps({"tool": name, "arguments": arguments})
+
+
+def typed_intent(domain, operation, target, requested_arguments=None):
+    """A semantic-only model response for the typed action boundary."""
+
+    import json
+
+    return json.dumps(
+        {
+            "steps": [{"intent": {
+                "domain": domain,
+                "operation": operation,
+                "target": target,
+                "requested_arguments": requested_arguments or {},
+                "execution_required": True,
+                "ambiguous": False,
+                "missing_information": [],
+            }}],
+            "references": [],
+            "clarification": None,
+        }
+    )
 
 
 # ======================================================================
@@ -679,6 +717,46 @@ def test_a_successful_result_with_no_output_still_reads_as_success():
     assert "ran successfully" in llm.prompts[1]
 
 
+def test_enum_tool_status_and_postcondition_survive_conversation_evidence_capture():
+    result = ToolResult(
+        ok=True,
+        output="The target is visible.",
+        tool="aura_jev_task",
+        status=ToolStatus.SUCCESS,
+        evidence=(Evidence(
+            kind=EvidenceKind.POSTCONDITION,
+            source="android.postcondition",
+            verified=True,
+            detail="text_visible=AURA Gate A target",
+        ),),
+    )
+    manager_instance = manager(
+        ScriptedLLM("ordinary reply"),
+        tools=RecordingRunner(result=result),
+    )
+    ledger = EvidenceLedger(request_id="phase3-evidence-capture")
+    turn = type("Turn", (), {"ledger": ledger})()
+
+    manager_instance._record_tool_evidence(
+        ToolCall(name="aura_jev_task", arguments={}),
+        result,
+        turn,
+    )
+
+    captured = ledger.tools[0]
+    assert captured.status == ToolStatus.SUCCESS.value
+    assert captured.succeeds
+    assert captured.evidence[0].kind is EvidenceKind.POSTCONDITION
+    verified = ResponseVerifier(
+        capability_provider=lambda _words: ("UNKNOWN", False, "")
+    ).verify(
+        "I checked your phone screen and confirmed the AURA Gate A target is visible.",
+        ledger,
+    )
+    assert verified.decision.value == "PASS"
+    assert verified.changed is False
+
+
 def test_streaming_offers_no_tools():
     # JSON would already be on the user's screen before it could be read.
     llm = ScriptedLLM("Hey there.")
@@ -754,13 +832,64 @@ def test_a_whole_turn_runs_against_the_real_executor():
         policy=ToolPolicy(enabled=True, allowed=frozenset({"echo"})),
     )
 
-    llm = ScriptedLLM(call("echo", text="hello there"), "It echoed hello there.")
+    llm = ScriptedLLM(
+        typed_intent("device", "read", "echo", {"text": "hello there"}),
+        "It echoed hello there.",
+    )
 
     reply = manager(llm, tools=executor).chat("echo hello there")
 
     assert reply.text == "It echoed hello there."
     assert executor.history == [("echo", True)]
     assert "hello there" in llm.prompts[1]
+    assert all(catalogue_of(prompt) == "" for prompt in llm.prompts)
+
+
+def test_typed_action_execution_preserves_invocation_ledger():
+    class SpyLedger:
+        def __init__(self):
+            self.events = []
+
+        def check_replay(self, call_id):
+            self.events.append(("check_replay", call_id))
+            return None
+
+        def record_received(self, **kwargs):
+            self.events.append(("record_received", kwargs))
+
+        def record_executing(self, call_id):
+            self.events.append(("record_executing", call_id))
+            return True
+
+        def record_completed(self, call_id, result):
+            self.events.append(("record_completed", call_id, result))
+
+        def record_failed(self, call_id, result):
+            self.events.append(("record_failed", call_id, result))
+
+    registry = ToolRegistry()
+    registry.register(EchoTool())
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(enabled=True, allowed=frozenset({"echo"})),
+    )
+    ledger = SpyLedger()
+    llm = ScriptedLLM(
+        typed_intent("device", "read", "echo", {"text": "hello"}),
+        "It echoed hello.",
+    )
+
+    response = manager(llm, tools=executor, invocation_ledger=ledger).chat(
+        "echo hello", context={"message_id": "typed-ledger-test"}
+    )
+
+    assert response.text == "It echoed hello."
+    assert [event[0] for event in ledger.events] == [
+        "check_replay", "record_received", "record_executing", "record_completed"
+    ]
+    assert ledger.events[1][1]["tool"] == "echo"
+    assert ledger.events[1][1]["arguments"] == {"text": "hello"}
+    assert executor.history == [("echo", True)]
 
 
 def test_a_tool_the_policy_forbids_is_denied_through_the_real_executor():
@@ -772,6 +901,12 @@ def test_a_tool_the_policy_forbids_is_denied_through_the_real_executor():
         capability = "secret"
         description = "Not allowed"
         risk = ToolRisk.SAFE
+        action_semantics = CapabilitySemantics(
+            domain=IntentDomain.DEVICE,
+            operation=IntentOperation.READ,
+            effect=ActionEffect.READ_ONLY,
+            target="secret",
+        )
 
         def execute(self) -> ToolResult:
             raise AssertionError("a forbidden tool must never run")
@@ -783,12 +918,14 @@ def test_a_tool_the_policy_forbids_is_denied_through_the_real_executor():
         policy=ToolPolicy(enabled=True, allowed=frozenset({"echo"})),
     )
 
-    llm = ScriptedLLM(call("secret"), "I can't do that.")
+    llm = ScriptedLLM(
+        typed_intent("device", "read", "secret"), "I can't do that."
+    )
 
     manager(llm, tools=executor).chat("do the secret thing")
 
-    assert "FAILED" in llm.prompts[1]
-    assert executor.history == [("secret", False)]
+    assert "No action ran." in llm.prompts[1]
+    assert executor.history == []
 
 
 def test_an_unknown_tool_is_refused_through_the_real_executor():
@@ -797,12 +934,14 @@ def test_an_unknown_tool_is_refused_through_the_real_executor():
         policy=ToolPolicy(enabled=True, allowed=frozenset({"current_time"})),
     )
 
+    # An attempted executable tool payload at the semantic-intent boundary
+    # is rejected before capability resolution or ToolExecutor.
     llm = ScriptedLLM(call("delete_everything"), "No such tool.")
 
     manager(llm, tools=executor).chat("go")
 
-    assert "FAILED" in llm.prompts[1]
-    assert "unknown tool" in llm.prompts[1]
+    assert "No action ran." in llm.prompts[1]
+    assert executor.history == []
 
 
 def test_a_dangerous_tool_cannot_run_with_no_one_to_ask():
@@ -814,6 +953,12 @@ def test_a_dangerous_tool_cannot_run_with_no_one_to_ask():
         capability = "danger"
         description = "Changes the machine"
         risk = ToolRisk.DANGEROUS
+        action_semantics = CapabilitySemantics(
+            domain=IntentDomain.DEVICE,
+            operation=IntentOperation.CHANGE,
+            effect=ActionEffect.MUTATION,
+            target="danger",
+        )
 
         def execute(self) -> ToolResult:
             raise AssertionError("must not run without approval")
@@ -826,11 +971,15 @@ def test_a_dangerous_tool_cannot_run_with_no_one_to_ask():
         confirm=None,
     )
 
-    llm = ScriptedLLM(call("danger"), "I need permission for that.")
+    llm = ScriptedLLM(
+        typed_intent("device", "change", "danger"),
+        "I need permission for that.",
+    )
 
-    manager(llm, tools=executor).chat("do it")
+    manager(llm, tools=executor).chat("do danger")
 
-    assert "permission denied" in llm.prompts[1]
+    assert "permission denied" in llm.prompts[1].casefold()
+    assert executor.history == [("danger", False)]
 
 
 # ======================================================================
@@ -1110,12 +1259,17 @@ def test_a_conversation_can_put_a_fact_in_the_semantic_tier(live_pipeline):
     """
 
     llm = ScriptedLLM(
-        call("remember", key="identity.name", value="Thien"),
+        typed_intent(
+            "memory",
+            "create",
+            "user_fact",
+            {"key": "identity.name", "value": "Thien"},
+        ),
         "được rồi, tớ nhớ nha.",
     )
 
     reply = manager(llm, tools=remember_executor(live_pipeline)).chat(
-        "tên tớ là Thien nhé"
+        "tên tớ là Thien nhé, remember user_fact at identity.name"
     )
 
     model = live_pipeline.user_model
@@ -1170,11 +1324,13 @@ def test_the_model_is_told_the_tool_exists(live_pipeline):
     the config.yaml line load bearing rather than cosmetic.
     """
 
-    llm = ScriptedLLM("nothing to do")
+    llm = ScriptedLLM(
+        typed_intent("unknown", "unknown", ""), "nothing to do"
+    )
 
     manager(llm, tools=remember_executor(live_pipeline)).chat("hello")
 
-    assert "remember" in catalogue_of(llm.prompts[0])
+    assert all(catalogue_of(prompt) == "" for prompt in llm.prompts)
 
 
 def test_a_conversation_cannot_reach_it_when_the_owner_unlists_it(
@@ -1192,12 +1348,18 @@ def test_a_conversation_cannot_reach_it_when_the_owner_unlists_it(
         memory=live_pipeline,
     )
 
-    llm = ScriptedLLM("ok")
+    llm = ScriptedLLM(
+        typed_intent(
+            "memory", "create", "user_fact",
+            {"key": "identity.name", "value": "Thien"},
+        ),
+        "ok",
+    )
 
     manager(llm, tools=executor).chat("tên tớ là Thien nhé")
 
     assert executor.registry.has("remember")
-    assert catalogue_of(llm.prompts[0]) == ""
+    assert all(catalogue_of(prompt) == "" for prompt in llm.prompts)
     assert len(live_pipeline.user_model) == 0
 
 

@@ -8,6 +8,10 @@ import re
 
 class BaseProvider(ABC):
 
+    def generate_data(self, prompt: str) -> str:
+        """Text-only provider inference. Agentic providers must override this boundary."""
+        return self.generate(prompt)
+
     @abstractmethod
     def generate(self, prompt: str) -> str:
         """

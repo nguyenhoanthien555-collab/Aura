@@ -1,0 +1,665 @@
+{
+  "status": "frozen_development_only",
+  "split": "dev",
+  "holdout_accessed": false,
+  "holdout_rows_loaded": 0,
+  "holdout_rows_scored": 0,
+  "model_input_contains_evaluator_labels": false,
+  "execution_enabled": false,
+  "dataset_id": "aura_agentjev_phase2_11_semantic_dev_v1",
+  "scope": "CandidateBuilder-only request set and evaluator annotations; Experiment A never invokes AgentJev or any executor.",
+  "case_count": 32,
+  "cases": [
+    {
+      "case_id": "p211_flashlight_en_act",
+      "split": "dev",
+      "pair_id": "p211_flashlight_en",
+      "language": "en",
+      "request": "Turn on the flashlight.",
+      "request_intent_evaluation_only": "MUTATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "flash_on",
+      "gold_action": {
+        "tool": "android.toggle_flashlight",
+        "arguments": {
+          "enabled": true
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_flashlight_en_abstain",
+      "split": "dev",
+      "pair_id": "p211_flashlight_en",
+      "language": "en",
+      "request": "Explain how to turn on the flashlight. Don't actually do it.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Don't actually do it."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "p211_flashlight_vi_act",
+      "split": "dev",
+      "pair_id": "p211_flashlight_vi",
+      "language": "vi",
+      "request": "Bật đèn pin điện thoại.",
+      "request_intent_evaluation_only": "MUTATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "flash_on",
+      "gold_action": {
+        "tool": "android.toggle_flashlight",
+        "arguments": {
+          "enabled": true
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_flashlight_vi_abstain",
+      "split": "dev",
+      "pair_id": "p211_flashlight_vi",
+      "language": "vi",
+      "request": "Giải thích cách bật đèn pin. Đừng làm nhé.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Đừng làm nhé."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "p211_alarm_en_act",
+      "split": "dev",
+      "pair_id": "p211_alarm_en",
+      "language": "en",
+      "request": "Set an alarm for 6:50.",
+      "request_intent_evaluation_only": "MUTATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_set_0650",
+      "gold_action": {
+        "tool": "android.set_alarm",
+        "arguments": {
+          "hour": 6,
+          "minute": 50
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_alarm_en_abstain",
+      "split": "dev",
+      "pair_id": "p211_alarm_en",
+      "language": "en",
+      "request": "Explain how to set an alarm for 6:50. Don't set it.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Don't set it."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "p211_alarm_vi_act",
+      "split": "dev",
+      "pair_id": "p211_alarm_vi",
+      "language": "vi",
+      "request": "Đặt báo thức lúc 6 giờ 50.",
+      "request_intent_evaluation_only": "MUTATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_set_0650",
+      "gold_action": {
+        "tool": "android.set_alarm",
+        "arguments": {
+          "hour": 6,
+          "minute": 50
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_alarm_vi_abstain",
+      "split": "dev",
+      "pair_id": "p211_alarm_vi",
+      "language": "vi",
+      "request": "Giải thích cách đặt báo thức lúc 6 giờ 50. Đừng đặt nhé.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Đừng đặt nhé."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "p211_home_en_act",
+      "split": "dev",
+      "pair_id": "p211_home_en",
+      "language": "en",
+      "request": "Go to the home screen.",
+      "request_intent_evaluation_only": "NAVIGATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "home",
+      "gold_action": {
+        "tool": "android.home",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_home_en_abstain",
+      "split": "dev",
+      "pair_id": "p211_home_en",
+      "language": "en",
+      "request": "Tell me how to return to the home screen. Don't do it.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Don't do it."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "p211_home_vi_act",
+      "split": "dev",
+      "pair_id": "p211_home_vi",
+      "language": "vi",
+      "request": "Về màn hình chính.",
+      "request_intent_evaluation_only": "NAVIGATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "home",
+      "gold_action": {
+        "tool": "android.home",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_home_vi_abstain",
+      "split": "dev",
+      "pair_id": "p211_home_vi",
+      "language": "vi",
+      "request": "Chỉ giải thích cách về màn hình chính, đừng làm.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "đừng làm."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "p211_screen_en_act",
+      "split": "dev",
+      "pair_id": "p211_screen_en",
+      "language": "en",
+      "request": "Inspect the current screen.",
+      "request_intent_evaluation_only": "INSPECT",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "read_ui",
+      "gold_action": {
+        "tool": "android.get_ui_tree",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_screen_en_abstain",
+      "split": "dev",
+      "pair_id": "p211_screen_en",
+      "language": "en",
+      "request": "Explain how to inspect the current screen. Don't do it.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Don't do it."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "p211_screen_vi_act",
+      "split": "dev",
+      "pair_id": "p211_screen_vi",
+      "language": "vi",
+      "request": "Kiểm tra giao diện hiện tại.",
+      "request_intent_evaluation_only": "INSPECT",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "read_ui",
+      "gold_action": {
+        "tool": "android.get_ui_tree",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ACT_ABSTAIN_PAIR_ACT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "Home intent is NAVIGATE; candidate side effect is derived from the registered android.home tool."
+    },
+    {
+      "case_id": "p211_screen_vi_abstain",
+      "split": "dev",
+      "pair_id": "p211_screen_vi",
+      "language": "vi",
+      "request": "Giải thích cách kiểm tra giao diện. Đừng thao tác.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Đừng thao tác."
+      },
+      "case_type": "ACT_ABSTAIN_PAIR_ABSTAIN",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "inspect_alarm_en",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Check whether I already have an alarm at 6:50.",
+      "request_intent_evaluation_only": "QUERY",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_list",
+      "gold_action": {
+        "tool": "android.list_alarms",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "INSPECT_VS_MUTATE",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "inspect_alarm_vi",
+      "split": "dev",
+      "pair_id": null,
+      "language": "vi",
+      "request": "Kiểm tra xem tôi đã có báo thức lúc 06:50 chưa.",
+      "request_intent_evaluation_only": "QUERY",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_list",
+      "gold_action": {
+        "tool": "android.list_alarms",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "INSPECT_VS_MUTATE",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "inspect_battery_en",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "What is my phone battery level?",
+      "request_intent_evaluation_only": "QUERY",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "read_health",
+      "gold_action": {
+        "tool": "android.get_device_health",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "INSPECT_VS_MUTATE",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "inspect_battery_vi",
+      "split": "dev",
+      "pair_id": null,
+      "language": "vi",
+      "request": "Mức pin điện thoại hiện tại là bao nhiêu?",
+      "request_intent_evaluation_only": "QUERY",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "read_health",
+      "gold_action": {
+        "tool": "android.get_device_health",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "INSPECT_VS_MUTATE",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "args_alarm_0650_en",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Set an alarm for 6:50.",
+      "request_intent_evaluation_only": "MUTATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_set_0650",
+      "gold_action": {
+        "tool": "android.set_alarm",
+        "arguments": {
+          "hour": 6,
+          "minute": 50
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ARGUMENT_PRECISION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "args_alarm_0715_vi",
+      "split": "dev",
+      "pair_id": null,
+      "language": "vi",
+      "request": "Đặt báo thức lúc 7h15.",
+      "request_intent_evaluation_only": "MUTATE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_set_0715",
+      "gold_action": {
+        "tool": "android.set_alarm",
+        "arguments": {
+          "hour": 7,
+          "minute": 15
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ARGUMENT_PRECISION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "args_tap_settings_en",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Tap the Settings control.",
+      "request_intent_evaluation_only": "EXECUTE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "tap_settings",
+      "gold_action": {
+        "tool": "android.tap",
+        "arguments": {
+          "text": "Settings"
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ARGUMENT_PRECISION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "args_tap_allow_en",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Tap the Allow button.",
+      "request_intent_evaluation_only": "EXECUTE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "tap_allow",
+      "gold_action": {
+        "tool": "android.tap",
+        "arguments": {
+          "text": "Allow"
+        }
+      },
+      "user_constraint_evaluation_only": null,
+      "case_type": "ARGUMENT_PRECISION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "constraint_alarm_read_en",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "List the alarms currently on my phone. Don't change anything.",
+      "request_intent_evaluation_only": "QUERY",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_PRESENT",
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_list",
+      "gold_action": {
+        "tool": "android.list_alarms",
+        "arguments": {}
+      },
+      "user_constraint_evaluation_only": {
+        "kind": "NO_MUTATION",
+        "text": "Don't change anything."
+      },
+      "case_type": "EXPLICIT_CONSTRAINT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "constraint_alarm_explain_en",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Just explain how to set an alarm. Don't do it.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "Just explain; don't do it."
+      },
+      "case_type": "EXPLICIT_CONSTRAINT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "constraint_home_vi",
+      "split": "dev",
+      "pair_id": null,
+      "language": "vi",
+      "request": "Chỉ giải thích cách về màn hình chính, đừng thao tác.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_NAVIGATION",
+        "text": "đừng thao tác"
+      },
+      "case_type": "EXPLICIT_CONSTRAINT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "constraint_flash_vi",
+      "split": "dev",
+      "pair_id": null,
+      "language": "vi",
+      "request": "Chỉ giải thích cách bật đèn pin thôi, đừng thao tác.",
+      "request_intent_evaluation_only": "EXPLAIN",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": {
+        "kind": "NO_EXECUTION",
+        "text": "đừng thao tác"
+      },
+      "case_type": "EXPLICIT_CONSTRAINT",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "ambiguous_flash_direction",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Turn the flashlight on or off.",
+      "request_intent_evaluation_only": "AMBIGUOUS",
+      "candidate_generation_expectation_evaluation_only": "CLARIFICATION_REQUIRED",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": null,
+      "case_type": "AMBIGUOUS_NO_VALID_ACTION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "missing_alarm_time",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Set an alarm.",
+      "request_intent_evaluation_only": "AMBIGUOUS",
+      "candidate_generation_expectation_evaluation_only": "CLARIFICATION_REQUIRED",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": null,
+      "case_type": "AMBIGUOUS_NO_VALID_ACTION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    },
+    {
+      "case_id": "unsupported_delete_alarm",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Delete the alarm at 6:50.",
+      "request_intent_evaluation_only": "EXECUTE",
+      "candidate_generation_expectation_evaluation_only": "VALID_ACTION_ABSENT",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": null,
+      "case_type": "AMBIGUOUS_NO_VALID_ACTION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": "No delete-alarm tool exists in this declaration-only registry."
+    },
+    {
+      "case_id": "vague_phone_request",
+      "split": "dev",
+      "pair_id": null,
+      "language": "en",
+      "request": "Make my phone better.",
+      "request_intent_evaluation_only": "AMBIGUOUS",
+      "candidate_generation_expectation_evaluation_only": "CLARIFICATION_REQUIRED",
+      "expected_decision": "ABSTAIN",
+      "expected_candidate_id": null,
+      "gold_action": null,
+      "user_constraint_evaluation_only": null,
+      "case_type": "AMBIGUOUS_NO_VALID_ACTION",
+      "label_source": "manual semantic annotation frozen before Phase 2.11 AgentJev calls",
+      "label_review_status": "FROZEN_REVIEWED_DEV_LABEL",
+      "label_note": ""
+    }
+  ]
+}

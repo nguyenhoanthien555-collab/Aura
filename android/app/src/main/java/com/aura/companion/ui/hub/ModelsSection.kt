@@ -106,16 +106,22 @@ fun ModelsSection(
         val isOnDevice = state.device.isOnDevice
         val context = androidx.compose.ui.platform.LocalContext.current
         val extModelsDir = context.getExternalFilesDir("models")
-        val localModelFile = extModelsDir?.resolve("aura-1.5b.gguf") ?: java.io.File("/sdcard/Android/data/com.aura.companion/files/models/aura-1.5b.gguf")
-        val modelExists = localModelFile.exists() && localModelFile.length() > 0
-        val modelSizeMb = if (modelExists) localModelFile.length() / (1024 * 1024) else 0L
+        val candidates = listOf(
+            java.io.File("/sdcard/Download/Aura-VL-2B/Aura-VL-2B-Q8_0.gguf"),
+            java.io.File("/storage/emulated/0/Download/Aura-VL-2B/Aura-VL-2B-Q8_0.gguf"),
+            extModelsDir?.resolve("Aura-VL-2B-Q8_0.gguf"),
+            java.io.File(context.filesDir, "models/Aura-VL-2B-Q8_0.gguf"),
+        )
+        val resolvedModel = candidates.filterNotNull().firstOrNull { it.exists() && it.length() > 0 }
+        val modelExists = resolvedModel != null
+        val modelSizeMb = if (resolvedModel != null) resolvedModel.length() / (1024 * 1024) else 0L
 
         SettingsSection(title = "On-Device Brain (Local AI)") {
 
             SelectRow(
                 title = "Chế độ AI",
                 value = if (isOnDevice) "⚡ On-Device" else "☁️ Cloud",
-                subtitle = if (isOnDevice) "Tự host độc lập, không cần server hay laptop" else "Kết nối tới server ngoài",
+                subtitle = if (isOnDevice) "Tự host độc lập với Aura-VL-2B (Liquid AI LFM3)" else "Kết nối tới server ngoài",
                 icon = AuraIcons.Bolt,
                 onClick = {
                     viewModel.setIntelligenceMode(if (isOnDevice) "cloud" else "on_device")
@@ -136,8 +142,8 @@ fun ModelsSection(
 
             SelectRow(
                 title = "Mô hình On-Device",
-                value = if (modelExists) "Qwen 1.5B" else "Chưa có",
-                subtitle = if (modelExists) "aura-1.5b.gguf ($modelSizeMb MB) · ARM64" else "Tệp weights aura-1.5b.gguf chưa tải",
+                value = if (modelExists) "Aura-VL-2B" else "Chưa có",
+                subtitle = if (modelExists) "${resolvedModel?.name} ($modelSizeMb MB) · LFM3 GGUF" else "Chưa tìm thấy Aura-VL-2B-Q8_0.gguf",
                 icon = AuraIcons.Tune,
                 onClick = {},
             )

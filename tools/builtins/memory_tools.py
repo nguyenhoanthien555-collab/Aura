@@ -10,6 +10,12 @@ from typing import Optional
 from core.logger import logger
 from memory.profile import ProfileStore, normalise_key
 from memory.sanitizer import SensitiveDataSanitizer
+from core.action_intent import (
+    ActionEffect,
+    CapabilitySemantics,
+    IntentDomain,
+    IntentOperation,
+)
 from tools.base import Parameter, SideEffect, Tool, ToolResult, ToolRisk, fail, ok
 
 
@@ -26,6 +32,13 @@ class RememberFactTool(Tool):
     risk = ToolRisk.SAFE
     side_effect = SideEffect.IDEMPOTENT
     capability = "memory.remember"
+    action_semantics = CapabilitySemantics(
+        domain=IntentDomain.MEMORY,
+        operation=IntentOperation.CREATE,
+        effect=ActionEffect.MUTATION,
+        target="user_fact",
+        argument_bindings=(("key", "key"), ("value", "value")),
+    )
 
     parameters = (
         Parameter(
@@ -100,6 +113,13 @@ class ForgetFactTool(Tool):
     risk = ToolRisk.SAFE
     side_effect = SideEffect.IDEMPOTENT
     capability = "memory.forget"
+    action_semantics = CapabilitySemantics(
+        domain=IntentDomain.MEMORY,
+        operation=IntentOperation.DELETE,
+        effect=ActionEffect.MUTATION,
+        target="user_fact",
+        argument_bindings=(("key", "key"),),
+    )
 
     parameters = (
         Parameter(

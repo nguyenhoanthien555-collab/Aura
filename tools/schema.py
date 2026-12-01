@@ -161,7 +161,7 @@ def tool_definition(tool: ToolProtocol) -> dict:
     This is the export format; no other module re-derives it.
     """
 
-    return {
+    definition = {
         "name": function_name(tool),
         "description": getattr(tool, "description", "") or "",
         "input_schema": to_json_schema(tool),
@@ -174,6 +174,11 @@ def tool_definition(tool: ToolProtocol) -> dict:
         "timeout": getattr(tool, "timeout", None),
         "version": getattr(tool, "version", "1.0") or "1.0",
     }
+
+    semantics = getattr(tool, "action_semantics", None)
+    if semantics is not None and callable(getattr(semantics, "as_dict", None)):
+        definition["action_semantics"] = semantics.as_dict()
+    return definition
 
 
 def mcp_export(tools: list[ToolProtocol]) -> list[dict]:

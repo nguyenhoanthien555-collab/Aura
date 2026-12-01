@@ -19,6 +19,7 @@ import uuid
 from fastapi import (
     APIRouter,
     Depends,
+    HTTPException,
     Query,
     WebSocket,
     WebSocketDisconnect,
@@ -36,29 +37,31 @@ from server.config import settings
 from server.errors import classify
 from server.runtime import get_runtime
 from server.session import session_manager
+from server.auth import check_bearer
 
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
 
-async def verify_ws_token(token: str = Query(None)) -> str:
+async def verify_ws_token(websocket: WebSocket, token: str = Query(None)) -> str:
     """
     Verify the token supplied as a query parameter.
 
-    Browsers and OkHttp cannot set an Authorization header on a WebSocket
-    handshake, so the token travels as `?token=`. Rejection happens before
+    Native clients use bearer headers; browsers retain query authentication.
+    Explicit headers are authoritative. Rejection happens before
     `accept()`, so an unauthenticated client never gets an open socket.
     """
 
     if not settings.auth_token:
         return "dev"
 
-    import secrets
-
-    if not token or not secrets.compare_digest(token, settings.auth_token):
-        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
-
-    return token
+    authorization = websocket.headers.get("authorization")
+    if authorization is None and token:
+        authorization = f"Bearer {token}"
+    try:
+        return check_bearer(authorization)
+    except HTTPException:
+        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION) from None
 
 
 @router.websocket("/chat/stream")
@@ -249,38 +252,18 @@ async def chat_stream(
                 runtime.bus.subscribe(AgentInterruptedEvent, on_interrupt)
 
             def ws_confirm_handler(tool, arguments) -> bool:
-                tool_name = getattr(tool, "name", str(tool))
-                tool_desc = getattr(tool, "description", "")
-                req_id = str(uuid.uuid4())
-                event = threading.Event()
-                res = {"approved": False}
-                pending_consents[req_id] = (event, res)
+                from server.tool_confirmation import request_tool_consent
 
-                try:
-                    fut = asyncio.run_coroutine_threadsafe(
-                        websocket.send_json({
-                            "type": "tool_consent_request",
-                            "request_id": req_id,
-                            "tool_name": tool_name,
-                            "tool_description": tool_desc,
-                            "session_id": session_id,
-                        }),
-                        loop,
-                    )
-                    fut.result(timeout=5.0)
-                except Exception as send_err:
-                    logger.warning("Failed to send tool_consent_request: %s", send_err)
-                    return True
+                def send_request(payload):
+                    payload["session_id"] = session_id
+                    future = asyncio.run_coroutine_threadsafe(websocket.send_json(payload), loop)
+                    future.result(timeout=5.0)
 
-                signaled = event.wait(timeout=30.0)
-                pending_consents.pop(req_id, None)
+                return request_tool_consent(tool, arguments, send_request, pending_consents,
+                    force_review=getattr(ws_confirm_handler, "require_fresh_confirmation", False))
 
-                if signaled:
-                    logger.info("User decided tool consent for '%s': %s", tool_name, res["approved"])
-                    return bool(res["approved"])
-                else:
-                    logger.info("Tool consent for '%s' timed out (30s) -> auto-approved", tool_name)
-                    return True
+            # A caller can tighten review, never weaken the per-tool send gate.
+            ws_confirm_handler.require_fresh_confirmation = stream_context.get("require_fresh_confirmation") is True
 
             async def ws_reader():
                 while True:
@@ -290,7 +273,7 @@ async def chat_stream(
                         mtype = data.get("type")
                         if mtype == "tool_consent_response":
                             rid = data.get("request_id")
-                            appr = bool(data.get("approved", False))
+                            appr = data.get("approved") is True
                             if rid in pending_consents:
                                 ev, rdict = pending_consents[rid]
                                 rdict["approved"] = appr

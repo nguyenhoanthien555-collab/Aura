@@ -753,8 +753,8 @@ def test_21_rehydrated_tool_executes(sqlite_session_factory):
     assert res.output == "21"
 
 
-def test_22_api_agent_intent_endpoint_e2e(sqlite_session_factory):
-    """TEST 22: POST /api/agent/intent end-to-end via FastAPI TestClient."""
+def test_22_api_agent_intent_rejects_untyped_model_tool_output(sqlite_session_factory):
+    """Natural-language API requests cannot use legacy model-authored calls."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from server.auth import verify_token
@@ -798,7 +798,8 @@ def test_22_api_agent_intent_endpoint_e2e(sqlite_session_factory):
         })
         assert resp.status_code == 200
         data = resp.json()
-        assert data["status"] == "completed"
-        assert data["grounded"] is True
-        assert "55" in data["reply"]
-        assert data["tool_calls"] == 1
+        assert data["status"] == "failed"
+        assert data["grounded"] is False
+        assert data["tool_calls"] == 0
+        assert test_runtime.action_decision is not None
+        assert mock_agent_llm.call_count == 0

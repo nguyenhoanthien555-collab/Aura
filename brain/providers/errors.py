@@ -93,3 +93,46 @@ class ProviderTimeoutError(ProviderUnavailableError):
     """A model inference request timed out before receiving a response."""
 
 
+def classify_provider_error(error: Exception) -> dict:
+    """Sanitized shared diagnostics; never expose bodies, URLs or exception text."""
+    import json
+    from urllib.error import URLError
+    status, current, chain = None, error, []
+    for _ in range(8):
+        if current is None or any(current is item for item in chain):
+            break
+        chain.append(current)
+        code = (getattr(current, "code", None) or getattr(current, "status_code", None)
+                or getattr(current, "http_status", None))
+        if type(code) is int and status is None:
+            status = code
+        reason = getattr(current, "reason", None)
+        current = (getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+                   or (reason if isinstance(reason, BaseException) else None))
+    def contains(types):
+        return any(isinstance(item, types) for item in chain)
+    category = "provider_request_failed"
+    if contains(CapabilityUnavailableError):
+        category = "image_or_native_tools_unsupported"
+    elif contains((json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError)):
+        category = "malformed_response"
+    elif contains((ProviderTimeoutError, TimeoutError)):
+        category = "timeout"
+    elif contains((URLError, ConnectionError, OSError)):
+        category = "connection"
+    if contains(ProviderAuthError) or status in (401, 403):
+        category = "authentication"
+    if contains(ProviderRateLimitError) or status == 429:
+        category = "quota_or_rate_limit"
+    if status == 404:
+        category = "model_or_endpoint_not_found"
+    if status == 400:
+        category = "provider_rejected_request"
+    if isinstance(status, int) and status >= 500:
+        category = "provider_unavailable"
+    result = {"error": category, "http_status": status}
+    if any(getattr(item, "signature_rejected", False) is True for item in chain):
+        result["signature_rejected"] = True
+    return result
+
+

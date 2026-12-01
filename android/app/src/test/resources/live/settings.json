@@ -1,6 +1,9 @@
 {
   "configurable": [
     "llm.anthropic_model",
+    "llm.antigravity_effort",
+    "llm.antigravity_model",
+    "llm.antigravity_path",
     "llm.cerebras_model",
     "llm.chatgpt_model",
     "llm.chatgpt_web_base_url",
@@ -22,6 +25,7 @@
     "llm.task_models.long_context",
     "llm.task_models.reasoning",
     "llm.task_models.tool_planning",
+    "llm.task_models.vision",
     "llm.temperature",
     "llm.timeout",
     "llm.xai_model",
@@ -85,6 +89,9 @@
     },
     "llm": {
       "anthropic_model": "claude-sonnet-5",
+      "antigravity_effort": "low",
+      "antigravity_model": "gemini-3.8-flash-low",
+      "antigravity_path": "",
       "cerebras_model": "llama-3.3-70b",
       "chatgpt_model": "gpt-4o",
       "chatgpt_web_base_url": "",
@@ -105,7 +112,7 @@
       "max_output_tokens": 2048,
       "mistral_model": "mistral-small-latest",
       "openai_model": "gpt-5.1",
-      "provider": "chatgpt_web",
+      "provider": "antigravity",
       "qwen_model": "qwen-plus",
       "task_models": {
         "coding": "",

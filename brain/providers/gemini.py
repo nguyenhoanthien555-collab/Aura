@@ -302,6 +302,10 @@ class GeminiProvider(BaseProvider):
         }
         if self.temperature is not None:
             payload["temperature"] = self.temperature
+        if self.thinking_level:
+            # Match the existing configured thinking level on the native-tool
+            # endpoint too; otherwise it silently uses the model's default.
+            payload["reasoning_effort"] = self.thinking_level
 
         headers = {
             "Content-Type": "application/json",
@@ -322,6 +326,7 @@ class GeminiProvider(BaseProvider):
                 return extract_turn(data["choices"][0]["message"])
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8", "replace")
+            e.signature_rejected = e.code == 400 and ("thought_signature" in error_body.lower() or "thought signature" in error_body.lower())
             logger.debug("Gemini HTTP Error %s: %s", e.code, error_body)
             self._raise_cloud_error(e)
         except Exception as error:

@@ -12,8 +12,14 @@ Gated behind permission checks (SEND_SMS, READ_SMS, READ_CALENDAR, WRITE_CALENDA
 """
 
 from core.logger import logger
+from core.action_intent import ActionEffect, CapabilitySemantics, IntentDomain, IntentOperation
 from core.capabilities import health, permissions, registry as capability_registry
 from core.capabilities.models import Capability
+from core.capabilities.readiness import (
+    CapabilityDependency,
+    CapabilityExecutionMode,
+    DependencyKind,
+)
 from tools.base import Parameter, ToolResult, ToolRisk
 from tools.outcome import SideEffect, ToolStatus
 from tools.providers.android_bridge import DeviceBridge
@@ -24,7 +30,13 @@ from tools.registry import ToolRegistry
 
 class SendSMS(_Mutation):
     name = "android.send_sms"
+    confirm_each_call = True
     capability = "android.sms"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.MESSAGING, IntentOperation.SEND, ActionEffect.COMMUNICATION,
+        target="recipient", argument_bindings=(("recipient", "recipient"), ("message", "message")),
+        confirmation_required=True, verification_required=True,
+    )
     description = (
         "Send an SMS text message to a specified recipient phone number. "
         "Mutating action requiring explicit operator confirmation."
@@ -46,6 +58,10 @@ class SendSMS(_Mutation):
 class ReadSMS(_Read):
     name = "android.read_sms"
     capability = "android.sms"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.MESSAGING, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="messages", argument_bindings=(("limit", "limit"), ("query", "query")),
+    )
     description = (
         "Read recent SMS text messages from the device inbox, "
         "optionally filtered by a search query or sender number."
@@ -69,6 +85,13 @@ class ReadSMS(_Read):
 class CreateCalendarEvent(_Mutation):
     name = "android.create_calendar_event"
     capability = "android.calendar"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.CALENDAR, IntentOperation.CREATE, ActionEffect.MUTATION,
+        target="event",
+        argument_bindings=(("title", "title"), ("start_time", "start_time"),
+                           ("end_time", "end_time"), ("description", "description")),
+        confirmation_required=True, verification_required=True,
+    )
     description = (
         "Schedule and create a new event in the device calendar. "
         "Mutating action requiring explicit operator confirmation."
@@ -102,6 +125,10 @@ class CreateCalendarEvent(_Mutation):
 class ListCalendarEvents(_Read):
     name = "android.list_calendar_events"
     capability = "android.calendar"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.CALENDAR, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="events", argument_bindings=(("start_date", "start_date"), ("limit", "limit")),
+    )
     description = (
         "List scheduled calendar events from the device, "
         "optionally starting from a specified date."
@@ -125,6 +152,10 @@ class ListCalendarEvents(_Read):
 class SearchContacts(_Read):
     name = "android.search_contacts"
     capability = "android.contacts"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.CONTACT, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="contacts", argument_bindings=(("query", "query"), ("limit", "limit")),
+    )
     description = (
         "Search device contacts and address book by name, phone number, or email address."
     )
@@ -143,9 +174,96 @@ class SearchContacts(_Read):
     )
 
 
+class ResolveContact(_Read):
+    name = "android.resolve_contact"
+    capability = "android.contact_resolve"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.CONTACT, IntentOperation.RESOLVE, ActionEffect.READ_ONLY,
+        target="contact", argument_bindings=(("reference", "reference"),),
+    )
+    readiness_dependencies = (
+        CapabilityDependency(DependencyKind.PERMISSION, "android.permission.READ_CONTACTS"),
+    )
+    description = (
+        "Resolve an exact normalized contact display name to an observed device contact. "
+        "Ambiguous names or multiple phone numbers are returned as ambiguous; no number is guessed."
+    )
+    parameters = (Parameter(name="reference", description="Exact human contact display name."),)
+
+
+class GetNetworkState(_Read):
+    name = "android.get_network_state"
+    capability = "android.network_state"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.NETWORK, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="connectivity",
+    )
+    readiness_dependencies = (
+        CapabilityDependency(DependencyKind.PERMISSION, "android.permission.ACCESS_NETWORK_STATE"),
+        CapabilityDependency(DependencyKind.SERVICE, "connectivity"),
+    )
+    description = "Observe current network connectivity and validated internet availability without exposing network identifiers."
+    parameters = ()
+
+
+class GetWifiState(_Read):
+    name = "android.get_wifi_state"
+    capability = "android.wifi_state"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.WIFI, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="wifi_state",
+    )
+    readiness_dependencies = (
+        CapabilityDependency(DependencyKind.PERMISSION, "android.permission.ACCESS_WIFI_STATE"),
+        CapabilityDependency(DependencyKind.FEATURE, "android.hardware.wifi"),
+        CapabilityDependency(DependencyKind.SERVICE, "wifi"),
+    )
+    description = "Observe whether Wi-Fi is enabled using Android system state; does not change Wi-Fi settings."
+    parameters = ()
+
+
+class GetBluetoothState(_Read):
+    name = "android.get_bluetooth_state"
+    capability = "android.bluetooth_state"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.BLUETOOTH, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="bluetooth_state",
+    )
+    readiness_dependencies = (
+        CapabilityDependency(DependencyKind.FEATURE, "android.hardware.bluetooth"),
+        CapabilityDependency(DependencyKind.SERVICE, "bluetooth"),
+        CapabilityDependency(
+            DependencyKind.PERMISSION,
+            "android.permission.BLUETOOTH_CONNECT",
+            minimum_api_level=31,
+        ),
+    )
+    description = "Observe Bluetooth adapter state when supported and authorized; does not change Bluetooth settings."
+    parameters = ()
+
+
+class GetAudioState(_Read):
+    name = "android.get_audio_state"
+    capability = "android.audio_state"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.AUDIO, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="audio_state",
+    )
+    readiness_dependencies = (CapabilityDependency(DependencyKind.SERVICE, "audio"),)
+    description = "Observe audio volume and ringer state without changing device audio settings."
+    parameters = ()
+
+
 class SetAlarm(_Mutation):
     name = "android.set_alarm"
     capability = "android.alarm"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.ALARM, IntentOperation.CREATE, ActionEffect.MUTATION,
+        target="alarm",
+        argument_bindings=(("hour", "hour"), ("minute", "minute"),
+                           ("label", "label"), ("repeat_days", "repeat_days")),
+        verification_required=True,
+    )
     risk = ToolRisk.SAFE
     description = (
         "Set or schedule an alarm on the user's Android phone with hour, minute, and optional label. "
@@ -180,6 +298,10 @@ class SetAlarm(_Mutation):
 class ListAlarms(_Read):
     name = "android.list_alarms"
     capability = "android.alarm"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.ALARM, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="alarm",
+    )
     description = (
         "List all alarms currently configured on the user's Android phone."
     )
@@ -189,6 +311,11 @@ class ListAlarms(_Read):
 class CancelAlarm(_Mutation):
     name = "android.cancel_alarm"
     capability = "android.alarm"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.ALARM, IntentOperation.DELETE, ActionEffect.MUTATION,
+        target="alarm", argument_bindings=(("alarm_id", "alarm_id"),),
+        verification_required=True,
+    )
     risk = ToolRisk.SAFE
     description = (
         "Cancel or remove a scheduled alarm by its unique alarm ID."
@@ -205,6 +332,10 @@ class CancelAlarm(_Mutation):
 class AndroidSetClipboard(_Mutation):
     name = "android.set_clipboard"
     capability = "android.clipboard"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.DEVICE, IntentOperation.CHANGE, ActionEffect.MUTATION,
+        target="clipboard", argument_bindings=(("text", "text"),),
+    )
     risk = ToolRisk.SAFE
     side_effect = SideEffect.IDEMPOTENT
     description = (
@@ -223,6 +354,10 @@ class AndroidSetClipboard(_Mutation):
 class AndroidGetClipboard(_Read):
     name = "android.get_clipboard"
     capability = "android.clipboard"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.DEVICE, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="clipboard",
+    )
     description = (
         "Read the current text content from the Android device clipboard."
     )
@@ -232,6 +367,15 @@ class AndroidGetClipboard(_Read):
 class ToggleFlashlight(_Mutation):
     name = "android.toggle_flashlight"
     capability = "android.flashlight"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.FLASHLIGHT, IntentOperation.ENABLE, ActionEffect.MUTATION,
+        target="flashlight",
+        operation_aliases=(IntentOperation.DISABLE,),
+        operation_argument_values=(
+            (IntentOperation.ENABLE, "enabled", True),
+            (IntentOperation.DISABLE, "enabled", False),
+        ),
+    )
     risk = ToolRisk.SAFE
     side_effect = SideEffect.IDEMPOTENT
     description = (
@@ -250,6 +394,10 @@ class ToggleFlashlight(_Mutation):
 class GetDeviceHealth(_Read):
     name = "android.get_device_health"
     capability = "android.device_health"
+    action_semantics = CapabilitySemantics(
+        IntentDomain.DEVICE, IntentOperation.READ, ActionEffect.READ_ONLY,
+        target="device_health",
+    )
     risk = ToolRisk.SAFE
     side_effect = SideEffect.READ_ONLY
     description = (
@@ -257,6 +405,44 @@ class GetDeviceHealth(_Read):
         "(battery %, charging state, temperature, RAM usage, and storage free/total)."
     )
     parameters = ()
+
+
+class PrepareNotificationReply(_Mutation):
+    name = "android.notification.prepare_reply"
+    capability = "android.notification_reply_prepare"
+    risk = ToolRisk.SENSITIVE
+    action_semantics = CapabilitySemantics(
+        IntentDomain.MESSAGING, IntentOperation.CREATE, ActionEffect.MUTATION,
+        target="notification_reply_draft",
+        argument_bindings=(("notification_id", "notification_id"), ("message", "message")),
+    )
+    description = (
+        "Prepare an in-memory reply draft for an observed Zalo/Messenger/SMS notification. "
+        "Use the exact notification_id from android.notification.observe. Returns the exact "
+        "recipient, package, body, draft_id and fingerprint for review; sends nothing. "
+        "Requires explicitly enabled notification content access on the phone."
+    )
+    parameters = (Parameter(name="notification_id", description="Exact observed notification ID."),
+                  Parameter(name="message", description="Exact reply body to review, at most 4000 characters."))
+
+
+class SendNotificationReply(_Mutation):
+    name = "android.notification.send_reply"
+    capability = "android.notification_reply_send"
+    confirm_each_call = True
+    action_semantics = CapabilitySemantics(
+        IntentDomain.MESSAGING, IntentOperation.SEND, ActionEffect.COMMUNICATION,
+        target="notification_reply_draft",
+        argument_bindings=tuple((key, key) for key in ("draft_id", "fingerprint", "package_name", "recipient", "message")),
+        confirmation_required=True, verification_required=True,
+    )
+    description = (
+        "Submit a prepared Zalo/Messenger/SMS notification reply only after a fresh explicit Send decision. "
+        "Pass all exact fields from prepare_reply unchanged. Expired, replaced or consumed drafts are refused. "
+        "Submission through Android RemoteInput is not a delivery receipt. Never automatically retry an unknown result."
+    )
+    parameters = tuple(Parameter(name=key, description="Exact reviewed draft field: " + key)
+                       for key in ("draft_id", "fingerprint", "package_name", "recipient", "message"))
 
 
 class AndroidTaskProvider(CapabilityProvider):
@@ -273,6 +459,11 @@ class AndroidTaskProvider(CapabilityProvider):
         CreateCalendarEvent,
         ListCalendarEvents,
         SearchContacts,
+        ResolveContact,
+        GetNetworkState,
+        GetWifiState,
+        GetBluetoothState,
+        GetAudioState,
         SetAlarm,
         ListAlarms,
         CancelAlarm,
@@ -280,12 +471,19 @@ class AndroidTaskProvider(CapabilityProvider):
         AndroidGetClipboard,
         ToggleFlashlight,
         GetDeviceHealth,
+        PrepareNotificationReply,
+        SendNotificationReply,
     )
 
     _CAPABILITY_NAMES = {
         "android.sms": "Android SMS Messaging",
         "android.calendar": "Android Calendar Management",
         "android.contacts": "Android Contacts Search",
+        "android.contact_resolve": "Android Exact Contact Resolution",
+        "android.network_state": "Android Network State",
+        "android.wifi_state": "Android Wi-Fi State",
+        "android.bluetooth_state": "Android Bluetooth State",
+        "android.audio_state": "Android Audio State",
         "android.alarm": "Android Cyber Alarm System",
         "android.clipboard": "Android Clipboard Sync",
         "android.flashlight": "Android Flashlight Control",
@@ -296,6 +494,11 @@ class AndroidTaskProvider(CapabilityProvider):
         "android.sms": ["sms", "text", "message", "send", "inbox", "tin nhắn"],
         "android.calendar": ["calendar", "event", "schedule", "meeting", "reminder", "lịch", "cuộc hẹn"],
         "android.contacts": ["contact", "person", "phone", "number", "email", "address", "danh bạ"],
+        "android.contact_resolve": ["resolve contact", "exact contact", "contact identity", "find contact", "liên hệ", "danh bạ"],
+        "android.network_state": ["network", "connectivity", "internet", "mạng", "kết nối"],
+        "android.wifi_state": ["wifi", "wi-fi", "wireless network", "wifi state", "trạng thái wifi"],
+        "android.bluetooth_state": ["bluetooth", "bluetooth state", "trạng thái bluetooth"],
+        "android.audio_state": ["volume", "audio", "ringer", "âm lượng", "chuông"],
         "android.alarm": ["alarm", "wake", "wake up", "timer", "báo thức", "đánh thức", "gọi dậy", "hẹn giờ"],
         "android.clipboard": ["clipboard", "copy", "paste", "clip", "khay nhớ tạm", "sao chép", "dán"],
         "android.flashlight": ["flashlight", "torch", "light", "flash", "đèn pin", "soi đèn", "đèn"],
@@ -303,9 +506,14 @@ class AndroidTaskProvider(CapabilityProvider):
     }
 
     _CAPABILITY_PERMISSIONS = {
+        "android.notification_reply_prepare": ["aura.permission.NOTIFICATION_ACCESS"],
+        "android.notification_reply_send": ["aura.permission.NOTIFICATION_ACCESS"],
         "android.sms": ["android.permission.SEND_SMS", "android.permission.READ_SMS"],
         "android.calendar": ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"],
         "android.contacts": ["android.permission.READ_CONTACTS"],
+        "android.contact_resolve": ["android.permission.READ_CONTACTS"],
+        "android.network_state": ["android.permission.ACCESS_NETWORK_STATE"],
+        "android.wifi_state": ["android.permission.ACCESS_WIFI_STATE"],
         "android.alarm": [],
         "android.clipboard": [],
         "android.flashlight": [],
@@ -377,6 +585,8 @@ class AndroidTaskProvider(CapabilityProvider):
                 "healthy": bool(capability_status.get("healthy", status.get("healthy", False))),
                 "state": capability_status.get("state", status.get("state", "UNKNOWN")),
                 "reason": capability_status.get("reason", status.get("reason", "")),
+                "readiness": capability_status.get("readiness"),
+                "device_context": status.get("device_context"),
             }
         return {
             "healthy": bool(status.get("healthy", False)),
@@ -389,6 +599,8 @@ class AndroidTaskProvider(CapabilityProvider):
         for tool_cls in self.TOOLS:
             cap_id = tool_cls.capability
             required = self._CAPABILITY_PERMISSIONS.get(cap_id, [])
+            semantics = getattr(tool_cls, "action_semantics", None)
+            effect = getattr(semantics, "effect", None)
             cap = Capability(
                 capability_id=cap_id,
                 name=self._CAPABILITY_NAMES.get(cap_id, cap_id),
@@ -397,11 +609,26 @@ class AndroidTaskProvider(CapabilityProvider):
                 required_permissions=required,
                 required_dependencies=["android.companion"],
                 availability_state="UNKNOWN",
+                readiness_dependencies=list(getattr(tool_cls, "readiness_dependencies", ())),
+                execution_mode=(
+                    getattr(tool_cls, "capability_execution_mode", None)
+                    or (
+                        CapabilityExecutionMode.READ_ONLY
+                        if semantics is None or getattr(effect, "value", None) == "read_only"
+                        else CapabilityExecutionMode.DIRECT
+                    )
+                ),
                 discovery_metadata={
                     "implemented": True,
                     "source": "AndroidTaskProvider",
                     "tool": tool_cls.name,
                     "keywords": self._CAPABILITY_KEYWORDS.get(cap_id, []),
+                    "readiness_managed": bool(
+                        getattr(tool_cls, "readiness_dependencies", ())
+                        or getattr(tool_cls, "readiness_managed", False)
+                        or getattr(tool_cls, "capability_execution_mode", None)
+                        is CapabilityExecutionMode.USER_MEDIATED
+                    ),
                 },
             )
             capability_registry.register(cap)
@@ -448,4 +675,3 @@ __all__ = [
     "ToggleFlashlight",
     "GetDeviceHealth",
 ]
-

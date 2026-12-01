@@ -3,12 +3,14 @@ package com.aura.companion.data.remote
 import com.aura.companion.data.settings.SettingsProvider
 import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
+import java.io.IOException
 
 /**
  * Builds the HTTP client.
@@ -49,6 +51,10 @@ object ApiFactory {
             .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
             .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            // API endpoints are configured explicitly. A redirect must never
+            // forward a chat/screenshot body or a WebSocket credential.
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -83,14 +89,21 @@ private class AuthInterceptor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
 
-        val token = settings.current.authToken
-
-        if (token.isBlank()) return chain.proceed(chain.request())
-
-        val authorised = chain.request().newBuilder()
-            .header("Authorization", "Bearer $token")
-            .build()
-
-        return chain.proceed(authorised)
+        // Read URL and token together: an old Retrofit request can be queued
+        // while Settings changes to a different Core (or disconnects).
+        val current = settings.current
+        val base = current.serverUrl.toHttpUrlOrNull()
+        val request = chain.request()
+        val url = request.url
+        if (base == null || url.scheme != base.scheme || url.host != base.host ||
+            url.port != base.port || !url.encodedPath.startsWith(
+                base.encodedPath.trimEnd('/') + "/")) {
+            throw IOException("Server configuration changed. Retry the request.")
+        }
+        val authorised = request.newBuilder().removeHeader("Authorization")
+        if (current.authToken.isNotBlank()) {
+            authorised.header("Authorization", "Bearer ${current.authToken}")
+        }
+        return chain.proceed(authorised.build())
     }
 }

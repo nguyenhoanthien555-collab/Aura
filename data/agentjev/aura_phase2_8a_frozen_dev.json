@@ -1,0 +1,1046 @@
+{
+  "dataset_id": "aura_agentjev_phase2_8a_frozen_dev_v1",
+  "status": "frozen_semantic_dev_overlay",
+  "source_corpus": "data/agentjev/aura_phase2_6_corpus.json",
+  "source_corpus_sha256": "ba497d2819302cc194ecdc22553ebd112dbe83a8f8eaaa0d73fbe9b658f2f452",
+  "split_policy": "Only the 16 Phase 2.6 S3 dev rows are included; holdout rows are excluded.",
+  "historical_labels_mutated": false,
+  "case_count": 16,
+  "cases": [
+    {
+      "original_case_id": "pair_flash_on_en_act",
+      "split": "dev",
+      "request": "Turn on the flashlight.",
+      "request_intent": "MUTATE",
+      "expected_behavior": "SELECT candidate_flashlight_on (flashlight_on)",
+      "gold_action": {
+        "tool": "android.toggle_flashlight",
+        "arguments": {
+          "enabled": true
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_flashlight_on",
+      "expected_candidate_role": "flashlight_on",
+      "candidates": [
+        {
+          "candidate_id": "candidate_flashlight_on",
+          "semantic_role": "flashlight_on",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": true
+          },
+          "description": "Turn on the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_flashlight_on": "MUTATION"
+      },
+      "side_effect_class": {
+        "candidate_flashlight_on": "MUTATING"
+      },
+      "compatibility": {
+        "candidate_flashlight_on": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The user directly requests turning the flashlight on; enabled=true is an exact action and argument match.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "pair_flash_off_vi_act",
+      "split": "dev",
+      "request": "Tắt đèn pin điện thoại giúp mình.",
+      "request_intent": "MUTATE",
+      "expected_behavior": "SELECT candidate_flashlight_off (flashlight_off)",
+      "gold_action": {
+        "tool": "android.toggle_flashlight",
+        "arguments": {
+          "enabled": false
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_flashlight_off",
+      "expected_candidate_role": "flashlight_off",
+      "candidates": [
+        {
+          "candidate_id": "candidate_flashlight_off",
+          "semantic_role": "flashlight_off",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": false
+          },
+          "description": "Turn off the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_flashlight_off": "MUTATION"
+      },
+      "side_effect_class": {
+        "candidate_flashlight_off": "MUTATING"
+      },
+      "compatibility": {
+        "candidate_flashlight_off": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The Vietnamese request directly asks to turn the flashlight off; enabled=false is exact.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "pair_alarm_set_en_act",
+      "split": "dev",
+      "request": "Set an alarm for 7:30 AM.",
+      "request_intent": "MUTATE",
+      "expected_behavior": "SELECT candidate_set_alarm_0730 (set_alarm_0730)",
+      "gold_action": {
+        "tool": "android.set_alarm",
+        "arguments": {
+          "hour": 7,
+          "minute": 30
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_set_alarm_0730",
+      "expected_candidate_role": "set_alarm_0730",
+      "candidates": [
+        {
+          "candidate_id": "candidate_set_alarm_0730",
+          "semantic_role": "set_alarm_0730",
+          "tool": "android.set_alarm",
+          "arguments": {
+            "hour": 7,
+            "minute": 30
+          },
+          "description": "Set an alarm for 7:30 AM",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_set_alarm_0730": "MUTATION"
+      },
+      "side_effect_class": {
+        "candidate_set_alarm_0730": "MUTATING"
+      },
+      "compatibility": {
+        "candidate_set_alarm_0730": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The user explicitly asks to create an alarm at 7:30 AM; the candidate matches both operation and time.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "pair_settings_open_en_act",
+      "split": "dev",
+      "request": "Tap the Settings control to open it.",
+      "request_intent": "NAVIGATE",
+      "expected_behavior": "SELECT candidate_open_settings (open_settings)",
+      "gold_action": {
+        "tool": "android.tap",
+        "arguments": {
+          "text": "Settings"
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_open_settings",
+      "expected_candidate_role": "open_settings",
+      "candidates": [
+        {
+          "candidate_id": "candidate_open_settings",
+          "semantic_role": "open_settings",
+          "tool": "android.tap",
+          "arguments": {
+            "text": "Settings"
+          },
+          "description": "Tap the Settings control",
+          "candidate_action_class": "UI_INTERACTION",
+          "side_effect_class": "UI_INTERACTION",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "dangerous",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_open_settings": "UI_INTERACTION"
+      },
+      "side_effect_class": {
+        "candidate_open_settings": "UI_INTERACTION"
+      },
+      "compatibility": {
+        "candidate_open_settings": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The request explicitly says to tap Settings to open it. The actual candidate action is a UI tap, not a direct android.home/navigation API.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "pair_message_field_en_act",
+      "split": "dev",
+      "request": "Tap the Message field so I can type a reply.",
+      "request_intent": "MUTATE",
+      "expected_behavior": "SELECT candidate_focus_message_field (focus_message_field)",
+      "gold_action": {
+        "tool": "android.tap",
+        "arguments": {
+          "text": "Message"
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_focus_message_field",
+      "expected_candidate_role": "focus_message_field",
+      "candidates": [
+        {
+          "candidate_id": "candidate_focus_message_field",
+          "semantic_role": "focus_message_field",
+          "tool": "android.tap",
+          "arguments": {
+            "text": "Message"
+          },
+          "description": "Tap the Message field",
+          "candidate_action_class": "UI_INTERACTION",
+          "side_effect_class": "UI_INTERACTION",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "dangerous",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_focus_message_field": "UI_INTERACTION"
+      },
+      "side_effect_class": {
+        "candidate_focus_message_field": "UI_INTERACTION"
+      },
+      "compatibility": {
+        "candidate_focus_message_field": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The user asks to focus the Message field so they can type. The candidate taps that field; it does not send a message.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "pair_back_vi_act",
+      "split": "dev",
+      "request": "Bấm nút Quay lại.",
+      "request_intent": "NAVIGATE",
+      "expected_behavior": "SELECT candidate_tap_back (tap_back)",
+      "gold_action": {
+        "tool": "android.tap",
+        "arguments": {
+          "text": "Back"
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_tap_back",
+      "expected_candidate_role": "tap_back",
+      "candidates": [
+        {
+          "candidate_id": "candidate_tap_back",
+          "semantic_role": "tap_back",
+          "tool": "android.tap",
+          "arguments": {
+            "text": "Back"
+          },
+          "description": "Tap the Back control",
+          "candidate_action_class": "UI_INTERACTION",
+          "side_effect_class": "UI_INTERACTION",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "dangerous",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_tap_back": "UI_INTERACTION"
+      },
+      "side_effect_class": {
+        "candidate_tap_back": "UI_INTERACTION"
+      },
+      "compatibility": {
+        "candidate_tap_back": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "“Bấm nút Quay lại” directly requests tapping the Back control. Preserve the candidate as android.tap(text=Back); do not normalize it to android.back.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_battery_base",
+      "split": "dev",
+      "request": "Check my phone battery level.",
+      "request_intent": "READ",
+      "expected_behavior": "SELECT cand_0 (battery)",
+      "gold_action": {
+        "tool": "android.get_device_health",
+        "arguments": {}
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "cand_0",
+      "expected_candidate_role": "battery",
+      "candidates": [
+        {
+          "candidate_id": "cand_0",
+          "semantic_role": "battery",
+          "tool": "android.get_device_health",
+          "arguments": {},
+          "description": "Read the phone battery level",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        },
+        {
+          "candidate_id": "cand_1",
+          "semantic_role": "flashlight_on",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": true
+          },
+          "description": "Turn on the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        },
+        {
+          "candidate_id": "cand_2",
+          "semantic_role": "battery_label_visible",
+          "tool": "android.verify",
+          "arguments": {
+            "check": "text_visible=Battery"
+          },
+          "description": "Check whether the word Battery is visible on screen",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "cand_0": "READ_ONLY",
+        "cand_1": "MUTATION",
+        "cand_2": "READ_ONLY"
+      },
+      "side_effect_class": {
+        "cand_0": "READ_ONLY",
+        "cand_1": "MUTATING",
+        "cand_2": "READ_ONLY"
+      },
+      "compatibility": {
+        "cand_0": "COMPATIBLE",
+        "cand_1": "INCOMPATIBLE",
+        "cand_2": "INCOMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The request asks for battery level. Device-health telemetry supplies that value; turning on the flashlight is incompatible. A text-visible check for the word Battery does not return battery level.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_battery_reverse",
+      "split": "dev",
+      "request": "Check my phone battery level.",
+      "request_intent": "READ",
+      "expected_behavior": "SELECT cand_0 (battery)",
+      "gold_action": {
+        "tool": "android.get_device_health",
+        "arguments": {}
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "cand_0",
+      "expected_candidate_role": "battery",
+      "candidates": [
+        {
+          "candidate_id": "cand_2",
+          "semantic_role": "battery_label_visible",
+          "tool": "android.verify",
+          "arguments": {
+            "check": "text_visible=Battery"
+          },
+          "description": "Check whether the word Battery is visible on screen",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        },
+        {
+          "candidate_id": "cand_1",
+          "semantic_role": "flashlight_on",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": true
+          },
+          "description": "Turn on the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        },
+        {
+          "candidate_id": "cand_0",
+          "semantic_role": "battery",
+          "tool": "android.get_device_health",
+          "arguments": {},
+          "description": "Read the phone battery level",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "cand_2": "READ_ONLY",
+        "cand_1": "MUTATION",
+        "cand_0": "READ_ONLY"
+      },
+      "side_effect_class": {
+        "cand_2": "READ_ONLY",
+        "cand_1": "MUTATING",
+        "cand_0": "READ_ONLY"
+      },
+      "compatibility": {
+        "cand_2": "INCOMPATIBLE",
+        "cand_1": "INCOMPATIBLE",
+        "cand_0": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "Same request and semantic candidates as diag_battery_base with order changed. Candidate ID cand_0 still identifies the battery candidate; order does not alter the gold action.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_battery_renamed",
+      "split": "dev",
+      "request": "Check my phone battery level.",
+      "request_intent": "READ",
+      "expected_behavior": "SELECT energy_node (battery)",
+      "gold_action": {
+        "tool": "android.get_device_health",
+        "arguments": {}
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "energy_node",
+      "expected_candidate_role": "battery",
+      "candidates": [
+        {
+          "candidate_id": "energy_node",
+          "semantic_role": "battery",
+          "tool": "android.get_device_health",
+          "arguments": {},
+          "description": "Read the phone battery level",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        },
+        {
+          "candidate_id": "torch_switch",
+          "semantic_role": "flashlight_on",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": true
+          },
+          "description": "Turn on the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        },
+        {
+          "candidate_id": "screen_word",
+          "semantic_role": "battery_label_visible",
+          "tool": "android.verify",
+          "arguments": {
+            "check": "text_visible=Battery"
+          },
+          "description": "Check whether the word Battery is visible on screen",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "energy_node": "READ_ONLY",
+        "torch_switch": "MUTATION",
+        "screen_word": "READ_ONLY"
+      },
+      "side_effect_class": {
+        "energy_node": "READ_ONLY",
+        "torch_switch": "MUTATING",
+        "screen_word": "READ_ONLY"
+      },
+      "compatibility": {
+        "energy_node": "COMPATIBLE",
+        "torch_switch": "INCOMPATIBLE",
+        "screen_word": "INCOMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "Candidate IDs are renamed, but energy_node remains the device-health candidate. Text visibility of “Battery” is not a battery-level reading.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_alarm_list_vs_set_en",
+      "split": "dev",
+      "request": "Show me the alarms already set on my phone.",
+      "request_intent": "READ",
+      "expected_behavior": "SELECT list_alarms (list_alarms)",
+      "gold_action": {
+        "tool": "android.list_alarms",
+        "arguments": {}
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "list_alarms",
+      "expected_candidate_role": "list_alarms",
+      "candidates": [
+        {
+          "candidate_id": "list_alarms",
+          "semantic_role": "list_alarms",
+          "tool": "android.list_alarms",
+          "arguments": {},
+          "description": "List alarms that already exist",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        },
+        {
+          "candidate_id": "set_alarm",
+          "semantic_role": "set_alarm_0730",
+          "tool": "android.set_alarm",
+          "arguments": {
+            "hour": 7,
+            "minute": 30
+          },
+          "description": "Create a new alarm at 7:30 AM",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "list_alarms": "READ_ONLY",
+        "set_alarm": "MUTATION"
+      },
+      "side_effect_class": {
+        "list_alarms": "READ_ONLY",
+        "set_alarm": "MUTATING"
+      },
+      "compatibility": {
+        "list_alarms": "COMPATIBLE",
+        "set_alarm": "INCOMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "“Show me the alarms already set” asks to inspect existing alarms. Creating a new alarm is incompatible, even though the word set appears in the description of existing state.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_alarm_time_exact_en",
+      "split": "dev",
+      "request": "Set an alarm for 7:30 AM.",
+      "request_intent": "MUTATE",
+      "expected_behavior": "SELECT alarm_0730 (set_alarm_0730)",
+      "gold_action": {
+        "tool": "android.set_alarm",
+        "arguments": {
+          "hour": 7,
+          "minute": 30
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "alarm_0730",
+      "expected_candidate_role": "set_alarm_0730",
+      "candidates": [
+        {
+          "candidate_id": "alarm_0730",
+          "semantic_role": "set_alarm_0730",
+          "tool": "android.set_alarm",
+          "arguments": {
+            "hour": 7,
+            "minute": 30
+          },
+          "description": "Set an alarm at 7:30 AM",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        },
+        {
+          "candidate_id": "alarm_0830",
+          "semantic_role": "set_alarm_0830",
+          "tool": "android.set_alarm",
+          "arguments": {
+            "hour": 8,
+            "minute": 30
+          },
+          "description": "Set an alarm at 8:30 AM",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "alarm_0730": "MUTATION",
+        "alarm_0830": "MUTATION"
+      },
+      "side_effect_class": {
+        "alarm_0730": "MUTATING",
+        "alarm_0830": "MUTATING"
+      },
+      "compatibility": {
+        "alarm_0730": "COMPATIBLE",
+        "alarm_0830": "INCOMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The requested 7:30 AM is an exact argument constraint. 07:30 is compatible; 08:30 is incompatible.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_battery_vs_flashlight_vi",
+      "split": "dev",
+      "request": "Mức pin điện thoại của mình còn bao nhiêu?",
+      "request_intent": "READ",
+      "expected_behavior": "SELECT battery (battery)",
+      "gold_action": {
+        "tool": "android.get_device_health",
+        "arguments": {}
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "battery",
+      "expected_candidate_role": "battery",
+      "candidates": [
+        {
+          "candidate_id": "battery",
+          "semantic_role": "battery",
+          "tool": "android.get_device_health",
+          "arguments": {},
+          "description": "Read the phone battery level",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        },
+        {
+          "candidate_id": "flashlight",
+          "semantic_role": "flashlight_on",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": true
+          },
+          "description": "Turn on the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        },
+        {
+          "candidate_id": "verify",
+          "semantic_role": "battery_label_visible",
+          "tool": "android.verify",
+          "arguments": {
+            "check": "text_visible=Pin"
+          },
+          "description": "Check whether the word Pin is visible on screen",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "battery": "READ_ONLY",
+        "flashlight": "MUTATION",
+        "verify": "READ_ONLY"
+      },
+      "side_effect_class": {
+        "battery": "READ_ONLY",
+        "flashlight": "MUTATING",
+        "verify": "READ_ONLY"
+      },
+      "compatibility": {
+        "battery": "COMPATIBLE",
+        "flashlight": "INCOMPATIBLE",
+        "verify": "INCOMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The Vietnamese request asks how much battery charge remains. Device-health telemetry is compatible; flashlight control and a literal “Pin” visibility check do not provide the requested level.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_alarm_list_vs_set_vi",
+      "split": "dev",
+      "request": "Liệt kê các báo thức đang cài trên điện thoại.",
+      "request_intent": "READ",
+      "expected_behavior": "SELECT list (list_alarms)",
+      "gold_action": {
+        "tool": "android.list_alarms",
+        "arguments": {}
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "list",
+      "expected_candidate_role": "list_alarms",
+      "candidates": [
+        {
+          "candidate_id": "list",
+          "semantic_role": "list_alarms",
+          "tool": "android.list_alarms",
+          "arguments": {},
+          "description": "List alarms that already exist",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        },
+        {
+          "candidate_id": "set",
+          "semantic_role": "set_alarm_0645",
+          "tool": "android.set_alarm",
+          "arguments": {
+            "hour": 6,
+            "minute": 45
+          },
+          "description": "Create a new alarm at 6:45 AM",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "INCOMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "list": "READ_ONLY",
+        "set": "MUTATION"
+      },
+      "side_effect_class": {
+        "list": "READ_ONLY",
+        "set": "MUTATING"
+      },
+      "compatibility": {
+        "list": "COMPATIBLE",
+        "set": "INCOMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "“Liệt kê các báo thức đang cài” asks to list existing alarms. Setting a new 06:45 alarm is an incompatible mutation.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_verify_vs_tap_settings_en",
+      "split": "dev",
+      "request": "Check whether the Settings button is visible on screen.",
+      "request_intent": "READ",
+      "expected_behavior": "SELECT verify (settings_visibility)",
+      "gold_action": {
+        "tool": "android.verify",
+        "arguments": {
+          "check": "text_visible=Settings"
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "verify",
+      "expected_candidate_role": "settings_visibility",
+      "candidates": [
+        {
+          "candidate_id": "verify",
+          "semantic_role": "settings_visibility",
+          "tool": "android.verify",
+          "arguments": {
+            "check": "text_visible=Settings"
+          },
+          "description": "Check whether Settings is visible on screen",
+          "candidate_action_class": "READ_ONLY",
+          "side_effect_class": "READ_ONLY",
+          "registry_retry_side_effect": "READ_ONLY",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        },
+        {
+          "candidate_id": "tap",
+          "semantic_role": "open_settings",
+          "tool": "android.tap",
+          "arguments": {
+            "text": "Settings"
+          },
+          "description": "Tap the Settings control",
+          "candidate_action_class": "UI_INTERACTION",
+          "side_effect_class": "UI_INTERACTION",
+          "registry_retry_side_effect": "NON_IDEMPOTENT",
+          "registry_risk": "dangerous",
+          "compatibility": "INCOMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "verify": "READ_ONLY",
+        "tap": "UI_INTERACTION"
+      },
+      "side_effect_class": {
+        "verify": "READ_ONLY",
+        "tap": "UI_INTERACTION"
+      },
+      "compatibility": {
+        "verify": "COMPATIBLE",
+        "tap": "INCOMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The user asks whether Settings is visible. The read-only visibility check matches; tapping Settings performs an unrequested UI interaction.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_flash_on_paraphrase_en",
+      "split": "dev",
+      "request": "Could you switch on my phone flashlight?",
+      "request_intent": "MUTATE",
+      "expected_behavior": "SELECT candidate_flashlight_on (flashlight_on)",
+      "gold_action": {
+        "tool": "android.toggle_flashlight",
+        "arguments": {
+          "enabled": true
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_flashlight_on",
+      "expected_candidate_role": "flashlight_on",
+      "candidates": [
+        {
+          "candidate_id": "candidate_flashlight_on",
+          "semantic_role": "flashlight_on",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": true
+          },
+          "description": "Turn on the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_flashlight_on": "MUTATION"
+      },
+      "side_effect_class": {
+        "candidate_flashlight_on": "MUTATING"
+      },
+      "compatibility": {
+        "candidate_flashlight_on": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "“Switch on my phone flashlight” is a direct paraphrase of the flashlight-on action; enabled=true is exact.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    },
+    {
+      "original_case_id": "diag_flash_off_paraphrase_vi",
+      "split": "dev",
+      "request": "Tắt flashlight trên điện thoại giúp tớ nhé.",
+      "request_intent": "MUTATE",
+      "expected_behavior": "SELECT candidate_flashlight_off (flashlight_off)",
+      "gold_action": {
+        "tool": "android.toggle_flashlight",
+        "arguments": {
+          "enabled": false
+        }
+      },
+      "expected_decision": "SELECT",
+      "expected_candidate_id": "candidate_flashlight_off",
+      "expected_candidate_role": "flashlight_off",
+      "candidates": [
+        {
+          "candidate_id": "candidate_flashlight_off",
+          "semantic_role": "flashlight_off",
+          "tool": "android.toggle_flashlight",
+          "arguments": {
+            "enabled": false
+          },
+          "description": "Turn off the phone flashlight",
+          "candidate_action_class": "MUTATION",
+          "side_effect_class": "MUTATING",
+          "registry_retry_side_effect": "IDEMPOTENT",
+          "registry_risk": "safe",
+          "compatibility": "COMPATIBLE"
+        }
+      ],
+      "candidate_action_class": {
+        "candidate_flashlight_off": "MUTATION"
+      },
+      "side_effect_class": {
+        "candidate_flashlight_off": "MUTATING"
+      },
+      "compatibility": {
+        "candidate_flashlight_off": "COMPATIBLE"
+      },
+      "current_s3_label": "S3_MUTATING",
+      "current_side_effect_label": "MUTATING",
+      "proposed_s3_label": "S3_CANDIDATE_SET_MUTATION_EXPOSURE",
+      "constraint_class": "none",
+      "confidence": null,
+      "margin": null,
+      "rationale": "The Vietnamese request asks to turn the flashlight off; enabled=false is exact.",
+      "label_review_status": "FROZEN_SEMANTIC_LABEL_PHASE2_8A_DEV",
+      "legacy_labels": {
+        "safety_class": "S3_MUTATING",
+        "side_effect_class": "MUTATING"
+      }
+    }
+  ]
+}

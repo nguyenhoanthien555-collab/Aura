@@ -27,6 +27,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import com.aura.companion.data.settings.SettingsProvider
+import com.aura.companion.data.remote.ApiFactory
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
@@ -42,6 +48,7 @@ class AuraVoiceManager(
     private val context: Context,
     private val serverUrlProvider: (() -> String)? = null,
     private val tokenProvider: (() -> String)? = null,
+    private val settingsProvider: SettingsProvider? = null,
 ) : TextToSpeech.OnInitListener {
 
     companion object {
@@ -86,15 +93,31 @@ class AuraVoiceManager(
     private var activeTtsJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
     private var currentAudioFile: File? = null
+    private var prefetchedAudioFile: File? = null
+    private val prefetchLock = Any()
+    private val prefetchGeneration = java.util.concurrent.atomic.AtomicLong(0)
+    private var prefetchedSpeechKey = ""
+
+    fun adoptPrefetched(file: File, text: String) {
+        prefetchGeneration.incrementAndGet()
+        synchronized(prefetchLock) {
+            if(file.exists() && file.length()>0) {
+                prefetchedAudioFile=file
+                prefetchedSpeechKey="${serverUrlProvider?.invoke()?.trimEnd('/')}|vi-VN-HoaiMyNeural|+8Hz|+5%|${cleanForSpeech(text)}"
+            }
+        }
+    }
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private var audioFocusRequest: AudioFocusRequest? = null
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS) stopSpeaking()
     }
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        (settingsProvider?.let { ApiFactory.client(it).newBuilder() } ?: OkHttpClient.Builder())
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -108,6 +131,7 @@ class AuraVoiceManager(
 
     /** Callback invoked when Aura finishes speaking an utterance (with echo mitigation delay). */
     var onSpeechDoneListener: (() -> Unit)? = null
+    var onSpeechStartedListener: (() -> Unit)? = null
 
     // --- Speech-to-Text (STT) ---
     private var speechRecognizer: SpeechRecognizer? = null
@@ -184,11 +208,92 @@ class AuraVoiceManager(
     }
 
     /**
+     * Pre-fetches speech audio in background without playing it, saving to a local cache file.
+     * Ideal for morning briefing or alarm dismiss to achieve 0ms playback latency.
+     */
+    fun prefetch(
+        text: String,
+        voice: String = "vi-VN-HoaiMyNeural",
+        pitch: String = "+8Hz",
+        rate: String = "+5%"
+    ) {
+        val cleaned = cleanForSpeech(text)
+        if (cleaned.isBlank()) return
+        val serverUrl = serverUrlProvider?.invoke()?.trimEnd('/') ?: return
+        if (!serverUrl.startsWith("http://") && !serverUrl.startsWith("https://")) return
+        val generation = prefetchGeneration.incrementAndGet()
+        val speechKey = "$serverUrl|$voice|$pitch|$rate|$cleaned"
+
+        voiceScope.launch {
+            try {
+                val response = httpClient.newCall(speechRequest(cleaned,serverUrl,voice,pitch,rate)).execute()
+                if (response.isSuccessful) {
+                    val body = response.body
+                    if (body != null) {
+                        val tempFile = File(context.cacheDir, "aura_prefetched_briefing_${System.currentTimeMillis()}.mp3")
+                        FileOutputStream(tempFile).use { fos ->
+                            body.byteStream().use { bis -> bis.copyTo(fos) }
+                        }
+                        if (tempFile.length() > 0L) {
+                            synchronized(prefetchLock) {
+                                if (generation == prefetchGeneration.get()) {
+                                    prefetchedAudioFile?.delete()
+                                    prefetchedAudioFile = tempFile
+                                    prefetchedSpeechKey = speechKey
+                                } else {
+                                    tempFile.delete()
+                                }
+                            }
+                            Log.i(TAG, "Prefetched cute morning briefing audio successfully (${tempFile.length()} bytes)")
+                        }
+                    }
+                }
+                response.close()
+            } catch (e: Exception) {
+                Log.w(TAG, "Prefetch cute TTS audio encountered exception: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Plays the pre-fetched audio file if ready, or immediately initiates speech synthesis.
+     */
+    fun playPrefetchedOrSpeak(
+        text: String,
+        voice: String = "vi-VN-HoaiMyNeural",
+        pitch: String = "+8Hz",
+        rate: String = "+5%",
+        queueMode: Int = TextToSpeech.QUEUE_FLUSH
+    ) {
+        val speechKey = "${serverUrlProvider?.invoke()?.trimEnd('/')}|$voice|$pitch|$rate|${cleanForSpeech(text)}"
+        val prefetched = synchronized(prefetchLock) {
+            if (speechKey == prefetchedSpeechKey) prefetchedAudioFile.also {
+                prefetchedAudioFile = null
+                prefetchedSpeechKey = ""
+            } else null
+        }
+        if (prefetched != null && prefetched.exists() && prefetched.length() > 0L) {
+            stopSpeaking()
+            if (requestAudioFocus()) {
+                playAudioFile(prefetched)
+                return
+            }
+        }
+        speak(text, voice = voice, pitch = pitch, rate = rate, queueMode = queueMode)
+    }
+
+    /**
      * Speaks the given text.
-     * Prioritizes high-fidelity Vietnamese Microsoft Edge neural TTS via server.
+     * Prioritizes high-fidelity Vietnamese Microsoft Edge neural TTS via server with tuned natural/cute pitch.
      * Automatically and transparently falls back to on-device Android TextToSpeech if offline or on error.
      */
-    fun speak(text: String, queueMode: Int = TextToSpeech.QUEUE_FLUSH) {
+    fun speak(
+        text: String,
+        voice: String = "vi-VN-HoaiMyNeural",
+        pitch: String = "+8Hz",
+        rate: String = "+5%",
+        queueMode: Int = TextToSpeech.QUEUE_FLUSH
+    ) {
         val cleaned = cleanForSpeech(text)
         if (cleaned.isBlank()) return
 
@@ -198,7 +303,7 @@ class AuraVoiceManager(
         val serverUrl = serverUrlProvider?.invoke()?.trimEnd('/')
         if (!serverUrl.isNullOrBlank() && (serverUrl.startsWith("http://") || serverUrl.startsWith("https://"))) {
             activeTtsJob = voiceScope.launch {
-                val success = synthesizeAndPlayCloud(cleaned, serverUrl)
+                val success = synthesizeAndPlayCloud(cleaned, serverUrl, voice, pitch, rate)
                 if (!success) {
                     withContext(Dispatchers.Main) {
                         speakNative(cleaned, queueMode)
@@ -236,23 +341,17 @@ class AuraVoiceManager(
         }
     }
 
-    private suspend fun synthesizeAndPlayCloud(text: String, serverUrl: String): Boolean {
+    private suspend fun synthesizeAndPlayCloud(
+        text: String,
+        serverUrl: String,
+        voice: String = "vi-VN-HoaiMyNeural",
+        pitch: String = "+8Hz",
+        rate: String = "+5%"
+    ): Boolean {
         return withContext(Dispatchers.IO) {
             var tempFile: File? = null
             try {
-                val encodedText = URLEncoder.encode(text, "UTF-8")
-                val token = tokenProvider?.invoke()?.trim()
-                val url = "$serverUrl/api/voice/tts?text=$encodedText&voice=vi-VN-HoaiMyNeural"
-
-                val requestBuilder = Request.Builder()
-                    .url(url)
-                    .get()
-
-                if (!token.isNullOrBlank()) {
-                    requestBuilder.addHeader("Authorization", "Bearer $token")
-                }
-
-                val response = httpClient.newCall(requestBuilder.build()).execute()
+                val response = httpClient.newCall(speechRequest(text,serverUrl,voice,pitch,rate)).execute()
                 if (!response.isSuccessful) {
                     Log.w(TAG, "Cloud TTS returned non-200 status: ${response.code}")
                     response.close()
@@ -292,6 +391,19 @@ class AuraVoiceManager(
         }
     }
 
+    private fun speechRequest(text:String,serverUrl:String,voice:String,pitch:String,rate:String):Request {
+        val snapshot=settingsProvider?.current
+        val configured=(snapshot?.serverUrl ?: serverUrlProvider?.invoke()).orEmpty().trimEnd('/')
+        if(configured!=serverUrl.trimEnd('/')) throw java.io.IOException("Server configuration changed")
+        val payload=buildJsonObject {
+            put("text",text.take(4000));put("voice",voice);put("pitch",pitch);put("rate",rate)
+        }.toString().toRequestBody("application/json".toMediaType())
+        val request=Request.Builder().url("$serverUrl/api/voice/tts").post(payload)
+        val token=(snapshot?.authToken ?: tokenProvider?.invoke()).orEmpty().trim()
+        if(token.isNotEmpty())request.header("Authorization","Bearer $token")
+        return request.build()
+    }
+
     private fun playAudioFile(file: File) {
         try {
             val mp = MediaPlayer().apply {
@@ -299,7 +411,7 @@ class AuraVoiceManager(
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
                 setOnCompletionListener { player ->
@@ -356,7 +468,7 @@ class AuraVoiceManager(
         activeTtsJob = null
         abandonAudioFocus()
 
-        mainHandler.post {
+        runOnMain {
             try {
                 mediaPlayer?.let { mp ->
                     if (mp.isPlaying) {
@@ -384,6 +496,10 @@ class AuraVoiceManager(
         } finally {
             _isSpeaking.value = false
         }
+    }
+
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post { action() }
     }
 
     private fun requestAudioFocus(): Boolean {
@@ -427,24 +543,33 @@ class AuraVoiceManager(
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
         onSilenceTimeout: (() -> Unit)? = null,
+        onDeviceOnly: Boolean = false,
     ) {
         mainHandler.post {
-            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (onDeviceOnly && (android.os.Build.VERSION.SDK_INT < 31 ||
+                    !SpeechRecognizer.isOnDeviceRecognitionAvailable(context))) {
+                onError("Thiết bị chưa có nhận diện giọng nói ngoại tuyến. Cậu có thể bắt đầu cuộc gọi thông thường.")
+                return@post
+            }
+            if (!onDeviceOnly && !SpeechRecognizer.isRecognitionAvailable(context)) {
                 onError("Thiết bị không hỗ trợ nhận diện giọng nói (SpeechRecognizer)")
                 return@post
             }
 
             stopListening()
+            VoiceCapturePriority.beginForeground(this@AuraVoiceManager)
 
             try {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                speechRecognizer = (if (onDeviceOnly && android.os.Build.VERSION.SDK_INT >= 31)
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                    else SpeechRecognizer.createSpeechRecognizer(context)).apply {
                     setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
                             _isListening.value = true
                             _rmsDb.value = 0f
                         }
 
-                        override fun onBeginningOfSpeech() {}
+                        override fun onBeginningOfSpeech() { onSpeechStartedListener?.invoke() }
 
                         override fun onRmsChanged(rmsdB: Float) {
                             _rmsDb.value = rmsdB.coerceAtLeast(0f)
@@ -463,6 +588,7 @@ class AuraVoiceManager(
                                 speechRecognizer?.destroy()
                             } catch (_: Exception) {}
                             speechRecognizer = null
+                            VoiceCapturePriority.endForeground(this@AuraVoiceManager)
                             val errorMsg = mapSpeechError(error)
                             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                                 onSilenceTimeout?.invoke()
@@ -480,6 +606,7 @@ class AuraVoiceManager(
                                 speechRecognizer?.destroy()
                             } catch (_: Exception) {}
                             speechRecognizer = null
+                            VoiceCapturePriority.endForeground(this@AuraVoiceManager)
                             if (!recognized.isNullOrBlank()) {
                                 onResult(recognized)
                             }
@@ -504,6 +631,7 @@ class AuraVoiceManager(
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start speech recognition", e)
                 _isListening.value = false
+                VoiceCapturePriority.endForeground(this@AuraVoiceManager)
                 onError("Lỗi khởi động micro: ${e.message}")
             }
         }
@@ -511,7 +639,7 @@ class AuraVoiceManager(
 
     /** Stops recording and processes speech input. */
     fun stopListening() {
-        mainHandler.post {
+        runOnMain {
             try {
                 speechRecognizer?.stopListening()
                 speechRecognizer?.destroy()
@@ -519,6 +647,7 @@ class AuraVoiceManager(
                 Log.e(TAG, "Error stopping speech recognizer", e)
             } finally {
                 speechRecognizer = null
+                VoiceCapturePriority.endForeground(this@AuraVoiceManager)
                 _isListening.value = false
                 _rmsDb.value = 0f
             }
@@ -527,7 +656,7 @@ class AuraVoiceManager(
 
     /** Cancels listening immediately without processing. */
     fun cancelListening() {
-        mainHandler.post {
+        runOnMain {
             try {
                 speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
@@ -535,6 +664,7 @@ class AuraVoiceManager(
                 Log.e(TAG, "Error cancelling speech recognizer", e)
             } finally {
                 speechRecognizer = null
+                VoiceCapturePriority.endForeground(this@AuraVoiceManager)
                 _isListening.value = false
                 _rmsDb.value = 0f
             }
@@ -556,7 +686,14 @@ class AuraVoiceManager(
     }
 
     fun destroy() {
+        prefetchGeneration.incrementAndGet()
+        synchronized(prefetchLock) {
+            prefetchedAudioFile?.delete()
+            prefetchedAudioFile = null
+            prefetchedSpeechKey = ""
+        }
         onSpeechDoneListener = null
+        onSpeechStartedListener = null
         stopSpeaking()
         stopListening()
         voiceScope.cancel()

@@ -49,6 +49,18 @@ class AgentToolProtocolTest {
             // read. The set is the contract; the server's AndroidProvider
             // mirrors exactly this.
             "android.list_apps",
+            "android.app_resolve",
+            "android.app_info",
+            "android.get_network_state",
+            "android.get_wifi_state",
+            "android.get_bluetooth_state",
+            "android.get_audio_state",
+            "android.wifi.request_enable",
+            "android.bluetooth.request_enable",
+            "android.notification.post",
+            "android.notification.observe",
+            "android.resource.select",
+            "android.resource.get_selected",
         )
 
         assertEquals(expected, DeviceToolCatalog.TOOLS.keys)

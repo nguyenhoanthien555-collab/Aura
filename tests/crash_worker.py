@@ -338,6 +338,7 @@ def mode_scenario_e_typed_param_step0(db_path: str, task_id: str, marker_file: s
                     "active": "${step_0.is_valid}",
                     "tag": "${step_0.meta.label}",
                 },
+                "depends_on": [f"{task_id}_s0"],
             },
         ],
     )

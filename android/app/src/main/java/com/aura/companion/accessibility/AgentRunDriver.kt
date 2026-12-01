@@ -104,6 +104,7 @@ class AgentRunDriver(
                         toolCallId = call.toolCallId,
                         tool = call.tool,
                         arguments = call.arguments,
+                        actionContext = call.actionContext,
                     )
                 )
 
@@ -157,6 +158,7 @@ class AgentRunDriver(
         },
         postcondition = postcondition,
         observationId = observationId,
+        actionLifecycle = actionLifecycle,
     )
 
     companion object {
@@ -201,4 +203,6 @@ interface DeviceToolExecutor {
 /** Optional runtime inventory reporter implemented by the real dispatcher. */
 interface DeviceCapabilityReporter {
     fun capabilityStatus(): Map<String, com.aura.companion.data.remote.DeviceCapabilityStatusDto>
+
+    fun deviceContext(): com.aura.companion.data.remote.DeviceCapabilityContextDto? = null
 }

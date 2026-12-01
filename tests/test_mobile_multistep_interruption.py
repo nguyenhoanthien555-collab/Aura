@@ -85,7 +85,7 @@ def test_server_runtime_interrupt_coordination():
 
     res = runtime.interrupt(reason="Barge-in interrupt")
     assert res["interrupted"] is True
-    assert "Em đã dừng lại ngay lập tức theo lệnh của anh rồi!" in res["message"]
+    assert "Đã gửi yêu cầu ngắt." in res["message"]
     assert len(interrupted_events) == 1
     assert interrupted_events[0].reason == "Barge-in interrupt"
 
@@ -103,7 +103,7 @@ def test_interrupt_endpoint_http():
     assert resp.status_code == 200
     data = resp.json()
     assert data["interrupted"] is True
-    assert "Em đã dừng lại ngay lập tức theo lệnh của anh rồi!" in data["message"]
+    assert "Đã gửi yêu cầu ngắt." in data["message"]
 
     resp2 = client.post("/api/tasks/interrupt", json={"reason": "Stop all tasks"}, headers=headers)
     assert resp2.status_code == 200

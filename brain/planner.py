@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from core.cognitive import CognitiveState
+from core.action_intent import ConstraintSet, TaskIntent, TypedPlan
 
 # Longest first, so "search for lofi" is not read as the verb "search"
 # followed by a query beginning "for", and "tim kiem" beats "tim".
@@ -164,9 +165,16 @@ class Plan:
 
     goal: str = ""
     steps: tuple[PlanStep, ...] = field(default_factory=tuple)
+    # A capability-bound single action is another plan shape, not a second
+    # planner. Existing search/open decomposition continues to use steps;
+    # typed semantic requests carry the same intent/constraint context and
+    # one registry-bound action here.
+    intent: TaskIntent | None = None
+    constraints: ConstraintSet | None = None
+    typed_action: TypedPlan | None = None
 
     def __bool__(self) -> bool:
-        return bool(self.steps)
+        return bool(self.steps or self.typed_action)
 
 
 # ----------------------------------------------------------------------

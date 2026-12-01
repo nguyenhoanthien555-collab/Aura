@@ -608,11 +608,13 @@ def test_unsafe_capability_is_rejected():
 
 
 # --------------------------------------------------------------------------
-# Tests 16-20: Persistence, Execution, and Synthesis
+# Tests 16-20: Caller-authored fixture persistence, execution and synthesis
+# Runtime no longer accepts executable model output. These literal JSON fixtures
+# are explicitly authored by this test host; planner-only tests remain above.
 # --------------------------------------------------------------------------
 
-def test_nl_plan_persists_before_execution(sqlite_storage):
-    """TEST 16: Natural-language generated plan is persisted in SQLite before execution."""
+def test_caller_plan_persists_before_execution(sqlite_storage):
+    """TEST 16: Caller-authored plan is persisted in SQLite before execution."""
     runtime = TaskRuntime(session_factory=sqlite_storage.session)
     raw = json.dumps({
         "steps": [
@@ -637,7 +639,7 @@ def test_nl_plan_persists_before_execution(sqlite_storage):
 
     task = runtime.create_task(
         goal="Persist before execution",
-        llm=llm,
+        steps=json.loads(raw)["steps"],
     )
 
     persisted_task = runtime.get_task(task.task_id)
@@ -651,8 +653,8 @@ def test_nl_plan_persists_before_execution(sqlite_storage):
     assert persisted_steps[1].status == StepStatus.PENDING.value
 
 
-def test_nl_plan_executes_through_existing_task_runtime(sqlite_storage):
-    """TEST 17: NL-generated plan executes through existing TaskRuntime and ToolExecutor."""
+def test_caller_plan_executes_through_existing_task_runtime(sqlite_storage):
+    """TEST 17: Caller-authored plan executes through existing TaskRuntime and ToolExecutor."""
     reg = ToolRegistry()
     echo_t = MockEchoTool()
     trans_t = MockTransformTool()
@@ -689,7 +691,7 @@ def test_nl_plan_executes_through_existing_task_runtime(sqlite_storage):
         ]
     })
     llm = MockPlannerLLM(raw)
-    task = runtime.create_task(goal="Echo and transform", llm=llm)
+    task = runtime.create_task(goal="Echo and transform", steps=json.loads(raw)["steps"])
 
     res = runtime.execute_compound_task(task.task_id, executor)
     assert res.status == TaskStatus.COMPLETED.value
@@ -703,8 +705,8 @@ def test_nl_plan_executes_through_existing_task_runtime(sqlite_storage):
     assert trans_t.call_count == 1
 
 
-def test_nl_plan_with_dynamic_synthesis(sqlite_storage, clean_capabilities):
-    """TEST 18: NL-generated plan with missing capability triggers autonomous synthesis."""
+def test_caller_plan_with_dynamic_synthesis(sqlite_storage, clean_capabilities):
+    """TEST 18: Caller-authored plan with missing capability triggers autonomous synthesis."""
     reg = ToolRegistry()
     builder = ToolBuilder(registry=reg, session_factory=sqlite_storage.session)
     synth_engine = ToolSynthesisEngine(llm=MockSynthesisLLM(), builder=builder)
@@ -736,7 +738,7 @@ def test_nl_plan_with_dynamic_synthesis(sqlite_storage, clean_capabilities):
         ]
     })
     llm = MockPlannerLLM(raw)
-    task = runtime.create_task(goal="Calculate 6th Fibonacci", llm=llm)
+    task = runtime.create_task(goal="Calculate 6th Fibonacci", steps=json.loads(raw)["steps"])
 
     res = runtime.execute_compound_task(task.task_id, executor)
     assert res.status == TaskStatus.COMPLETED.value
@@ -747,8 +749,8 @@ def test_nl_plan_with_dynamic_synthesis(sqlite_storage, clean_capabilities):
     assert reg.has("math_fibonacci")
 
 
-def test_nl_plan_with_two_capability_gaps(sqlite_storage, clean_capabilities):
-    """TEST 19: NL-generated plan with two sequential capability gaps synthesizes both."""
+def test_caller_plan_with_two_capability_gaps(sqlite_storage, clean_capabilities):
+    """TEST 19: Caller-authored plan with two sequential capability gaps synthesizes both."""
     reg = ToolRegistry()
     builder = ToolBuilder(registry=reg, session_factory=sqlite_storage.session)
     synth_engine = ToolSynthesisEngine(llm=MockSynthesisLLM(), builder=builder)
@@ -789,7 +791,7 @@ def test_nl_plan_with_two_capability_gaps(sqlite_storage, clean_capabilities):
         ]
     })
     llm = MockPlannerLLM(raw)
-    task = runtime.create_task(goal="Fibonacci and square both synthesized", llm=llm)
+    task = runtime.create_task(goal="Fibonacci and square both synthesized", steps=json.loads(raw)["steps"])
 
     res = runtime.execute_compound_task(task.task_id, executor)
     assert res.status == TaskStatus.COMPLETED.value
@@ -805,7 +807,7 @@ def test_nl_plan_with_two_capability_gaps(sqlite_storage, clean_capabilities):
     assert reg.has("math_square")
 
 
-def test_completed_step_not_replayed(sqlite_storage, clean_capabilities):
+def test_caller_plan_completed_step_not_replayed(sqlite_storage, clean_capabilities):
     """TEST 20: Completed step is not replayed when subsequent step pauses or runs."""
     reg = ToolRegistry()
     echo_t = MockEchoTool()
@@ -852,7 +854,7 @@ def test_completed_step_not_replayed(sqlite_storage, clean_capabilities):
         ]
     })
     llm = MockPlannerLLM(raw)
-    task = runtime.create_task(goal="Echo and synth fib", llm=llm)
+    task = runtime.create_task(goal="Echo and synth fib", steps=json.loads(raw)["steps"])
 
     res = runtime.execute_compound_task(task.task_id, executor)
     assert res.status == TaskStatus.COMPLETED.value
@@ -864,7 +866,7 @@ def test_completed_step_not_replayed(sqlite_storage, clean_capabilities):
 # Tests 21-26: Safety, Disconnect, Recovery & Edge Cases
 # --------------------------------------------------------------------------
 
-def test_confirmation_is_preserved(sqlite_storage):
+def test_caller_plan_confirmation_is_preserved(sqlite_storage):
     """TEST 21: ToolExecutor policy confirmation is preserved; planner cannot bypass it."""
     reg = ToolRegistry()
     echo_t = MockEchoTool()
@@ -894,16 +896,18 @@ def test_confirmation_is_preserved(sqlite_storage):
         ]
     })
     llm = MockPlannerLLM(raw)
-    task = runtime.create_task(goal="Dangerous echo", llm=llm)
+    task = runtime.create_task(goal="Dangerous echo", steps=json.loads(raw)["steps"])
 
     res = runtime.execute_compound_task(task.task_id, executor)
-    # Tool requires confirmation -> execution is refused or blocked by ToolExecutor
+    # Existing durable review waits before any dangerous dispatch.
     step0 = runtime.list_steps(task.task_id)[0]
-    assert step0.status == StepStatus.FAILED.value
-    assert "confirmation" in step0.result.get("error", "").lower() or "policy" in step0.result.get("error", "").lower() or res.status == TaskStatus.FAILED.value
+    assert step0.status == StepStatus.WAITING.value
+    assert res.status == TaskStatus.WAITING.value and echo_t.call_count == 0
+    confirmation=runtime.get_pending_confirmation_for_task(task.task_id)
+    assert confirmation.tool=='echo_tool' and confirmation.arguments=={'message':'confirm_me'}
 
 
-def test_connection_disconnect_does_not_cancel_task(sqlite_storage):
+def test_caller_plan_disconnect_does_not_cancel_task(sqlite_storage):
     """TEST 22: Async task execution continues in background despite caller disconnect."""
     reg = ToolRegistry()
     echo_t = MockEchoTool()
@@ -931,7 +935,7 @@ def test_connection_disconnect_does_not_cancel_task(sqlite_storage):
         ]
     })
     llm = MockPlannerLLM(raw)
-    task = runtime.create_task(goal="Background task", llm=llm)
+    task = runtime.create_task(goal="Background task", steps=json.loads(raw)["steps"])
 
     # Start async compound task in background
     worker_thread = runtime.execute_compound_task_async(task.task_id, executor)
@@ -958,6 +962,15 @@ def test_planning_failure_creates_no_partial_task(sqlite_storage):
     assert len(tasks) == 0
 
 
+@pytest.mark.parametrize('raw',['{"steps":[{"tool":"echo_tool","arguments":{"message":"hi"}}]}','not JSON','print("do not execute")'])
+def test_runtime_rejects_all_raw_model_plans_before_model_call_or_persistence(sqlite_storage,raw):
+    runtime=TaskRuntime(session_factory=sqlite_storage.session)
+    model=MockPlannerLLM(raw)
+    with pytest.raises(ValueError,match='raw model-generated executable steps are disabled'):
+        runtime.create_task(goal='Untrusted executable plan',llm=model)
+    assert model.call_count==0 and runtime.list_tasks()==[]
+
+
 def test_malformed_model_output_never_executes_code(sqlite_storage):
     """TEST 24: Model returning python code instead of JSON is rejected without execution."""
     reg = ToolRegistry()
@@ -971,7 +984,7 @@ def test_malformed_model_output_never_executes_code(sqlite_storage):
 """
     llm = MockPlannerLLM(python_output)
 
-    with pytest.raises(ValueError, match="Failed to parse"):
+    with pytest.raises(ValueError, match="raw model-generated executable steps are disabled"):
         runtime.create_task(goal="Try code injection", llm=llm)
 
     assert echo_t.call_count == 0
@@ -1013,8 +1026,8 @@ def test_existing_structured_task_path_regression(sqlite_storage):
     assert echo_t.call_count == 1
 
 
-def test_restart_recovery_of_nl_generated_task(sqlite_storage, clean_capabilities):
-    """TEST 26: Fresh TaskRuntime instance recovers and completes NL-generated task."""
+def test_restart_preserves_unresolved_synthesis_without_replay(sqlite_storage, clean_capabilities):
+    """TEST 26: Fresh TaskRuntime instance recovers and completes Caller-authored task."""
     reg = ToolRegistry()
     echo_t = MockEchoTool()
     reg.register(echo_t)
@@ -1051,7 +1064,7 @@ def test_restart_recovery_of_nl_generated_task(sqlite_storage, clean_capabilitie
         ]
     })
     llm = MockPlannerLLM(raw)
-    task = runtime1.create_task(goal="Recover across restarts", llm=llm)
+    task = runtime1.create_task(goal="Recover across restarts", steps=json.loads(raw)["steps"])
 
     # Get the actual generated step IDs
     created_steps = runtime1.list_steps(task.task_id)
@@ -1084,16 +1097,19 @@ def test_restart_recovery_of_nl_generated_task(sqlite_storage, clean_capabilitie
         ),
     )
 
-    # Resume compound task on fresh runtime
+    # Recovery must retain this unresolved legacy synthesis state. A resume is
+    # not proof of approval or evidence that a missing tool has been promoted.
+    assert fresh_runtime.execute_compound_task(task.task_id,fresh_executor).status==TaskStatus.WAITING.value
+    fresh_runtime.resume_task(task.task_id)
     res = fresh_runtime.execute_compound_task(task.task_id, fresh_executor)
-    assert res.status == TaskStatus.COMPLETED.value
+    assert res.status == TaskStatus.WAITING.value
 
-    # Verify both steps are COMPLETED
+    # Settled work is retained and unresolved work is never replayed blindly.
     s0 = fresh_runtime.get_step(sid_0)
     s1 = fresh_runtime.get_step(sid_1)
     assert s0.status == StepStatus.COMPLETED.value
-    assert s1.status == StepStatus.COMPLETED.value
-    assert s1.result["output"] == "5"
+    assert s1.status == StepStatus.WAITING.value
+    assert fresh_reg.get('echo_tool').call_count == 0
 
 
 # --------------------------------------------------------------------------
@@ -1298,9 +1314,9 @@ def test_no_tool_execution_during_planning():
 
 def test_api_tasks_steps_semantics_omitted_vs_empty_vs_explicit(sqlite_storage, monkeypatch):
     """TEST 35: API endpoint POST /api/agent/tasks distinguishes:
-    1. steps omitted (None) -> invokes natural-language planner
-    2. steps = [] -> explicit empty task container without planner invocation
-    3. steps = [...] -> explicit pre-defined steps without planner invocation
+    1. steps omitted (None) -> invokes the canonical semantic planner
+    2. steps = [] -> explicit empty task container without semantic planning
+    3. steps = [...] -> caller-authored structured steps without semantic planning
     """
     from starlette.testclient import TestClient
     from server.main import app
@@ -1308,6 +1324,12 @@ def test_api_tasks_steps_semantics_omitted_vs_empty_vs_explicit(sqlite_storage, 
     from server.routes.agent import configure_task_runtime, configure_device_registry
 
     app.dependency_overrides[verify_token] = lambda: "test"
+
+    for name in (
+        "_device_registry", "_intent_runtime", "_agent_runtime",
+        "_intent_executor", "_task_runtime_instance",
+    ):
+        monkeypatch.setattr(f"server.routes.agent.{name}", None)
 
     reg = ToolRegistry()
     echo_t = MockEchoTool()
@@ -1317,43 +1339,44 @@ def test_api_tasks_steps_semantics_omitted_vs_empty_vs_explicit(sqlite_storage, 
     runtime = TaskRuntime(session_factory=sqlite_storage.session)
     configure_task_runtime(runtime)
 
-    # Track calls to planner
-    planner_calls = []
-
-    def fake_plan_from_goal(*args, **kwargs):
-        planner_calls.append(kwargs.get("goal") or (args[0] if args else ""))
-        return TaskPlan(
-            goal=kwargs.get("goal", ""),
-            steps=[
-                {
-                    "step_id": "step_planned_0",
-                    "name": "planned_step",
-                    "tool": "echo_tool",
-                    "capability": "echo",
-                    "arguments": {"message": "from_planner"},
-                    "depends_on": [],
-                }
-            ],
-        )
-
-    monkeypatch.setattr(runtime.planner, "plan_from_goal", fake_plan_from_goal)
+    # This route now uses the shared typed semantic boundary. A deterministic
+    # clarification response exercises that path without reaching a provider.
+    semantic_llm = MockPlannerLLM(json.dumps({
+        "steps": [{"intent": {
+            "domain": "unknown",
+            "operation": "unknown",
+            "target": "",
+            "requested_arguments": {},
+            "execution_required": None,
+            "ambiguous": True,
+            "missing_information": [],
+        }}],
+        "references": [],
+        "clarification": {
+            "code": "AMBIGUOUS_REFERENCE",
+            "question": "Which app do you want to open?",
+        },
+    }))
+    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: reg)
+    monkeypatch.setattr("server.routes.agent._resolve_llm", lambda: semantic_llm)
 
     try:
         with TestClient(app) as client:
-            # Case A: steps omitted -> planner IS invoked
+            # Case A: omitted steps enter semantic planning and pause for clarification.
             resp_a = client.post("/api/agent/tasks", json={
-                "goal": "Decompose this goal",
+                "goal": "Open the app",
                 "run_async": False,
             })
             assert resp_a.status_code == 200
             data_a = resp_a.json()
-            assert len(planner_calls) == 1
-            assert planner_calls[0] == "Decompose this goal"
+            assert data_a["status"] == "WAITING_FOR_CLARIFICATION"
+            assert data_a["metadata"]["task_plan_kind"] == "typed_semantic"
+            assert data_a["questions"] == ["Which app do you want to open?"]
+            assert semantic_llm.call_count == 1
             steps_a = runtime.list_steps(data_a["task_id"])
-            assert len(steps_a) == 1
-            assert steps_a[0].name == "planned_step"
+            assert len(steps_a) == 0
 
-            # Case B: steps = [] -> explicit empty task, planner is NOT invoked
+            # Case B: steps = [] -> explicit empty task; no semantic call.
             resp_b = client.post("/api/agent/tasks", json={
                 "goal": "Empty container task",
                 "steps": [],
@@ -1361,11 +1384,11 @@ def test_api_tasks_steps_semantics_omitted_vs_empty_vs_explicit(sqlite_storage, 
             })
             assert resp_b.status_code == 200
             data_b = resp_b.json()
-            assert len(planner_calls) == 1  # No new planner call
+            assert semantic_llm.call_count == 1
             steps_b = runtime.list_steps(data_b["task_id"])
             assert len(steps_b) == 0
 
-            # Case C: steps = [...] -> explicit structured steps, planner is NOT invoked
+            # Case C: caller-authored steps use the structured ToolExecutor path.
             resp_c = client.post("/api/agent/tasks", json={
                 "goal": "Explicit pre-defined steps",
                 "steps": [
@@ -1382,7 +1405,7 @@ def test_api_tasks_steps_semantics_omitted_vs_empty_vs_explicit(sqlite_storage, 
             })
             assert resp_c.status_code == 200
             data_c = resp_c.json()
-            assert len(planner_calls) == 1  # Still no new planner call
+            assert semantic_llm.call_count == 1
             steps_c = runtime.list_steps(data_c["task_id"])
             assert len(steps_c) == 1
             assert steps_c[0].name == "manual_step"

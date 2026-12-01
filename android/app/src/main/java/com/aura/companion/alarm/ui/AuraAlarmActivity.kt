@@ -71,6 +71,9 @@ import com.aura.companion.ui.theme.AuraNeonPink
 import com.aura.companion.ui.theme.AuraTheme
 import com.aura.companion.voice.AuraVoiceManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
+import com.aura.companion.data.AuraResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -86,7 +89,8 @@ class AuraAlarmActivity : ComponentActivity() {
     private var voiceManager: AuraVoiceManager? = null
     private var alarmId: String = ""
     private var alarmLabel: String = "Báo thức Aura"
-    private val morningBriefingText = "Chào buổi sáng anh! Aura chúc anh một ngày mới tràn đầy năng lượng và hiệu quả. Hệ thống đã thức dậy cùng anh và sẵn sàng đồng hành!"
+    private var morningBriefingText = "Chào buổi sáng cậu! Tớ chưa lấy được bản tin mới. Cậu có thể mở Aura để kiểm tra lịch và công việc nhé."
+    private var alarmDismissed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,8 +106,28 @@ class AuraAlarmActivity : ComponentActivity() {
         voiceManager = AuraVoiceManager(
             context = this,
             serverUrlProvider = { (application as? com.aura.companion.AuraApplication)?.container?.settings?.current?.serverUrl ?: "" },
-            tokenProvider = { (application as? com.aura.companion.AuraApplication)?.container?.settings?.current?.authToken ?: "" }
-        )
+            tokenProvider = { (application as? com.aura.companion.AuraApplication)?.container?.settings?.current?.authToken ?: "" },
+            settingsProvider = (application as? com.aura.companion.AuraApplication)?.container?.settings,
+        ).apply {
+            // Prefetch cute morning briefing speech audio while the alarm is ringing so playback is instant upon dismiss!
+            prefetch(morningBriefingText, voice = "vi-VN-HoaiMyNeural", pitch = "+8Hz", rate = "+5%")
+        }
+
+        lifecycleScope.launch {
+            val repository = (application as? com.aura.companion.AuraApplication)?.container?.repository
+            val result = repository?.morningBriefing()
+            if (!alarmDismissed && result is AuraResult.Ok && result.value.text.isNotBlank() && result.value.text!=morningBriefingText) {
+                morningBriefingText = result.value.text
+                voiceManager?.prefetch(morningBriefingText)
+            }
+        }
+
+        val settings = (application as? com.aura.companion.AuraApplication)?.container?.settings?.current
+        val cache = com.aura.companion.alarm.data.MorningBriefingCache(cacheDir,alarmId)
+        cache.read(settings?.serverUrl ?: "",System.currentTimeMillis())?.let { cached ->
+            morningBriefingText=cached.text
+            voiceManager?.adoptPrefetched(cache.audio,cached.text)
+        }
 
         setContent {
             val isSpeaking by (voiceManager?.isSpeaking ?: MutableStateFlow(false)).collectAsState()
@@ -129,7 +153,7 @@ class AuraAlarmActivity : ComponentActivity() {
                             if (isSpeaking) {
                                 voiceManager?.stopSpeaking()
                             } else {
-                                voiceManager?.speak(morningBriefingText)
+                                voiceManager?.playPrefetchedOrSpeak(morningBriefingText, voice = "vi-VN-HoaiMyNeural", pitch = "+8Hz", rate = "+5%")
                             }
                         }
                     )
@@ -156,6 +180,7 @@ class AuraAlarmActivity : ComponentActivity() {
     }
 
     private fun handleStopAlarm() {
+        alarmDismissed = true
         audioPlayer?.stop()
         val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
         nm?.cancel(alarmId.hashCode())
@@ -171,8 +196,8 @@ class AuraAlarmActivity : ComponentActivity() {
             }
         }
 
-        // Trigger morning briefing speech synthesis
-        voiceManager?.speak(morningBriefingText)
+        // Trigger morning briefing speech synthesis automatically with cute voice
+        voiceManager?.playPrefetchedOrSpeak(morningBriefingText, voice = "vi-VN-HoaiMyNeural", pitch = "+8Hz", rate = "+5%")
     }
 
     private fun handleSnooze() {
@@ -494,7 +519,7 @@ private fun CyberMorningBriefingView(
                 horizontalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "Chào buổi sáng anh!",
+                    text = "Chào buổi sáng cậu!",
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
@@ -542,13 +567,13 @@ private fun CyberMorningBriefingView(
                 BriefingCard(
                     icon = AuraIcons.Clock,
                     title = "Trạng thái ngày mới",
-                    subtitle = "Aura đã thức dậy cùng anh. Hệ thống sẵn sàng đồng hành cả ngày."
+                    subtitle = "Aura đã thức dậy cùng cậu. Tớ sẵn sàng đồng hành cả ngày nè."
                 )
 
                 BriefingCard(
                     icon = AuraIcons.Brain,
                     title = "Mục tiêu trọng tâm",
-                    subtitle = "Kiểm tra lịch trình, hoàn thành công việc và giữ năng lượng tích cực!"
+                    subtitle = "Kiểm tra lịch trình, hoàn thành công việc và giữ năng lượng tích cực nha!"
                 )
             }
         }

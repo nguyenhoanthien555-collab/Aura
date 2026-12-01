@@ -91,6 +91,8 @@ fun SettingsScreen(
 
             SectionHeader(stringResource(R.string.settings_connection))
 
+            LanDiscoveryPicker(viewModel::onDiscoveredUrlSelected)
+
             OutlinedTextField(
                 value = state.serverUrl,
                 onValueChange = viewModel::onUrlChanged,

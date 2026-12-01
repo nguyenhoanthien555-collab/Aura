@@ -4,6 +4,9 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.aura.companion.accessibility.DeviceActionLifecycle
+import com.aura.companion.accessibility.DeviceActionLimits
+import com.aura.companion.accessibility.FileDeviceActionStateStore
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.chat.TranscriptStore
 import com.aura.companion.data.settings.SettingsStore
@@ -32,11 +35,14 @@ class AuraApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Restore interrupted device actions before any accessibility poller
+        // can admit another invocation. Corrupt/missing initialized state is
+        // intentionally fatal here: silently starting empty would reset budgets.
+        container.deviceActionLifecycle.onProcessRestart()
         createNotificationChannel()
 
         // Prime ChatGPT WebView Bridge in background to solve Turnstile and keep session warm
         val sessionToken = container.settings.current.chatgptSessionToken
-        android.util.Log.i("AuraApplication", "ChatGPT sessionToken isNotBlank=${sessionToken.isNotBlank()}, length=${sessionToken.length}")
         if (sessionToken.isNotBlank()) {
             com.aura.companion.data.remote.ChatGPTWebViewBridge.initialize(this, sessionToken)
         }
@@ -80,6 +86,14 @@ class AppContainer(application: Application) {
 
     val settings: SettingsStore by lazy { SettingsStore(application) }
 
+    val deviceActionLifecycle: DeviceActionLifecycle by lazy {
+        DeviceActionLifecycle(
+            store = FileDeviceActionStateStore(
+                File(application.filesDir, "device-action-lifecycle/state.json"),
+            ),
+        )
+    }
+
     /**
      * The conversation, across launches.
      *
@@ -91,7 +105,11 @@ class AppContainer(application: Application) {
      */
     val transcript: TranscriptStore by lazy { TranscriptStore(application) }
 
-    val repository: AuraRepository by lazy { AuraRepository(settings, transcript) }
+    val localLlm: com.aura.companion.data.local.LocalLlmManager by lazy {
+        com.aura.companion.data.local.LocalLlmManager(application, settings)
+    }
+
+    val repository: AuraRepository by lazy { AuraRepository(settings, transcript, localLlm) }
 
     val syncOutbox: EventOutbox by lazy {
         FileEventOutbox(File(application.filesDir, "sync/outbox"))
@@ -109,7 +127,8 @@ class AppContainer(application: Application) {
         com.aura.companion.voice.AuraVoiceManager(
             context = application,
             serverUrlProvider = { settings.current.serverUrl },
-            tokenProvider = { settings.current.authToken }
+            tokenProvider = { settings.current.authToken },
+            settingsProvider = settings,
         )
     }
 
@@ -140,6 +159,10 @@ class AppContainer(application: Application) {
             outbox = syncOutbox,
             inbox = syncInbox,
             cursorStore = cursorStore,
+            peerKey = {
+                "core_" + java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(settings.current.serverUrl.toByteArray()).joinToString("") { "%02x".format(it) }
+            },
         )
     }
 }

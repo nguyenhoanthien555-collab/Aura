@@ -1,0 +1,2 @@
+# Optional LAN discovery. Install in addition to the normal requirements.
+zeroconf==0.153.0

@@ -40,6 +40,10 @@ from dataclasses import dataclass
 from enum import Enum
 
 
+class ToolExecutionUnknown(RuntimeError):
+    """Execution may have partial effects; callers must stop rather than replay it."""
+
+
 class ToolStatus(str, Enum):
     """
     The canonical outcome of one tool execution.

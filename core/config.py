@@ -57,6 +57,10 @@ DEFAULT_CONFIG = {
         "groq_model": "llama-3.3-70b-versatile",
         "mistral_model": "mistral-small-latest",
 
+        "antigravity_model": "gemini-3.8-flash-low",
+        "antigravity_effort": "low",
+        "antigravity_path": "",
+
         # The Phase 11 providers. Each of these must equal its provider
         # class's `default_model`, or the Control Hub would show one model
         # and the request would carry another; the agreement is asserted in

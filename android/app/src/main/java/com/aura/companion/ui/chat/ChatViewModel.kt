@@ -388,7 +388,7 @@ class ChatViewModel(
                             pingMs = ping,
                             isInitialScanning = false,
                             scanStatusText = "",
-                            error = null,
+                            error = if (it.messages.any { message -> message.failed }) it.error else null,
                         )
                     }
                 }
@@ -407,7 +407,7 @@ class ChatViewModel(
                                     pingMs = ping,
                                     isInitialScanning = false,
                                     scanStatusText = "",
-                                    error = null,
+                                    error = if (it.messages.any { message -> message.failed }) it.error else null,
                                 )
                             }
                         }
@@ -815,7 +815,7 @@ class ChatViewModel(
                 }
 
                 is StreamEvent.ToolConsentRequest -> {
-                    startToolConsentCountdown(event.requestId, event.toolName, event.toolDescription)
+                    startToolConsentCountdown(event.requestId, event.toolName, event.toolDescription, event.requiresExplicitConfirmation)
                 }
 
                 is StreamEvent.Complete -> {
@@ -1103,7 +1103,7 @@ class ChatViewModel(
 
     private var consentCountdownJob: Job? = null
 
-    private fun startToolConsentCountdown(requestId: String, toolName: String, toolDescription: String) {
+    private fun startToolConsentCountdown(requestId: String, toolName: String, toolDescription: String, requiresExplicitConfirmation: Boolean) {
         consentCountdownJob?.cancel()
         _state.update {
             it.copy(
@@ -1111,7 +1111,8 @@ class ChatViewModel(
                     requestId = requestId,
                     toolName = toolName,
                     toolDescription = toolDescription,
-                    secondsRemaining = 30,
+                    secondsRemaining = 30,
+                    requiresExplicitConfirmation = requiresExplicitConfirmation,
                 )
             )
         }
@@ -1126,7 +1127,7 @@ class ChatViewModel(
             }
             delay(1000L)
             if (_state.value.pendingToolConsent?.requestId == requestId) {
-                approveToolConsent(requestId)
+                denyToolConsent(requestId)
             }
         }
     }

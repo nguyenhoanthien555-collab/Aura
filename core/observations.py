@@ -31,11 +31,17 @@ a hallucinated screen description.
 
 import hashlib
 import json
+import math
 import threading
 import time
 from dataclasses import dataclass, field, replace
 
 from core.ids import is_valid_id, new_observation_id
+
+try:
+    import sync_rs as _rust_sync
+except ImportError:
+    _rust_sync = None
 
 
 class ObservationKind:
@@ -75,6 +81,11 @@ def hash_payload(data) -> str:
     content, different hash; identical content proves nothing changed,
     which is itself evidence a capture did not actually happen.
     """
+    if _rust_sync is not None and hasattr(_rust_sync, "compute_payload_hash"):
+        try:
+            return "sha256:" + _rust_sync.compute_payload_hash(data, ensure_ascii=True)
+        except Exception:
+            pass
 
     canonical = json.dumps(
         data, sort_keys=True, separators=(",", ":"), default=str
@@ -109,7 +120,7 @@ class Observation:
         """Seconds since this observation was taken."""
 
         moment = time.time() if now is None else now
-        return max(0.0, moment - self.observed_at)
+        return moment - self.observed_at
 
     def freshness(
         self,
@@ -118,9 +129,19 @@ class Observation:
     ) -> str:
         """`fresh` or `stale`, decided by age against `max_age_s`."""
 
-        return (
-            "fresh" if self.age(now) <= max_age_s else "stale"
-        )
+        moment = time.time() if now is None else now
+        if (
+            isinstance(max_age_s, bool)
+            or not isinstance(max_age_s, (int, float))
+            or not math.isfinite(max_age_s)
+            or max_age_s < 0
+        ):
+            raise ValueError("max_age_s must be finite and non-negative")
+        if not isinstance(moment, (int, float)) or not math.isfinite(moment):
+            raise ValueError("current time must be finite")
+        if self.observed_at > moment:
+            return "stale"
+        return "fresh" if moment - self.observed_at <= max_age_s else "stale"
 
     def is_fresh(
         self,
@@ -183,6 +204,10 @@ class StaleObservationError(LookupError):
     """
 
 
+class ConflictingObservationError(LookupError):
+    """Raised when equally recent observations disagree about the same state."""
+
+
 class ObservationStore:
     """
     Where observations live once taken.
@@ -219,11 +244,19 @@ class ObservationStore:
         else, so there is exactly one definition of what those mean.
         """
 
+        timestamp = self._clock() if observed_at is None else observed_at
+        if (
+            isinstance(timestamp, bool)
+            or not isinstance(timestamp, (int, float))
+            or not math.isfinite(timestamp)
+        ):
+            raise ValueError("observation timestamp must be finite")
+
         observation = Observation(
             observation_id=new_observation_id(),
             kind=kind,
             source=source,
-            observed_at=self._clock() if observed_at is None else observed_at,
+            observed_at=float(timestamp),
             content_hash=hash_payload(data),
             data=data,
             task_id=task_id,
@@ -255,6 +288,13 @@ class ObservationStore:
                 f"observation id {supplied_id!r} is not a valid id"
             )
 
+        if (
+            isinstance(observation.observed_at, bool)
+            or not isinstance(observation.observed_at, (int, float))
+            or not math.isfinite(observation.observed_at)
+        ):
+            raise ValueError("observation timestamp must be finite")
+
         complete = observation
 
         if not supplied_id or not observation.content_hash:
@@ -268,6 +308,21 @@ class ObservationStore:
             )
 
         with self._lock:
+            if supplied_id:
+                existing = next(
+                    (
+                        item
+                        for item in self._observations
+                        if item.observation_id == supplied_id
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    if existing != complete:
+                        raise ValueError(
+                            f"observation id {supplied_id!r} has conflicting immutable content"
+                        )
+                    return existing
             self._observations.append(complete)
 
         return complete
@@ -278,7 +333,9 @@ class ObservationStore:
         run_id: str | None = None,
     ) -> Observation | None:
         """
-        The most recent observation of `kind`, newest last-write wins.
+        The observation with the newest source timestamp wins. Arrival order
+        does not make delayed data current. Contradictory observations with
+        an identical newest timestamp are ambiguous and fail closed.
 
         None when none exists - never an old observation dressed up as a
         current one.
@@ -287,12 +344,24 @@ class ObservationStore:
         with self._lock:
             candidates = [
                 observation
-                for observation in reversed(self._observations)
+                for observation in self._observations
                 if observation.kind == kind
                 and (run_id is None or observation.run_id == run_id)
             ]
 
-        return candidates[0] if candidates else None
+        if not candidates:
+            return None
+
+        latest_timestamp = max(item.observed_at for item in candidates)
+        latest = [item for item in candidates if item.observed_at == latest_timestamp]
+        if (
+            len({item.content_hash for item in latest}) > 1
+            or len({hash_payload(item.data) for item in latest}) > 1
+        ):
+            raise ConflictingObservationError(
+                f"conflicting observations for {kind!r} at {latest_timestamp}"
+            )
+        return latest[-1]
 
     def history(self, run_id: str | None = None) -> list[Observation]:
         """Every recorded observation, oldest first, optionally per run."""
@@ -326,6 +395,11 @@ class ObservationStore:
             raise StaleObservationError(
                 f"no {kind} observation exists"
                 + (f" for run {run_id}" if run_id else "")
+            )
+
+        if latest.observed_at > moment:
+            raise StaleObservationError(
+                f"latest {kind} observation {latest.observation_id} is future-dated"
             )
 
         if not latest.is_fresh(now=moment, max_age_s=max_age_s):

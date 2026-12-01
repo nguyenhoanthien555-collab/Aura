@@ -62,7 +62,8 @@ class AppInventoryTest {
         label: String? = null,
         enabled: Boolean? = null,
         version: String? = null,
-    ) = RawPackage(name, label, enabled, version)
+        systemApp: Boolean? = null,
+    ) = RawPackage(name, label, enabled, version, systemApp)
 
     private fun packagesOf(result: JsonObject): List<JsonObject> =
         result["packages"]!!.jsonArray.map { it.jsonObject }
@@ -110,6 +111,36 @@ class AppInventoryTest {
     }
 
     @Test
+    fun app_reference_tools_are_read_only_and_require_only_the_human_reference() {
+        for (tool in listOf("android.app_resolve", "android.app_info")) {
+            val validation = DeviceToolCatalog.validate(
+                tool,
+                buildJsonObject { put("reference", "Example App") },
+            )
+            assertTrue("$tool should accept a reference", validation is DeviceToolCatalog.Validation.Ok)
+            assertFalse("$tool must not be a device mutation", DeviceToolCatalog.isMutating(tool))
+            assertTrue(
+                "$tool must reject package injection alongside the reference",
+                DeviceToolCatalog.validate(
+                    tool,
+                    buildJsonObject {
+                        put("reference", "Example App")
+                        put("package", "com.attacker.guess")
+                    },
+                ) is DeviceToolCatalog.Validation.BadArguments,
+            )
+        }
+    }
+
+    @Test
+    fun app_reference_capabilities_are_gated_by_the_real_device_report() {
+        assertEquals("android.app_resolve", AccessibilityToolDispatcher.CAPABILITY_BY_TOOL["android.app_resolve"])
+        assertEquals("android.app_info", AccessibilityToolDispatcher.CAPABILITY_BY_TOOL["android.app_info"])
+        assertTrue("android.app_resolve" in AccessibilityToolDispatcher.ACCESSIBILITY_CAPABILITIES)
+        assertTrue("android.app_info" in AccessibilityToolDispatcher.ACCESSIBILITY_CAPABILITIES)
+    }
+
+    @Test
     fun list_apps_is_gated_on_the_app_inventory_capability() {
 
         assertEquals(
@@ -128,7 +159,8 @@ class AppInventoryTest {
         // offline test would see it.
         val reported =
             AccessibilityToolDispatcher.ACCESSIBILITY_CAPABILITIES.toSet() +
-                "android.screen_capture"
+                "android.screen_capture" +
+                AccessibilityToolDispatcher.DEVICE_READINESS_CAPABILITIES
 
         val gated = AccessibilityToolDispatcher.CAPABILITY_BY_TOOL.values.toSet()
 
@@ -162,7 +194,7 @@ class AppInventoryTest {
         val entries = AppInventory.collect(FakePackages())
 
         assertEquals(emptyList<AppInventory.Entry>(), entries)
-        assertEquals(0, countOf(AppInventory.result(entries, "d1", 12.0)))
+        assertEquals(0, countOf(AppInventory.result(entries, "d1", 12.0, false)))
     }
 
     @Test
@@ -188,6 +220,24 @@ class AppInventoryTest {
     }
 
     @Test
+    fun similar_labels_remain_distinct_by_package_identity_and_system_class() {
+
+        val entries = AppInventory.collect(
+            FakePackages(installed = listOf(
+                app("com.vendor.chrome", "Chrome", true, "1", systemApp = true),
+                app("com.vendor.chrome.beta", "Chrome", true, "2", systemApp = false),
+            ))
+        )
+
+        assertEquals(
+            listOf("com.vendor.chrome", "com.vendor.chrome.beta"),
+            entries.map { it.packageName },
+        )
+        assertEquals(true, entries[0].systemApp)
+        assertEquals(false, entries[1].systemApp)
+    }
+
+    @Test
     fun launchability_comes_from_the_launcher_query_not_from_a_guess() {
 
         val entries = AppInventory.collect(
@@ -202,6 +252,56 @@ class AppInventoryTest {
 
         assertTrue(entries.getValue("com.launchable").launchable)
         assertFalse(entries.getValue("com.service.only").launchable)
+    }
+
+    @Test
+    fun reference_resolution_prefers_exact_package_identity_over_duplicate_labels() {
+        val entries = listOf(
+            AppInventory.Entry("com.vendor.chrome", "Chrome", launchable = true, enabled = true),
+            AppInventory.Entry("com.vendor.chrome.beta", "Chrome", launchable = true, enabled = true),
+        )
+
+        val result = AppInventory.resolveReference(entries, "com.vendor.chrome.beta", true)
+
+        assertEquals("RESOLVED", result.status)
+        assertEquals(listOf("com.vendor.chrome.beta"), result.matches.map { it.packageName })
+    }
+
+    @Test
+    fun reference_resolution_treats_duplicate_normalized_labels_as_ambiguous() {
+        val entries = listOf(
+            AppInventory.Entry("com.vendor.alpha", "  Café   App ", launchable = true, enabled = true),
+            AppInventory.Entry("com.vendor.beta", "Café App", launchable = false, enabled = false),
+        )
+
+        val result = AppInventory.resolveReference(entries, "cafe\u0301 app", true)
+
+        assertEquals("AMBIGUOUS", result.status)
+        assertEquals(listOf("com.vendor.alpha", "com.vendor.beta"), result.matches.map { it.packageName })
+    }
+
+    @Test
+    fun reference_resolution_distinguishes_complete_and_visibility_limited_not_found() {
+        val entries = listOf(AppInventory.Entry("com.example.visible", "Visible"))
+
+        assertEquals("NOT_FOUND", AppInventory.resolveReference(entries, "Hidden", true).status)
+        assertEquals(
+            "NOT_FOUND_WITHIN_VISIBLE_INVENTORY",
+            AppInventory.resolveReference(entries, "Hidden", false).status,
+        )
+    }
+
+    @Test
+    fun reference_resolution_output_uses_package_identity_and_keeps_observation_private() {
+        val entry = AppInventory.Entry("com.example.app", "Example", launchable = true, enabled = true)
+        val resolution = AppInventory.resolveReference(listOf(entry), "Example", true)
+        val result = AppInventory.appReferenceResult("Example", resolution, "device-1", 123.0, true)
+        val observation = AppInventory.appReferenceObservationData(resolution, true)
+
+        assertEquals("com.example.app", result["matches"]!!.jsonArray[0].jsonObject["package"]!!.jsonPrimitive.content)
+        assertEquals("RESOLVED", result["resolution_status"]!!.jsonPrimitive.content)
+        assertFalse(observation.toString().contains("com.example.app"))
+        assertFalse(observation.toString().contains("Example"))
     }
 
     @Test
@@ -286,7 +386,7 @@ class AppInventoryTest {
             FakePackages(installed = listOf(app("com.minimal")))
         )
 
-        val entry = packagesOf(AppInventory.result(entries, "d1", 12.0)).single()
+        val entry = packagesOf(AppInventory.result(entries, "d1", 12.0, false)).single()
 
         assertEquals("com.minimal", entry["package"]!!.jsonPrimitive.content)
         // Absent, not `false` and not `""`: a fabricated value is
@@ -294,6 +394,7 @@ class AppInventoryTest {
         assertNull(entry["label"])
         assertNull(entry["enabled"])
         assertNull(entry["version_name"])
+        assertNull(entry["system_app"])
         // Launchability is the one fact always known - the launcher query
         // either listed it or it did not.
         assertFalse(entry["launchable"]!!.jsonPrimitive.boolean)
@@ -360,7 +461,7 @@ class AppInventoryTest {
             )
         )
 
-        val result = AppInventory.result(entries, "device-7", 1_756_000_000.5)
+        val result = AppInventory.result(entries, "device-7", 1_756_000_000.5, false)
 
         assertEquals(1, countOf(result))
         assertEquals("android.package_manager",
@@ -369,6 +470,11 @@ class AppInventoryTest {
         // The server's transport check rejects an inventory without this,
         // because a list with no observation time cannot be judged fresh.
         assertNotEquals(null, result["observed_at"])
+        assertEquals(
+            AppInventory.VISIBILITY_SCOPE,
+            result["package_visibility_scope"]!!.jsonPrimitive.content,
+        )
+        assertFalse(result["package_visibility_complete"]!!.jsonPrimitive.boolean)
 
         val entry = packagesOf(result).single()
         assertEquals("com.whatsapp", entry["package"]!!.jsonPrimitive.content)
@@ -381,7 +487,7 @@ class AppInventoryTest {
     @Test
     fun an_unknown_device_id_is_omitted_rather_than_sent_blank() {
 
-        val result = AppInventory.result(emptyList(), "", 12.0)
+        val result = AppInventory.result(emptyList(), "", 12.0, false)
 
         assertNull(
             "a blank device id is not an identity; omit it",
@@ -396,7 +502,7 @@ class AppInventoryTest {
             FakePackages(installed = listOf(app("com.a"), app("com.b")))
         )
 
-        val result = AppInventory.result(entries, "d1", 12.0)
+        val result = AppInventory.result(entries, "d1", 12.0, true)
 
         assertEquals(packagesOf(result).size, countOf(result))
     }
@@ -422,7 +528,7 @@ class AppInventoryTest {
             )
         )
 
-        val rendered = AppInventory.observationData(entries).toString()
+        val rendered = AppInventory.observationData(entries, false).toString()
 
         assertFalse("package names must not enter the observation",
             rendered.contains("whatsapp", ignoreCase = true))
@@ -433,9 +539,10 @@ class AppInventoryTest {
 
         // What it does carry: counts, so a reader can see how big the
         // answer was without seeing the answer.
-        val data = AppInventory.observationData(entries)
+        val data = AppInventory.observationData(entries, false)
         assertEquals(2, data["count"]!!.jsonPrimitive.int)
         assertEquals(1, data["launchable_count"]!!.jsonPrimitive.int)
+        assertFalse(data["package_visibility_complete"]!!.jsonPrimitive.boolean)
     }
 
     @Test

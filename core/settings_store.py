@@ -441,6 +441,9 @@ ALLOWED: dict[str, object] = {
     # that shipped this morning. Each is length-capped and its effect is
     # visible immediately via the provider test.
     "llm.provider": _provider_name,
+    "llm.antigravity_model": _non_empty_text(120),
+    "llm.antigravity_effort": _clearable_text(20),
+    "llm.antigravity_path": _clearable_text(512),
     "llm.gemini_model": _non_empty_text(120),
     "llm.fallback_providers": _provider_list,
     "llm.fallback_model": _non_empty_text(120),
@@ -463,6 +466,7 @@ ALLOWED: dict[str, object] = {
     "llm.custom_model": _clearable_text(120),
     # One key per lane rather than a single nested dict, so an unknown
     # task name is refused by name instead of being stored and ignored.
+    "llm.task_models.vision": _lane_provider,
     "llm.task_models.reasoning": _lane_provider,
     "llm.task_models.coding": _lane_provider,
     "llm.task_models.tool_planning": _lane_provider,

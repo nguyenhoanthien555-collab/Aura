@@ -53,15 +53,35 @@ class ConflictType(str, Enum):
     CONCURRENT_MUTATION = "CONCURRENT_MUTATION"
 
 
-def canonical_json(data: Any) -> str:
-    """Deterministic, sorted-key JSON serialization for hashing."""
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+try:
+    from sync_rs import (
+        canonical_json as _rust_canonical_json,
+        compute_payload_hash as _rust_compute_payload_hash,
+    )
 
+    def canonical_json(data: Any) -> str:
+        """Deterministic, sorted-key JSON serialization for hashing (Rust accelerated)."""
+        try:
+            return _rust_canonical_json(data)
+        except Exception:
+            return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
-def compute_payload_hash(payload: Any) -> str:
-    """SHA-256 hash of canonically serialized payload."""
-    canonical = canonical_json(payload)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    def compute_payload_hash(payload: Any) -> str:
+        """SHA-256 hash of canonically serialized payload (Rust accelerated)."""
+        try:
+            return _rust_compute_payload_hash(payload)
+        except Exception:
+            canonical = canonical_json(payload)
+            return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+except ImportError:
+    def canonical_json(data: Any) -> str:
+        """Deterministic, sorted-key JSON serialization for hashing."""
+        return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+    def compute_payload_hash(payload: Any) -> str:
+        """SHA-256 hash of canonically serialized payload."""
+        canonical = canonical_json(payload)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass

@@ -210,6 +210,15 @@ class AvatarController:
             "blink", bool(getattr(event, "double", False)), what="blink"
         )
 
+    def on_audio_amplitude(self, amplitude: float) -> None:
+        """
+        Notify renderer of audio speech amplitude [0.0, 1.0] for mouth-flap animation.
+        Optional by absence: ignored if renderer does not support set_mouth_open or set_amplitude.
+        """
+        amp = max(0.0, min(1.0, float(amplitude)))
+        self._offer("set_mouth_open", amp, what="mouth_open")
+        self._offer("set_amplitude", amp, what="amplitude")
+
     def _play(self, motion: str, loop: bool = False) -> None:
 
         if not motion:

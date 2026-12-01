@@ -1,6 +1,4 @@
-"""
-Tests for Tool Awareness, Speculative Stream Buffering, and Streaming Tool Calling.
-"""
+"""Tests for stream buffering and the no-model-tool-execution boundary."""
 
 import json
 from typing import Iterator
@@ -105,13 +103,38 @@ def test_chat_stream_normal_text_yields_immediately():
     assert len(chunks) > 1
 
 
-def test_chat_stream_tool_calling_swallows_json_and_returns_grounded_answer():
-    # Round 1: Model emits tool call JSON
-    # Round 2: Model answers using the tool result
-    tool_call_json = '{"tool": "mock_calc", "arguments": {"expr": "2+2"}}'
-    final_answer = "Kết quả phép tính 2+2 là evaluated:2+2."
+def test_chat_stream_uses_typed_action_result_before_narration():
+    llm = ScriptedStreamLLM("The typed action completed.")
+    registry = ToolRegistry()
+    registry.register(EchoMathTool())
+    executor = ToolExecutor(
+        registry=registry,
+        policy=ToolPolicy(enabled=True, allowed=frozenset({"mock_calc"})),
+    )
+    conv = ConversationManager(
+        memory=DummyStore(),
+        builder=PromptBuilder(),
+        llm=llm,
+        tools=executor,
+    )
+    seen = []
 
-    llm = ScriptedStreamLLM(tool_call_json, final_answer)
+    def typed_action_result(request_text, turn):
+        seen.append(request_text)
+        return "typed-result-for-stream"
+
+    conv._typed_action_result = typed_action_result
+
+    list(conv.chat_stream("Calculate 2+2", offer_tools=True))
+
+    assert seen == ["Calculate 2+2"]
+    assert "typed-result-for-stream" in llm.prompts[0]
+    assert TOOLS not in llm.prompts[0]
+
+
+def test_chat_stream_rejects_raw_tool_json_without_executing_or_leaking_it():
+    tool_call_json = '{"tool": "mock_calc", "arguments": {"expr": "2+2"}}'
+    llm = ScriptedStreamLLM(tool_call_json)
     mem = DummyStore()
 
     registry = ToolRegistry()
@@ -125,26 +148,24 @@ def test_chat_stream_tool_calling_swallows_json_and_returns_grounded_answer():
         llm=llm,
         tools=executor,
     )
+    conv.action_decision = None
 
     chunks = list(conv.chat_stream("Tính 2+2 giúp anh", offer_tools=True))
     output = "".join(chunks)
 
-    # CRITICAL INVARIANT: The raw tool JSON must NEVER be streamed to the user
+    # Raw streaming output is never an execution path. Without the typed
+    # boundary, malformed or legacy tool JSON must be withheld.
     assert '{"tool":' not in output
     assert '"arguments":' not in output
-
-    # The final grounded answer must be returned
-    assert "Kết quả phép tính 2+2 là evaluated:2+2." in output
-    assert len(llm.prompts) == 2  # 1st for tool call, 2nd for grounded answer
+    assert output == "No action ran. Tool requests must use Aura's typed capability resolver."
+    assert len(llm.prompts) == 1
 
 
-def test_chat_stream_with_sandbox_python_tool():
+def test_chat_stream_never_executes_sandbox_tool_json():
     from tools.builtins.sandbox import ExecuteSandboxPythonTool
 
     tool_call_json = '{"tool": "python_sandbox", "arguments": {"code": "print(2**10)"}}'
-    final_answer = "2 lũy thừa 10 là 1024."
-
-    llm = ScriptedStreamLLM(tool_call_json, final_answer)
+    llm = ScriptedStreamLLM(tool_call_json)
     mem = DummyStore()
 
     registry = ToolRegistry()
@@ -160,11 +181,15 @@ def test_chat_stream_with_sandbox_python_tool():
         llm=llm,
         tools=executor,
     )
+    conv.action_decision = None
+    tool_calls = []
+    conv._run_tool = lambda *args, **kwargs: tool_calls.append(args) or "unexpected execution"
 
     chunks = list(conv.chat_stream("Tính 2^10 trong sandbox", offer_tools=True))
     output = "".join(chunks)
 
     assert '{"tool":' not in output
-    assert "2 lũy thừa 10 là 1024." in output
-    # Second prompt must contain TOOL RESULTS with the real output 1024 from sandbox
-    assert "1024" in llm.prompts[1]
+    assert '"arguments":' not in output
+    assert output == "No action ran. Tool requests must use Aura's typed capability resolver."
+    assert tool_calls == []
+    assert len(llm.prompts) == 1

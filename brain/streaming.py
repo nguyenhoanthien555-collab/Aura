@@ -29,6 +29,13 @@ stream, so every consumer downstream has exactly one code path.
 import re
 from typing import Iterable, Iterator, Protocol, runtime_checkable
 
+try:
+    import streaming_rs as _rust_streaming
+    _NativeSentenceAggregator = _rust_streaming.SentenceAggregator
+except ImportError:
+    _rust_streaming = None
+    _NativeSentenceAggregator = None
+
 
 @runtime_checkable
 class StreamingLLM(Protocol):
@@ -113,7 +120,7 @@ ABBREVIATIONS = frozenset(
 FENCE = "```"
 
 
-class SentenceAggregator:
+class PurePythonSentenceAggregator:
     """
     Turns a fragment stream into a sentence stream.
 
@@ -253,6 +260,12 @@ class SentenceAggregator:
         )
 
 
+if _NativeSentenceAggregator is not None:
+    SentenceAggregator = _NativeSentenceAggregator
+else:
+    SentenceAggregator = PurePythonSentenceAggregator
+
+
 def _is_abbreviation(text: str, end: int) -> bool:
     """True when the punctuation at `end` closes a known abbreviation."""
 
@@ -288,5 +301,6 @@ __all__ = [
     "can_stream",
     "stream_of",
     "SentenceAggregator",
+    "PurePythonSentenceAggregator",
     "sentences_of",
 ]

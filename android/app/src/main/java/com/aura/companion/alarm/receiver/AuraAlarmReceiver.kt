@@ -102,7 +102,7 @@ class AuraAlarmReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("⏰ $label")
-            .setContentText("Aura đang gọi anh thức dậy...")
+            .setContentText("Aura đang gọi cậu thức dậy nè...")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

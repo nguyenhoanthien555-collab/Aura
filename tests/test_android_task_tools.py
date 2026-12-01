@@ -28,6 +28,8 @@ from tools.schema import openai_function_schema
 
 
 EXPECTED_TASK_TOOLS = {
+    "android.notification.prepare_reply",
+    "android.notification.send_reply",
     "android.send_sms",
     "android.read_sms",
     "android.create_calendar_event",
@@ -40,6 +42,11 @@ EXPECTED_TASK_TOOLS = {
     "android.get_clipboard",
     "android.toggle_flashlight",
     "android.get_device_health",
+    "android.resolve_contact",
+    "android.get_network_state",
+    "android.get_wifi_state",
+    "android.get_bluetooth_state",
+    "android.get_audio_state",
 }
 
 
@@ -124,6 +131,7 @@ def test_task_tools_risk_and_side_effects():
 def test_send_sms_execution_and_postcondition_evidence():
     bridge, _, executor, _ = make_task_executor()
 
+    executor.confirm = lambda tool, args: True
     res = executor.execute("android.send_sms", {"recipient": "+15551234567", "message": "Hello from AURA test"})
 
     assert res.ok is True
@@ -140,6 +148,7 @@ def test_send_sms_execution_and_postcondition_evidence():
 
 def test_send_sms_empty_arguments_fails():
     _, _, executor, _ = make_task_executor()
+    executor.confirm = lambda tool, args: True
 
     res = executor.execute("android.send_sms", {"recipient": "", "message": ""})
     assert res.ok is False
@@ -215,6 +224,7 @@ def test_search_contacts_by_name_and_phone():
 
 def test_task_tool_postcondition_binds_and_verifies_claim():
     bridge, _, executor, _ = make_task_executor()
+    executor.confirm = lambda tool, args: True
 
     result = executor.execute("android.send_sms", {"recipient": "+15551234567", "message": "Arrived safely."})
     assert result.ok is True

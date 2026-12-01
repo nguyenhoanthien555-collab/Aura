@@ -1,0 +1,19 @@
+{
+  "name": "yuna-gateway",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "YUNA Cloudflare Worker Gateway for Gemini 4 Hydrogen and Managed Antigravity",
+  "main": "src/index.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test test/gateway.test.js",
+    "deploy": "wrangler deploy"
+  },
+  "keywords": ["cloudflare", "worker", "gemini-4-hydrogen", "yuna", "openai-compatible"],
+  "author": "YUNA Development Team",
+  "license": "MIT",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20241022.0",
+    "typescript": "^5.6.3"
+  }
+}

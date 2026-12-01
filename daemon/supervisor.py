@@ -66,6 +66,7 @@ class AuraDaemon:
         backup_dir: Optional[Any] = None,
         prune_interval: float = 3600.0,
         prune_retention_limit: int = 5000,
+        overnight_service: Optional[Any] = None,
     ):
         self.offline = offline
         self.poll_interval = poll_interval
@@ -82,6 +83,7 @@ class AuraDaemon:
         self.task_runtime = task_runtime
         self.tool_registry = tool_registry
         self.tool_executor = tool_executor
+        self.overnight_service = overnight_service
 
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
@@ -119,6 +121,11 @@ class AuraDaemon:
     def stop(self, timeout: float = 5.0) -> None:
         """Stops the daemon gracefully."""
         with self._lock:
+            if self.overnight_service is not None:
+                try:
+                    self.overnight_service.shutdown()
+                except Exception:
+                    logger.error("Overnight shutdown persistence failed; admission is revoked")
             if not self.is_running:
                 return
             self._stop_event.set()
@@ -176,6 +183,10 @@ class AuraDaemon:
 
     def _step_task_worker(self) -> None:
         """Processes any ready task steps or recovers pending tasks."""
+        if self.overnight_service is not None:
+            # Short coordination tick; TaskRuntime owns all worker threads.
+            # Persistence errors abort this tick before any additional admission.
+            self.overnight_service.tick()
         if self.task_runtime is None:
             return
 

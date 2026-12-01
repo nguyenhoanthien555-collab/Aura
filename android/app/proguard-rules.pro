@@ -71,3 +71,7 @@
 
 -keep class com.aura.companion.screen.ScreenObservationService { *; }
 -keep class com.aura.companion.AuraApplication { *; }
+
+# Native Vosk/JNA entrypoints are reached through reflection and JNI.
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }

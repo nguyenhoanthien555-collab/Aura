@@ -180,6 +180,57 @@ class TestActionClaims:
         assert result.decision is VerifierDecision.PASS
         assert result.repaired_text == "I sent the email."
 
+    def test_android_postcondition_detail_grounds_the_observed_target(
+        self, verifier, ledger,
+    ):
+        ledger.add_tool(
+            tool="aura_jev_task",
+            status=ToolStatus.SUCCESS.value,
+            evidence=(Evidence(
+                kind=EvidenceKind.POSTCONDITION,
+                source="android.postcondition",
+                verified=True,
+                detail="text_visible=AURA Gate A target",
+            ),),
+            outcome="android.verify completed",
+        )
+
+        result = verifier.verify(
+            "I checked your phone screen and confirmed the AURA Gate A target is visible.",
+            ledger,
+        )
+
+        assert result.claims[0].state is ClaimState.VERIFIED
+        assert result.decision is VerifierDecision.PASS
+        assert result.repaired_text == result.text
+
+    def test_false_android_postcondition_contradicts_the_target_claim(
+        self, verifier, ledger,
+    ):
+        ledger.add_tool(
+            tool="aura_jev_task",
+            status=ToolStatus.FAILED.value,
+            evidence=(Evidence(
+                kind=EvidenceKind.POSTCONDITION,
+                source="android.postcondition",
+                verified=False,
+                detail="text_visible=AURA Gate A target",
+            ),),
+            outcome="android.verify returned but the check failed",
+        )
+
+        result = verifier.verify(
+            "I checked your phone screen and confirmed the AURA Gate A target is visible.",
+            ledger,
+        )
+
+        assert result.claims[0].state is ClaimState.CONTRADICTED
+        assert result.decision in {
+            VerifierDecision.REPAIR,
+            VerifierDecision.REFUSE_UNSUPPORTED_CLAIM,
+        }
+        assert "visible" not in result.repaired_text.lower()
+
     def test_success_without_verification_is_inferred_and_qualified(
         self, verifier, ledger,
     ):

@@ -109,6 +109,7 @@ class _Turn:
     context: dict | None = None
     session_id: str = "default"
     history: list[Message] = field(default_factory=list)
+    history_count_before_compaction: int | None = None
     vision: VisionContextLike | None = None
     knowledge: list[str] = field(default_factory=list)
     temporal: list[str] = field(default_factory=list)
@@ -130,6 +131,21 @@ class _Turn:
     # turn actually gathered, and travels with the turn so the final text
     # can be checked against exactly what happened.
     ledger: "object | None" = None
+
+
+def _prior_user_context(turn: _Turn | None, current_request: str) -> tuple[str, ...]:
+    if turn is None:
+        return ()
+    history = getattr(turn, "history", ()) or ()
+    prior = []
+    for message in history:
+        role = getattr(message, "role", "")
+        role = getattr(role, "value", role)
+        content = getattr(message, "content", "")
+        if role == "user" and isinstance(content, str) and content.strip():
+            if content.strip() != current_request.strip():
+                prior.append(content.strip())
+    return tuple(prior[-4:])
 
 
 def _is_tool_request_prefix(text: str) -> tuple[bool, bool]:
@@ -183,6 +199,19 @@ class ConversationManager:
         self.persona = persona
         self.tools = tools
         self.invocation_ledger = invocation_ledger
+
+        # The shared typed decision boundary is created from the already
+        # injected executor/registry. It owns no execution or lifecycle
+        # state; a model's free-form tool name/arguments are only a request
+        # to interpret the original user turn.
+        self.action_decision = None
+        if tools is not None and getattr(tools, "registry", None) is not None:
+            from core.action_pipeline import ActionDecisionPipeline
+            self.action_decision = ActionDecisionPipeline(
+                registry=tools.registry,
+                executor=tools,
+                availability=lambda name: name in tools.available(),
+            )
 
         # Both optional, both defaulting to None so that every existing
         # caller builds the prompt it built before Phase 8.
@@ -258,11 +287,20 @@ class ConversationManager:
         machine = is_machine_turn(context)
 
         user_msg, prompt, turn, task = self._prepare(
-            user_message, contexts, source, context, machine=machine, session_id=session_id
+            user_message, contexts, source, context, machine=machine,
+            offer_tools=self.action_decision is None,
+            session_id=session_id,
         )
 
         if not machine:
             self._emit(ThinkingEvent())
+
+        if not machine and self.action_decision is not None:
+            action_prompt = self._prompt_with_typed_action_result(
+                user_message, turn
+            )
+            if action_prompt is not None:
+                prompt = action_prompt
 
         text = self._generate(prompt, task, context=context)
 
@@ -337,12 +375,12 @@ class ConversationManager:
         does, and the partial reply is not saved. A half turn in history
         would be indistinguishable from a real one on the next prompt.
 
-        Streaming offers no tools, deliberately, even when a runner is
-        wired up. A tool request is a JSON object, and a streamed one is
-        already on the user's screen a token at a time before there is
-        enough of it to recognise as a request - the reply would have to
-        be retracted after being read. A caller that wants Aura to be able
-        to do something uses `chat`; this path answers, it does not act.
+        Streaming never gives the model direct tools. For ordinary turns,
+        the typed decision pipeline resolves and, if permitted, executes an
+        action through normal preflight and ToolExecutor before narration.
+        The provider stream only narrates that result; raw tool-shaped output
+        is withheld and refused because streamed content cannot be retracted.
+        Without the typed boundary, this path does not act.
 
         A machine turn still yields its fragments, because the caller
         asked for them, but publishes nothing and saves nothing - see
@@ -377,18 +415,9 @@ class ConversationManager:
         if offer_tools is None:
             offer_tools = bool((context or {}).get("offer_tools", False))
 
-        tools_available = False
-        if self.tools is not None:
-            if hasattr(self.tools, "available"):
-                tools_available = len(self.tools.available()) > 0
-            else:
-                tools_available = bool(getattr(self.tools, "catalogue", lambda: "")())
-
-        can_offer_tools = bool(offer_tools and tools_available)
-
         user_msg, prompt, turn, _task = self._prepare(
             user_message, contexts, source, context,
-            machine=machine, offer_tools=can_offer_tools,
+            machine=machine, offer_tools=False,
             session_id=session_id,
         )
 
@@ -396,68 +425,68 @@ class ConversationManager:
             self._emit(ThinkingEvent())
             self._emit(StreamStartedEvent())
 
+        if not machine and self.action_decision is not None:
+            action_prompt = self._prompt_with_typed_action_result(
+                user_message, turn
+            )
+            if action_prompt is not None:
+                prompt = action_prompt
+
         pieces: list[str] = []
 
         try:
             stream_gen = stream_of(self.llm, prompt, context=context)
 
-            if machine or not can_offer_tools:
-                for index, fragment in enumerate(stream_gen):
-                    if not fragment:
+            buffer: list[str] = []
+            decided = False
+            rejected_tool_request = False
+
+            for fragment in stream_gen:
+                if not fragment:
+                    continue
+
+                if not decided:
+                    buffer.append(fragment)
+                    is_tool_call, is_decided = _is_tool_request_prefix("".join(buffer))
+                    if not is_decided:
                         continue
+                    decided = True
+                    if is_tool_call:
+                        rejected_tool_request = True
+                        buffer.clear()
+                        continue
+                    for chunk in buffer:
+                        pieces.append(chunk)
+                        if not machine:
+                            self._emit(StreamChunkEvent(text=chunk, index=len(pieces) - 1))
+                        yield chunk
+                    buffer.clear()
+                    continue
+
+                if not rejected_tool_request:
                     pieces.append(fragment)
                     if not machine:
-                        self._emit(StreamChunkEvent(text=fragment, index=index))
+                        self._emit(StreamChunkEvent(text=fragment, index=len(pieces) - 1))
                     yield fragment
-            else:
-                buffer: list[str] = []
-                is_tool = False
-                decided = False
 
-                for fragment in stream_gen:
-                    if not fragment:
-                        continue
+            if not decided and buffer:
+                if read_tool_call("".join(buffer)) is not None:
+                    rejected_tool_request = True
+                else:
+                    for chunk in buffer:
+                        pieces.append(chunk)
+                        if not machine:
+                            self._emit(StreamChunkEvent(text=chunk, index=len(pieces) - 1))
+                        yield chunk
 
-                    if not decided:
-                        buffer.append(fragment)
-                        buffered_text = "".join(buffer)
-                        is_tool_call, is_decided = _is_tool_request_prefix(buffered_text)
-                        if is_decided:
-                            decided = True
-                            if is_tool_call:
-                                is_tool = True
-                            else:
-                                for idx, chunk in enumerate(buffer):
-                                    pieces.append(chunk)
-                                    self._emit(StreamChunkEvent(text=chunk, index=idx))
-                                    yield chunk
-                                buffer.clear()
-                    elif is_tool:
-                        buffer.append(fragment)
-                    else:
-                        idx = len(pieces)
-                        pieces.append(fragment)
-                        self._emit(StreamChunkEvent(text=fragment, index=idx))
-                        yield fragment
-
-                if not decided and buffer:
-                    full_buf = "".join(buffer)
-                    req = read_tool_call(full_buf)
-                    if req is not None:
-                        is_tool = True
-                    else:
-                        for idx, chunk in enumerate(buffer):
-                            pieces.append(chunk)
-                            self._emit(StreamChunkEvent(text=chunk, index=idx))
-                            yield chunk
-                        buffer.clear()
-
-                if is_tool:
-                    raw_tool_text = "".join(buffer)
-                    resolved_text = self._resolve_tools(raw_tool_text, turn)
-                    pieces = [resolved_text]
-                    self._emit(StreamChunkEvent(text=resolved_text, index=0))
-                    yield resolved_text
+            if rejected_tool_request:
+                refusal = (
+                    "No action ran. Tool requests must use Aura's typed capability resolver."
+                )
+                pieces = [refusal]
+                if not machine:
+                    self._emit(StreamChunkEvent(text=refusal, index=0))
+                yield refusal
 
         except Exception as error:
             self._emit(ErrorEvent(message=str(error), source="llm"))
@@ -587,6 +616,7 @@ class ConversationManager:
         history = self.history(session_id=session_id)
 
         # Apply conversational context compaction if history exceeds threshold
+        history_count_before_compaction = len(history)
         if self.compactor.should_compact(history):
             history, _ = self.compactor.compact(history)
 
@@ -601,6 +631,7 @@ class ConversationManager:
             context=context,
             session_id=session_id,
             history=history,
+            history_count_before_compaction=history_count_before_compaction,
             persona=persona_of(self.persona, history, user_msg),
             vision=self._vision_context(context),
             knowledge=self._knowledge_for(user_msg.content),
@@ -682,14 +713,16 @@ class ConversationManager:
             host_environment=turn.host_environment,
             vision=turn.vision,
             knowledge=turn.knowledge,
-            identity=anchor_of(self.identity, len(turn.history)),
+            identity=anchor_of(self.identity, turn.history_count_before_compaction if turn.history_count_before_compaction is not None else len(turn.history)),
             persona=render_of(self.persona, turn.persona),
             style=hint_of(self.style),
             context=turn.context,
             tools=self._catalogue() if offer_tools else None,
             tool_results=tool_results,
             temporal=turn.temporal,
-            capabilities=self._render_capabilities(),
+            capabilities=(
+                self._render_capabilities() if offer_tools else None
+            ),
         )
 
 
@@ -750,6 +783,18 @@ class ConversationManager:
         `execute`, and a denial comes back as an ordinary failed result.
         """
 
+        if self.action_decision is not None:
+            # Typed requests are resolved before narration. A model that
+            # nevertheless emits an executable-looking payload receives a
+            # truthful refusal; it can never reach ToolExecutor here.
+            proposed = read_tool_call(text)
+            if proposed is not None:
+                return (
+                    "No action ran. Tool names and arguments must come from "
+                    "Aura's typed capability resolver, not model output."
+                )
+            return text
+
         if turn is None or not self._catalogue():
             return text
 
@@ -799,8 +844,84 @@ class ConversationManager:
 
         return text
 
+    def _prompt_with_typed_action_result(
+        self, request_text: str, turn: _Turn | None
+    ) -> str | None:
+        result = self._typed_action_result(request_text, turn)
+        if result is None:
+            return None
+        return self._compose(turn, tool_results=[result], offer_tools=False)
 
-    def _run_tool(self, call: ToolCall, turn=None) -> str:
+    def _typed_action_result(self, request_text: str, turn: _Turn | None) -> str | None:
+        """Interpret and execute only a resolver-created typed plan."""
+
+        try:
+            intent, constraints, resolution = self.action_decision.prepare(
+                request_text, self.llm,
+                context=_prior_user_context(turn, request_text),
+            )
+        except Exception as error:
+            logger.warning(
+                "Typed action interpretation failed closed: %s",
+                type(error).__name__,
+            )
+            return (
+                "No action ran. Aura could not safely interpret the request "
+                "as a typed capability request."
+            )
+
+        status = getattr(resolution.status, "value", str(resolution.status))
+        if status == "ready" and resolution.plan is not None:
+            preflight = self.action_decision.check_plan(
+                resolution.plan, intent, constraints
+            )
+            if preflight.decision.value not in {"allow", "require_confirmation"}:
+                return f"No action ran. {preflight.message or preflight.code}"
+
+            typed = resolution.plan.typed_action
+            if typed is None:
+                return "No action ran. Aura did not produce a typed capability plan."
+
+            from brain.tool_calling import ToolCall
+
+            call = ToolCall(
+                name=typed.capability_id,
+                arguments=dict(typed.arguments),
+            )
+            return self._run_tool(
+                call,
+                turn,
+                typed_resolution=(resolution.plan, intent, constraints),
+            )
+
+        if status == "clarify":
+            requirement = getattr(resolution, "clarification_requirement", None)
+            question = (
+                getattr(requirement, "question", "")
+                or resolution.clarification or resolution.message
+            )
+            return (
+                f"No action ran. Clarification is required: {question}"
+                if question else "No action ran. Clarification is required."
+            )
+
+        if (
+            intent.domain.value != "unknown"
+            and intent.operation.value not in {"unknown", "explain"}
+        ):
+            detail = resolution.message or resolution.code or "no compatible capability"
+            return f"No action ran. {detail}"
+
+        return None
+
+
+    def _run_tool(
+        self,
+        call: ToolCall,
+        turn=None,
+        *,
+        typed_resolution: tuple[object, object, object] | None = None,
+    ) -> str:
         """
         Hand one request to the runner and describe what came back.
 
@@ -812,6 +933,26 @@ class ConversationManager:
         - Records COMPLETED or FAILED after side effect.
         - Records evidence into turn.ledger for ResponseVerifier.
         """
+        require_confirmation = False
+        if typed_resolution is not None and self.action_decision is None:
+            return "No action ran. The typed action boundary is unavailable."
+        if typed_resolution is not None:
+            plan, intent, constraints = typed_resolution
+            preflight = self.action_decision.check_plan(
+                plan, intent, constraints
+            )
+            if preflight.decision.value in {"block", "clarify"}:
+                return f"No action ran. {preflight.message or preflight.code}"
+            require_confirmation = preflight.decision.value == "require_confirmation"
+            typed = plan.typed_action
+            if typed is None:
+                return "No action ran. Aura did not produce a capability-bound plan."
+
+            # Re-resolve from the original registered capability plan. The
+            # model's proposed name and argument object never reach the
+            # executor.
+            call = ToolCall(name=typed.capability_id, arguments=dict(typed.arguments))
+
         ledger = getattr(self, "invocation_ledger", None)
         if ledger is None:
             try:
@@ -822,6 +963,10 @@ class ConversationManager:
                 ledger = None
 
         session_id = getattr(turn, "session_id", "") or "default"
+        tool_arguments = dict(call.arguments or {})
+        if call.name == "aura_jev_task" and self.action_decision is not None:
+            return "No action ran. AgentJev is not an execution authority in the normal request path."
+
         msg_id = ""
         if turn and getattr(turn, "context", None) and isinstance(turn.context, dict):
             msg_id = str(turn.context.get("message_id", "") or "")
@@ -883,7 +1028,7 @@ class ConversationManager:
                 ledger.record_received(
                     invocation_id=inv_id,
                     tool=call.name,
-                    arguments=dict(call.arguments or {}),
+                    arguments=tool_arguments,
                     run_id=session_id,
                     tool_call_id=call_id,
                 )
@@ -933,7 +1078,12 @@ class ConversationManager:
 
         # 3. Execute tool
         try:
-            result = self.tools.execute(call.name, dict(call.arguments))
+            if require_confirmation:
+                result = self.tools.execute(
+                    call.name, tool_arguments, require_confirmation=True
+                )
+            else:
+                result = self.tools.execute(call.name, tool_arguments)
 
         except Exception as error:
             logger.debug("Tool runner raised for %s: %s", call.name, error)
@@ -1024,9 +1174,14 @@ class ConversationManager:
                             ))
                 ledger.add_tool(
                     tool=call.name,
-                    status=str(getattr(result, "status", "") or (
-                        "SUCCESS" if result.ok else "FAILED"
-                    )),
+                    status=str(
+                        getattr(
+                            getattr(result, "status", ""),
+                            "value",
+                            getattr(result, "status", ""),
+                        )
+                        or ("SUCCESS" if result.ok else "FAILED")
+                    ),
                     evidence=tuple(ev),
                     outcome=(getattr(result, "output", "") or "")[:240],
                     capability=getattr(result, "capability", "") or "",

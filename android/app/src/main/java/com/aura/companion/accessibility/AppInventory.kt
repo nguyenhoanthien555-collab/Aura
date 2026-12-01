@@ -1,7 +1,10 @@
 package com.aura.companion.accessibility
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import java.text.Normalizer
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -50,6 +53,7 @@ data class RawPackage(
     val label: String? = null,
     val enabled: Boolean? = null,
     val versionName: String? = null,
+    val systemApp: Boolean? = null,
 )
 
 /**
@@ -111,6 +115,11 @@ class PlatformPackageSource(
                 },
                 enabled = application?.enabled,
                 versionName = info.versionName,
+                systemApp = application?.let {
+                    val systemFlags = ApplicationInfo.FLAG_SYSTEM or
+                        ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+                    it.flags and systemFlags != 0
+                },
             )
         }
 }
@@ -120,6 +129,7 @@ object AppInventory {
     /** The observation kind and source the server's evidence seam reads. */
     const val KIND = "app_inventory"
     const val SOURCE = "android.package_manager"
+    const val VISIBILITY_SCOPE = "current_user_visible_to_aura"
 
     /**
      * One installed app, after the rules.
@@ -135,6 +145,12 @@ object AppInventory {
         val launchable: Boolean = false,
         val enabled: Boolean? = null,
         val versionName: String? = null,
+        val systemApp: Boolean? = null,
+    )
+
+    data class ReferenceResolution(
+        val status: String,
+        val matches: List<Entry>,
     )
 
     /**
@@ -170,6 +186,7 @@ object AppInventory {
                 launchable = name in launchable,
                 enabled = raw.enabled,
                 versionName = raw.versionName?.usable(),
+                systemApp = raw.systemApp,
             )
         }
 
@@ -194,10 +211,13 @@ object AppInventory {
         entries: List<Entry>,
         deviceId: String,
         observedAt: Double,
+        visibilityComplete: Boolean,
     ): JsonObject = buildJsonObject {
         put("packages", packagesJson(entries))
         put("count", entries.size)
         put("observed_at", observedAt)
+        put("package_visibility_scope", VISIBILITY_SCOPE)
+        put("package_visibility_complete", visibilityComplete)
         if (deviceId.isNotBlank()) {
             put("device_id", deviceId)
         }
@@ -212,9 +232,89 @@ object AppInventory {
                 put("launchable", entry.launchable)
                 entry.enabled?.let { put("enabled", it) }
                 entry.versionName?.let { put("version_name", it) }
+                entry.systemApp?.let { put("system_app", it) }
             }
         }
     )
+
+    /**
+     * Resolve only against observed PackageManager entries. Package identity
+     * wins over presentation labels; label matching is exact after NFC,
+     * case-folding, and whitespace normalization. No fuzzy aliases are
+     * inferred. Distinct packages with the same normalized label are
+     * ambiguous and must be clarified by the higher conversation layer.
+     */
+    fun resolveReference(
+        entries: List<Entry>,
+        reference: String,
+        visibilityComplete: Boolean,
+    ): ReferenceResolution {
+        val value = reference.trim()
+        if (value.isEmpty()) {
+            return ReferenceResolution("NOT_FOUND", emptyList())
+        }
+
+        val uniqueEntries = entries
+            .sortedWith(compareBy<Entry> { it.packageName }.thenBy { it.label.orEmpty() })
+            .distinctBy { it.packageName }
+        val packageMatches = uniqueEntries.filter { it.packageName == value }
+        if (packageMatches.isNotEmpty()) {
+            return ReferenceResolution("RESOLVED", packageMatches)
+        }
+
+        val normalized = normalizeLabel(value)
+        val labelMatches = uniqueEntries.filter { entry ->
+            entry.label?.let(::normalizeLabel) == normalized
+        }
+        return when (labelMatches.size) {
+            0 -> ReferenceResolution(
+                if (visibilityComplete) "NOT_FOUND" else "NOT_FOUND_WITHIN_VISIBLE_INVENTORY",
+                emptyList(),
+            )
+            1 -> ReferenceResolution("RESOLVED", labelMatches)
+            else -> ReferenceResolution("AMBIGUOUS", labelMatches)
+        }
+    }
+
+    fun appReferenceResult(
+        reference: String,
+        resolution: ReferenceResolution,
+        deviceId: String,
+        observedAt: Double,
+        visibilityComplete: Boolean,
+    ): JsonObject = buildJsonObject {
+        put("reference", reference.trim())
+        put("resolution_status", resolution.status)
+        put("matches", packagesJson(resolution.matches))
+        put("count", resolution.matches.size)
+        put("observed_at", observedAt)
+        put("package_visibility_scope", VISIBILITY_SCOPE)
+        put("package_visibility_complete", visibilityComplete)
+        if (deviceId.isNotBlank()) put("device_id", deviceId)
+        put("source", SOURCE)
+    }
+
+    /** Observation data excludes app labels and package names. */
+    fun appReferenceObservationData(
+        resolution: ReferenceResolution,
+        visibilityComplete: Boolean,
+    ): JsonObject = buildJsonObject {
+        put("count", resolution.matches.size)
+        put("source", SOURCE)
+        put("package_visibility_scope", VISIBILITY_SCOPE)
+        put("package_visibility_complete", visibilityComplete)
+    }
+
+    fun referenceContentHash(
+        resolution: ReferenceResolution,
+        reference: String,
+    ): String = ObservationIds.hashOf(
+        "${normalizeLabel(reference)}:${resolution.status}:${contentHash(resolution.matches)}"
+    )
+
+    private fun normalizeLabel(label: String): String = Normalizer
+        .normalize(label.trim().replace(Regex("\\s+"), " "), Normalizer.Form.NFC)
+        .lowercase(Locale.ROOT)
 
     /**
      * The observation metadata an inventory read carries - COUNTS ONLY.
@@ -225,10 +325,15 @@ object AppInventory {
      * though reading it changes nothing. The content hash below is what
      * keeps freshness decidable without carrying the content.
      */
-    fun observationData(entries: List<Entry>): JsonObject = buildJsonObject {
+    fun observationData(
+        entries: List<Entry>,
+        visibilityComplete: Boolean,
+    ): JsonObject = buildJsonObject {
         put("count", entries.size)
         put("launchable_count", entries.count { it.launchable })
         put("source", SOURCE)
+        put("package_visibility_scope", VISIBILITY_SCOPE)
+        put("package_visibility_complete", visibilityComplete)
     }
 
     /**
@@ -238,7 +343,7 @@ object AppInventory {
      */
     fun contentHash(entries: List<Entry>): String = ObservationIds.hashOf(
         entries.joinToString("|") { entry ->
-            "${entry.packageName}:${entry.launchable}:${entry.enabled}"
+            "${entry.packageName}:${entry.launchable}:${entry.enabled}:${entry.systemApp}"
         }
     )
 

@@ -447,6 +447,21 @@ class CredentialStore:
 
             self._apply_one(name, value)
 
+    def set_service_secret(self, namespace: str, value: str) -> None:
+        """Persist a bounded service credential without treating it as an LLM key."""
+        if namespace not in {"calendar.google", "calendar.outlook"}:
+            raise CredentialError("Unknown service credential namespace")
+        if not isinstance(value,str) or not value or len(value)>32768:
+            raise CredentialError("Invalid service credential")
+        with self._lock:
+            previous=self._keys.get(namespace)
+            self._keys[namespace]=value
+            try:self._save()
+            except Exception:
+                if previous is None:self._keys.pop(namespace,None)
+                else:self._keys[namespace]=previous
+                raise
+
     def delete(self, provider: str) -> bool:
         """
         Forget a stored key. True when there was one.

@@ -246,6 +246,22 @@ async def reset_settings(
 #
 # `configured` is added per request from the credential store.
 PROVIDER_CAPABILITIES = {
+    "antigravity": {
+        "label": "Google Antigravity (Gemini 3.8 Flash)",
+        "chat": True, "streaming": True, "tools": True, "vision": True,
+        "keyless": True,
+        "models": [
+            "gemini-3.8-flash-low",
+            "gemini-3.8-flash-medium",
+            "gemini-3.8-flash-high",
+            "claude-sonnet-4-6",
+            "claude-opus-4-6-thinking",
+            "gpt-oss-120b-medium",
+        ],
+        "api_base": "local://agy.exe",
+        "api_key_env": "",
+        "model_setting": "llm.antigravity_model",
+    },
     "gemini": {
         "label": "Google Gemini",
         "chat": True, "streaming": True, "tools": True, "vision": True,

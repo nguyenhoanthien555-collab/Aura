@@ -233,6 +233,46 @@ class TestAgentJevAdapter:
         assert "NaN" in str(exc_info.value)
 
     @patch("urllib.request.urlopen")
+    def test_out_of_range_probability_fails_closed(self, mock_urlopen):
+        question = BooleanQuestion(id="q1", question="Does it match?")
+        mock_urlopen.return_value = _mock_response({
+            "api_version": "agentjev.decision.v1",
+            "results": [{"answers": [{
+                "id": "q1", "type": "boolean", "value": True,
+                "probability": 1.2, "distribution": {"true": 0.8, "false": 0.2},
+            }]}],
+        })
+
+        with pytest.raises(AgentJevProtocolError, match="out of bounds"):
+            AgentJevClient().evaluate("state", [question])
+
+    @patch("urllib.request.urlopen")
+    def test_malformed_json_fails_closed(self, mock_urlopen):
+        response = MagicMock()
+        response.status = 200
+        response.read.return_value = b"{not-json"
+        response.__enter__.return_value = response
+        response.__exit__.return_value = False
+        mock_urlopen.return_value = response
+
+        with pytest.raises(AgentJevProtocolError, match="Malformed JSON"):
+            AgentJevClient().evaluate("state", [BooleanQuestion(id="q1", question="Valid?")])
+
+    @patch("urllib.request.urlopen")
+    def test_non_numeric_score_fails_as_protocol_error(self, mock_urlopen):
+        question = ScoreQuestion(id="risk", question="Risk?", levels=["low", "medium", "high"])
+        mock_urlopen.return_value = _mock_response({
+            "api_version": "agentjev.decision.v1",
+            "results": [{"answers": [{
+                "id": "risk", "type": "score", "level": 1, "score": "not-a-number",
+                "distribution": [0.1, 0.8, 0.1],
+            }]}],
+        })
+
+        with pytest.raises(AgentJevProtocolError, match="invalid score"):
+            AgentJevClient().evaluate("state", [question])
+
+    @patch("urllib.request.urlopen")
     def test_missing_question_answer_fails_closed(self, mock_urlopen):
         client = AgentJevClient()
         q1 = BooleanQuestion(id="q1", question="Is q1?")

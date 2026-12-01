@@ -123,11 +123,14 @@ def get_all_mcp_tools() -> list[ToolProtocol]:
         seen.add(jev_tool.name)
         tools.append(jev_tool)
 
-    # 1. Android device tools (via GatewayDeviceBridge)
+    # Android device tools are deliberately not exposed as raw MCP actions.
+    # All AgentJev-governed device work must enter through aura_jev_task.
     try:
         from server.routes.agent import get_device_registry
         dev_reg = get_device_registry()
         for t in dev_reg.all():
+            if t.name.startswith("android."):
+                continue
             if t.name not in seen:
                 seen.add(t.name)
                 tools.append(t)
@@ -140,6 +143,8 @@ def get_all_mcp_tools() -> list[ToolProtocol]:
         runtime = get_runtime()
         if runtime and runtime.services and runtime.services.tools:
             for t in runtime.services.tools.registry.all():
+                if t.name.startswith("android."):
+                    continue
                 if t.name not in seen:
                     seen.add(t.name)
                     tools.append(t)
@@ -152,6 +157,8 @@ def get_all_mcp_tools() -> list[ToolProtocol]:
             from tools.factory import build_registry
             reg = build_registry()
             for t in reg.all():
+                if t.name.startswith("android."):
+                    continue
                 if t.name not in seen:
                     seen.add(t.name)
                     tools.append(t)
@@ -173,15 +180,13 @@ def execute_mcp_tool(name: str, arguments: dict) -> ToolResult:
     if name == "aura_jev_task" and not is_jev_enabled():
         raise PermissionError("AgentJev task tool is disabled")
 
+    if name.startswith("android."):
+        raise PermissionError("Raw Android MCP calls are disabled; use aura_jev_task")
+
     if name == "aura_jev_task":
         from agent.jev.coordinator import AuraJevTaskTool
         tool = AuraJevTaskTool()
         return tool.execute(**arguments)
-
-    if name.startswith("android."):
-        from server.routes.device import get_device_executor
-        executor = get_device_executor()
-        return executor.execute(name, arguments)
 
     # Workspace, system, web, memory tools
     from server.runtime import get_runtime

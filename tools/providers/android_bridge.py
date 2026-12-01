@@ -33,7 +33,11 @@ Report shape (both directions of failure are structured, never prose):
      "error": {"code": "NODE_NOT_FOUND", "message": "..."}}
 """
 
+import hashlib
+import json
+import math
 import time
+import uuid
 from contextvars import ContextVar
 from typing import Protocol
 
@@ -132,9 +136,9 @@ class LoopbackDeviceBridge:
     # The inventory reported when no caller overrides `installed_apps`.
     DEFAULT_APPS = (
         {"package": "com.aura.companion", "label": "Aura",
-         "launchable": True, "enabled": True},
+         "launchable": True, "enabled": True, "system_app": False},
         {"package": "com.android.chrome", "label": "Chrome",
-         "launchable": True, "enabled": True},
+         "launchable": True, "enabled": True, "system_app": False},
     )
 
     def __init__(self, clock=time.time):
@@ -242,12 +246,24 @@ class LoopbackDeviceBridge:
             )
 
         if tool == "android.list_apps":
+            apps = (result or {}).get("packages", [])
+            observed_at = (result or {}).get("observed_at", 0.0)
             observation = {
+                "observation_id": f"loopback-{uuid.uuid4()}",
                 "kind": "app_inventory",
+                "source": "android_device",
+                "observed_at": observed_at,
+                "content_hash": hashlib.sha256(
+                    json.dumps(apps, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest(),
                 "data": {
-                    "count": len((result or {}).get("packages", [])),
-                    "observed_at": (result or {}).get("observed_at", ""),
-                    "device_id": (result or {}).get("device_id", ""),
+                    "count": len(apps),
+                    "launchable_count": sum(
+                        1 for app in apps
+                        if isinstance(app, dict) and app.get("launchable") is True
+                    ),
+                    "package_visibility_scope": "current_user_visible_to_aura",
+                    "package_visibility_complete": True,
                 },
             }
         elif tool in {"android.read_sms", "android.list_calendar_events", "android.search_contacts", "android.list_alarms", "android.get_device_health", "android.get_clipboard"}:
@@ -301,9 +317,11 @@ class LoopbackDeviceBridge:
             {
                 "packages": [dict(app) for app in apps],
                 "count": len(apps),
-                "observed_at": str(self._clock()),
+                "observed_at": float(self._clock()),
                 "device_id": "loopback-device",
                 "source": "android.package_manager",
+                "package_visibility_scope": "current_user_visible_to_aura",
+                "package_visibility_complete": True,
             },
             None,
         )
@@ -668,8 +686,8 @@ class LoopbackDeviceBridge:
 # because it belongs to the *caller* - `/api/device/invoke` accepts one
 # per request - and a bridge default silently overriding it would make a
 # 0.3s request wait 30s, which is how this was first caught.
-device_call_scope: ContextVar[tuple[str, str, "float | None"]] = ContextVar(
-    "device_call_scope", default=("", "", None),
+device_call_scope: ContextVar[tuple[str, str, "float | None", dict | None]] = ContextVar(
+    "device_call_scope", default=("", "", None, None),
 )
 
 
@@ -706,7 +724,9 @@ class GatewayDeviceBridge:
 
     def invoke(self, tool: str, arguments: dict) -> dict:
 
-        run_id, tool_call_id, requested = device_call_scope.get()
+        scope = device_call_scope.get()
+        run_id, tool_call_id, requested = scope[:3]
+        action_context = scope[3] if len(scope) > 3 else None
 
         # `wait_for` owns its own deadline, so the transport must outlive
         # it or a legitimate wait would be reported as a device timeout.
@@ -726,6 +746,7 @@ class GatewayDeviceBridge:
             run_id=run_id,
             tool_call_id=tool_call_id,
             timeout_s=timeout_s,
+            action_context=action_context,
         )
 
         return normalise_device_report(report, tool)
@@ -773,11 +794,28 @@ def normalise_device_report(report: dict, tool: str) -> dict:
             # inventory is never success: it becomes EXECUTION_FAILED so
             # the failure class propagates instead of an empty-ish result
             # the model would read as "done". UNKNOWN stays UNKNOWN.
-            if not _valid_inventory(normalised):
+            if (
+                normalised.get("ok") is not True
+                or normalised.get("tool") != tool
+                or not _valid_inventory(normalised)
+            ):
                 return failure(
                     tool, "EXECUTION_FAILED",
-                    "inventory report is malformed "
-                    "(packages list or observed_at missing)",
+                    "inventory report is malformed or missing its "
+                    "PackageManager result/observation contract",
+                )
+
+        elif tool in {"android.app_resolve", "android.app_info"}:
+            expected_kind = "app_resolution" if tool == "android.app_resolve" else "app_info"
+            if (
+                normalised.get("ok") is not True
+                or normalised.get("tool") != tool
+                or not _valid_app_reference_report(normalised, expected_kind)
+            ):
+                return failure(
+                    tool, "EXECUTION_FAILED",
+                    "app reference report is malformed or missing its "
+                    "PackageManager observation contract",
                 )
 
         return normalised
@@ -799,12 +837,11 @@ def normalise_device_report(report: dict, tool: str) -> dict:
 
 
 def _valid_inventory(report: dict) -> bool:
-    """Whether a report has the structure android.list_apps declares.
+    """Whether a PackageManager inventory has its declared result/evidence shape.
 
-    Only shape, never content: packages must be a list and observed_at
-    must be present. Individual package objects and field values are the
-    device's responsibility; their correctness as facts is exactly what
-    the response verifier grades, not this transport check.
+    This validates structure, identity and observation metadata. It cannot
+    establish that PackageManager exposed every installed package; that
+    limitation is carried explicitly by ``package_visibility_complete``.
     """
 
     result = report.get("result")
@@ -812,7 +849,178 @@ def _valid_inventory(report: dict) -> bool:
     if not isinstance(result, dict):
         return False
 
-    if not isinstance(result.get("packages"), list):
+    packages = result.get("packages")
+    if not isinstance(packages, list):
         return False
 
-    return bool(result.get("observed_at"))
+    count = result.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count != len(packages):
+        return False
+
+    observed_at = result.get("observed_at")
+    if isinstance(observed_at, bool) or not isinstance(observed_at, (int, float)):
+        return False
+    if not math.isfinite(float(observed_at)) or observed_at <= 0:
+        return False
+
+    if result.get("source") != "android.package_manager":
+        return False
+    if result.get("package_visibility_scope") != "current_user_visible_to_aura":
+        return False
+    if not isinstance(result.get("package_visibility_complete"), bool):
+        return False
+    if "device_id" in result and not isinstance(result.get("device_id"), str):
+        return False
+
+    for package in packages:
+        if not isinstance(package, dict):
+            return False
+        package_name = package.get("package")
+        if not isinstance(package_name, str) or not package_name.strip():
+            return False
+        if not isinstance(package.get("launchable"), bool):
+            return False
+        for field, expected_type in (
+            ("label", str), ("enabled", bool),
+            ("version_name", str), ("system_app", bool),
+        ):
+            if field in package and not isinstance(package[field], expected_type):
+                return False
+        if any(
+            field in package and isinstance(package[field], str) and not package[field].strip()
+            for field in ("label", "version_name")
+        ):
+            return False
+
+    observation = report.get("observation")
+    if not isinstance(observation, dict):
+        return False
+    if observation.get("kind") != "app_inventory":
+        return False
+    if observation.get("source") != "android_device":
+        return False
+    observation_id = observation.get("observation_id")
+    if not isinstance(observation_id, str) or not observation_id.strip():
+        return False
+    observation_time = observation.get("observed_at")
+    if (
+        isinstance(observation_time, bool)
+        or not isinstance(observation_time, (int, float))
+        or not math.isfinite(float(observation_time))
+        or observation_time <= 0
+    ):
+        return False
+    content_hash = observation.get("content_hash")
+    if not isinstance(content_hash, str) or not content_hash.strip():
+        return False
+
+    observation_data = observation.get("data")
+    if not isinstance(observation_data, dict):
+        return False
+    launchable_count = observation_data.get("launchable_count")
+    if (
+        isinstance(observation_data.get("count"), bool)
+        or observation_data.get("count") != len(packages)
+        or isinstance(launchable_count, bool)
+        or not isinstance(launchable_count, int)
+        or launchable_count != sum(item["launchable"] for item in packages)
+        or observation_data.get("package_visibility_scope")
+        != result["package_visibility_scope"]
+        or observation_data.get("package_visibility_complete")
+        != result["package_visibility_complete"]
+    ):
+        return False
+
+    return True
+
+
+def _valid_app_reference_report(report: dict, expected_kind: str) -> bool:
+    """Validate an inventory-backed app lookup without claiming completeness."""
+
+    result = report.get("result")
+    if not isinstance(result, dict):
+        return False
+    reference = result.get("reference")
+    if not isinstance(reference, str) or not reference.strip():
+        return False
+
+    status = result.get("resolution_status")
+    matches = result.get("matches")
+    if not isinstance(status, str) or status not in {
+        "RESOLVED", "AMBIGUOUS", "NOT_FOUND",
+        "NOT_FOUND_WITHIN_VISIBLE_INVENTORY",
+    } or not isinstance(matches, list):
+        return False
+    count = result.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count != len(matches):
+        return False
+    if status == "RESOLVED" and count != 1:
+        return False
+    if status == "AMBIGUOUS" and count < 2:
+        return False
+    if status in {"NOT_FOUND", "NOT_FOUND_WITHIN_VISIBLE_INVENTORY"} and count != 0:
+        return False
+    complete = result.get("package_visibility_complete")
+    if status == "NOT_FOUND" and complete is False:
+        return False
+    if status == "NOT_FOUND_WITHIN_VISIBLE_INVENTORY" and complete is True:
+        return False
+
+    packages: set[str] = set()
+    for app in matches:
+        if not isinstance(app, dict):
+            return False
+        package = app.get("package")
+        if not isinstance(package, str) or not package.strip() or package in packages:
+            return False
+        packages.add(package)
+        if not isinstance(app.get("launchable"), bool):
+            return False
+        for field, expected_type in (
+            ("label", str), ("enabled", bool),
+            ("version_name", str), ("system_app", bool),
+        ):
+            if field in app and not isinstance(app[field], expected_type):
+                return False
+
+    observed_at = result.get("observed_at")
+    if (
+        isinstance(observed_at, bool)
+        or not isinstance(observed_at, (int, float))
+        or not math.isfinite(float(observed_at))
+        or observed_at <= 0
+    ):
+        return False
+    if result.get("source") != "android.package_manager":
+        return False
+    if result.get("package_visibility_scope") != "current_user_visible_to_aura":
+        return False
+    if not isinstance(result.get("package_visibility_complete"), bool):
+        return False
+    if "device_id" in result and not isinstance(result.get("device_id"), str):
+        return False
+
+    observation = report.get("observation")
+    if not isinstance(observation, dict) or observation.get("kind") != expected_kind:
+        return False
+    if observation.get("source") != "android_device":
+        return False
+    if not isinstance(observation.get("observation_id"), str) or not observation["observation_id"].strip():
+        return False
+    observation_time = observation.get("observed_at")
+    if (
+        isinstance(observation_time, bool)
+        or not isinstance(observation_time, (int, float))
+        or not math.isfinite(float(observation_time))
+        or observation_time <= 0
+    ):
+        return False
+    if not isinstance(observation.get("content_hash"), str) or not observation["content_hash"].strip():
+        return False
+    data = observation.get("data")
+    return (
+        isinstance(data, dict)
+        and data.get("count") == count
+        and data.get("package_visibility_scope") == result["package_visibility_scope"]
+        and data.get("package_visibility_complete") == result["package_visibility_complete"]
+    )

@@ -287,9 +287,9 @@ def test_crash_scenario_b_promoted_tool_rehydrated_zero_second_synthesis(tmp_pat
 def test_crash_scenario_c_crash_during_synthesis_safe_resynthesis(tmp_path):
     """
     Scenario C: Crash while synthesis is in flight (status=WAITING in SQLite,
-    tool NOT promoted).
-    On restart, WAITING is NOT assumed to be success; runtime discovers tool
-    is absent, safely initiates synthesis, promotes, and completes cleanly.
+    tool NOT promoted). On restart the persisted structured plan must fail
+    closed rather than restarting model synthesis without durable promotion
+    evidence.
     """
     ensure_test_capabilities()
     db_path = str(tmp_path / "test_scenario_c.db").replace("\\", "/")
@@ -332,20 +332,21 @@ def test_crash_scenario_c_crash_during_synthesis_safe_resynthesis(tmp_path):
         gap_engine=gap_engine,
     )
 
-    # 3. Resume active tasks
+    # The old step names a capability that was never promoted/registered.
+    # Typed execution cannot synthesize an executable tool from that persisted
+    # raw plan during restart, so recovery must fail closed before dispatch.
     resumed = runtime.resume_all_active(executor)
     assert len(resumed) == 1
     task = resumed[0]
-    assert task.status == TaskStatus.COMPLETED.value
-
+    assert task.status == TaskStatus.UNKNOWN.value
     step = runtime.get_step(f"{task_id}_s0")
-    assert step.status == StepStatus.COMPLETED.value
-    assert step.result.get("output") == "55"
+    assert step.status == StepStatus.WAITING.value
+    assert not registry.has("math_fibonacci")
 
-    # Verify tool provenance now exists in SQLite
+    # No model-created capability is activated implicitly by TaskRuntime.
     with Session() as session:
         rec = session.query(ToolProvenanceRecord).filter_by(name="math_fibonacci").first()
-        assert rec is not None and rec.status == "ACTIVE"
+        assert rec is None
 
 
 def test_crash_scenario_d1_mutating_interrupted_no_verify_stays_unknown(tmp_path):

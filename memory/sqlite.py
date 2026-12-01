@@ -57,6 +57,9 @@ from memory.models import (
     DurableConfirmationRecord,
     DurableStepRecord,
     DurableTaskRecord,
+    OvernightBatchRecord,
+    OvernightMemberRecord,
+    OvernightReviewRecord,
     EpisodicMemory,
     Message,
     ToolProvenanceRecord,
@@ -194,6 +197,9 @@ def init_task_tables(bind=None):
             ToolProvenanceRecord.__table__,
             DurableConfirmationRecord.__table__,
             DurableClarificationRecord.__table__,
+            OvernightBatchRecord.__table__,
+            OvernightMemberRecord.__table__,
+            OvernightReviewRecord.__table__,
         ],
     )
     try:

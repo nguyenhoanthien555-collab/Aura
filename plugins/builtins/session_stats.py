@@ -173,19 +173,31 @@ class SessionStatsPlugin(Plugin):
             return DEFAULT_FORMAT % (self.turns, _duration(self.elapsed()))
 
 
-def _duration(seconds: float) -> str:
-    """Seconds as something a person would say out loud."""
+try:
+    from builtins_rs import _duration as _rust_duration
 
-    minutes, seconds = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-
-    if hours:
-        return f"{hours}h {minutes}m"
-
-    if minutes:
-        return f"{minutes}m {seconds}s"
-
-    return f"{seconds}s"
+    def _duration(seconds: float) -> str:
+        """Seconds as something a person would say out loud (Rust accelerated)."""
+        try:
+            return _rust_duration(float(seconds))
+        except Exception:
+            minutes, secs = divmod(int(seconds), 60)
+            hours, minutes = divmod(minutes, 60)
+            if hours:
+                return f"{hours}h {minutes}m"
+            if minutes:
+                return f"{minutes}m {secs}s"
+            return f"{secs}s"
+except ImportError:
+    def _duration(seconds: float) -> str:
+        """Seconds as something a person would say out loud."""
+        minutes, secs = divmod(int(seconds), 60)
+        hours, minutes = divmod(minutes, 60)
+        if hours:
+            return f"{hours}h {minutes}m"
+        if minutes:
+            return f"{minutes}m {secs}s"
+        return f"{secs}s"
 
 
 def plugin() -> SessionStatsPlugin:

@@ -72,5 +72,12 @@ data class AgentAction(
     val text: String? = null,
     val direction: String? = null,
     @SerialName("package") val packageName: String? = null,
-    val message: String? = null
+    val message: String? = null,
+    val x: Int? = null,
+    val y: Int? = null,
+    @SerialName("start_x") val startX: Int? = null,
+    @SerialName("start_y") val startY: Int? = null,
+    @SerialName("end_x") val endX: Int? = null,
+    @SerialName("end_y") val endY: Int? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
 )

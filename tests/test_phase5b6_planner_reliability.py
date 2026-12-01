@@ -34,6 +34,7 @@ Verifies:
 
 import json
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -88,6 +89,34 @@ class MockPlannerLLM:
         resp = self.responses[idx]
         self.call_count += 1
         return resp
+
+
+def semantic_clarification_response(missing_information):
+    question = f"Please clarify {', '.join(missing_information)}."
+    return json.dumps({
+        "steps": [{"intent": {
+            "domain": "unknown",
+            "operation": "unknown",
+            "target": "",
+            "requested_arguments": {},
+            "execution_required": None,
+            "ambiguous": True,
+            "missing_information": [],
+        }}],
+        "references": [],
+        "clarification": {
+            "code": "AMBIGUOUS_REFERENCE",
+            "question": question,
+        },
+    })
+
+
+def install_semantic_route_fixtures(monkeypatch, registry, llm):
+    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: registry)
+    monkeypatch.setattr("server.routes.agent._resolve_llm", lambda: llm)
+    monkeypatch.setattr("server.routes.agent._intent_runtime", None)
+    monkeypatch.setattr("server.routes.agent._agent_runtime", None)
+    monkeypatch.setattr("server.routes.agent._intent_executor", None)
 
 
 class MockSynthesisEngine:
@@ -565,60 +594,53 @@ def test_status_needs_clarification_questions_validated():
 
 
 # --------------------------------------------------------------------------
-# Test 14: Ambiguous request "Open the app" returns clarification, does NOT create task
+# Test 14: Ambiguous request "Open the app" persists a typed clarification
 # --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_ambiguous_request_open_the_app_returns_clarification(sqlite_storage, monkeypatch):
     registry = ToolRegistry()
     echo_tool = MockEchoTool()
     registry.register(echo_tool)
-    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: registry)
-
-    clarification_response = json.dumps({
-        "status": "NEEDS_CLARIFICATION",
-        "questions": ["Which specific application would you like to open?"],
-    })
+    clarification_response = semantic_clarification_response(["application name"])
     llm = MockPlannerLLM(clarification_response)
-    monkeypatch.setattr("brain.router.BrainRouter", lambda: llm)
+    install_semantic_route_fixtures(monkeypatch, registry, llm)
 
     task_runtime = TaskRuntime(session_factory=sqlite_storage.session)
     configure_task_runtime(task_runtime)
 
     req = CreateTaskRequest(goal="Open the app")
-    res = await create_durable_task(req, token="valid")
+    result = await create_durable_task(req, token="valid")
 
-    assert res["status"] == "NEEDS_CLARIFICATION"
-    assert res["goal"] == "Open the app"
-    assert res["questions"] == ["Which specific application would you like to open?"]
+    assert result["status"] == "WAITING_FOR_CLARIFICATION"
+    assert result["metadata"]["task_plan_kind"] == "typed_semantic"
+    assert result["steps"] == []
+    assert llm.call_count == 1
 
     with sqlite_storage.session() as s:
-        assert s.query(DurableTaskRecord).count() == 0
+        assert s.query(DurableTaskRecord).count() == 1
+        assert s.query(DurableStepRecord).count() == 0
 
 
 # --------------------------------------------------------------------------
-# Test 15: Ambiguous request "Delete files" returns clarification, does NOT create task
+# Test 15: Ambiguous request "Delete files" persists a typed clarification
 # --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_ambiguous_request_delete_files_returns_clarification(sqlite_storage, monkeypatch):
     registry = ToolRegistry()
     registry.register(MockEchoTool())
-    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: registry)
-
-    clarification_response = json.dumps({
-        "status": "NEEDS_CLARIFICATION",
-        "questions": ["Which directory or specific file pattern should be deleted?"],
-    })
+    clarification_response = semantic_clarification_response(["directory or file pattern"])
     llm = MockPlannerLLM(clarification_response)
-    monkeypatch.setattr("brain.router.BrainRouter", lambda: llm)
+    install_semantic_route_fixtures(monkeypatch, registry, llm)
 
     task_runtime = TaskRuntime(session_factory=sqlite_storage.session)
     configure_task_runtime(task_runtime)
 
     req = CreateTaskRequest(goal="Delete files")
-    res = await create_durable_task(req, token="valid")
-
-    assert res["status"] == "NEEDS_CLARIFICATION"
-    assert res["questions"] == ["Which directory or specific file pattern should be deleted?"]
+    result = await create_durable_task(req, token="valid")
+    assert result["status"] == "WAITING_FOR_CLARIFICATION"
+    assert result["metadata"]["task_plan_state"] == "awaiting_clarification"
+    assert result["steps"] == []
+    assert llm.call_count == 1
 
 
 # --------------------------------------------------------------------------
@@ -629,45 +651,40 @@ async def test_ambiguous_request_does_not_execute_any_tools(sqlite_storage, monk
     registry = ToolRegistry()
     echo_tool = MockEchoTool()
     registry.register(echo_tool)
-    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: registry)
-
-    llm = MockPlannerLLM(json.dumps({
-        "status": "NEEDS_CLARIFICATION",
-        "questions": ["What message should be echoed?"],
-    }))
-    monkeypatch.setattr("brain.router.BrainRouter", lambda: llm)
+    llm = MockPlannerLLM(semantic_clarification_response(["message content"]))
+    install_semantic_route_fixtures(monkeypatch, registry, llm)
 
     task_runtime = TaskRuntime(session_factory=sqlite_storage.session)
     configure_task_runtime(task_runtime)
 
     req = CreateTaskRequest(goal="Echo something")
-    await create_durable_task(req, token="valid")
+    result = await create_durable_task(req, token="valid")
 
+    assert result["status"] == "WAITING_FOR_CLARIFICATION"
+    assert llm.call_count == 1
     assert echo_tool.call_count == 0
 
 
 # --------------------------------------------------------------------------
-# Test 17: Ambiguous request does NOT create SQLite row
+# Test 17: Ambiguous request creates a typed SQLite row but no executable steps
 # --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_ambiguous_request_does_not_create_sqlite_row(sqlite_storage, monkeypatch):
     registry = ToolRegistry()
     registry.register(MockEchoTool())
-    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: registry)
-
-    llm = MockPlannerLLM(json.dumps({
-        "status": "NEEDS_CLARIFICATION",
-        "questions": ["Target directory?"],
-    }))
-    monkeypatch.setattr("brain.router.BrainRouter", lambda: llm)
+    llm = MockPlannerLLM(semantic_clarification_response(["target directory"]))
+    install_semantic_route_fixtures(monkeypatch, registry, llm)
 
     task_runtime = TaskRuntime(session_factory=sqlite_storage.session)
     configure_task_runtime(task_runtime)
 
-    await create_durable_task(CreateTaskRequest(goal="Clean up disk"), token="valid")
+    result = await create_durable_task(CreateTaskRequest(goal="Clean up disk"), token="valid")
 
+    assert result["status"] == "WAITING_FOR_CLARIFICATION"
+    assert result["metadata"]["task_schema_version"] == 1
+    assert llm.call_count == 1
     with sqlite_storage.session() as s:
-        assert s.query(DurableTaskRecord).count() == 0
+        assert s.query(DurableTaskRecord).count() == 1
         assert s.query(DurableStepRecord).count() == 0
 
 
@@ -677,8 +694,6 @@ async def test_ambiguous_request_does_not_create_sqlite_row(sqlite_storage, monk
 @pytest.mark.asyncio
 async def test_ambiguous_request_does_not_invoke_synthesis(sqlite_storage, monkeypatch):
     registry = ToolRegistry()
-    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: registry)
-
     synthesis_mock = MockSynthesisEngine()
     task_runtime = TaskRuntime(
         session_factory=sqlite_storage.session,
@@ -686,14 +701,13 @@ async def test_ambiguous_request_does_not_invoke_synthesis(sqlite_storage, monke
     )
     configure_task_runtime(task_runtime)
 
-    llm = MockPlannerLLM(json.dumps({
-        "status": "NEEDS_CLARIFICATION",
-        "questions": ["What computation would you like performed?"],
-    }))
-    monkeypatch.setattr("brain.router.BrainRouter", lambda: llm)
+    llm = MockPlannerLLM(semantic_clarification_response(["computation details"]))
+    install_semantic_route_fixtures(monkeypatch, registry, llm)
 
-    await create_durable_task(CreateTaskRequest(goal="Do some complex calculation"), token="valid")
+    result = await create_durable_task(CreateTaskRequest(goal="Do some complex calculation"), token="valid")
 
+    assert result["status"] == "WAITING_FOR_CLARIFICATION"
+    assert llm.call_count == 1
     assert synthesis_mock.call_count == 0
 
 
@@ -865,6 +879,8 @@ async def test_backward_compatibility_explicit_steps_creates_durable_task_direct
     echo_tool = MockEchoTool()
     registry.register(echo_tool)
     monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: registry)
+    executor=ToolExecutor(registry=registry,policy=ToolPolicy(enabled=True,allow_all=True,auto_approve=frozenset({ToolRisk.SAFE})))
+    monkeypatch.setattr("server.routes.agent._get_task_executor",lambda:executor)
 
     llm = MockPlannerLLM("Should not be called")
     monkeypatch.setattr("brain.router.BrainRouter", lambda: llm)

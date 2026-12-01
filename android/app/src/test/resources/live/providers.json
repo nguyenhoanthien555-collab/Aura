@@ -1,5 +1,5 @@
 {
-  "active_chain": "chatgpt_web",
+  "active_chain": "antigravity",
   "fallback_providers": [
     "groq",
     "mistral",
@@ -9,8 +9,36 @@
     "persistence_note": "",
     "persistent": true
   },
-  "primary": "chatgpt_web",
+  "primary": "antigravity",
   "providers": [
+    {
+      "api_base": "local://agy.exe",
+      "api_base_overridden": false,
+      "api_key_env": "",
+      "base_url_env": "",
+      "chat": true,
+      "configured": true,
+      "is_fallback": false,
+      "is_primary": true,
+      "key_masked": "",
+      "key_source": "",
+      "keyless": true,
+      "label": "Google Antigravity (Gemini 3.8 Flash)",
+      "model": "gemini-3.8-flash-low",
+      "model_setting": "llm.antigravity_model",
+      "models": [
+        "gemini-3.8-flash-low",
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+        "claude-sonnet-4-6",
+        "claude-opus-4-6-thinking",
+        "gpt-oss-120b-medium"
+      ],
+      "name": "antigravity",
+      "streaming": true,
+      "tools": true,
+      "vision": true
+    },
     {
       "api_base": "https://generativelanguage.googleapis.com",
       "api_base_overridden": false,
@@ -95,7 +123,7 @@
       "chat": true,
       "configured": true,
       "is_fallback": false,
-      "is_primary": true,
+      "is_primary": false,
       "key_masked": "••••••••y0dQ",
       "key_source": "environment",
       "keyless": false,

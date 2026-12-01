@@ -30,6 +30,14 @@ def register_core_capabilities(config=None):
     registry.register(Capability(capability_id="memory.remember", name="Remember Fact", description="Remember user facts", category="memory", discovery_metadata={"tool": "remember_fact"}))
     registry.register(Capability(capability_id="memory.forget", name="Forget Fact", description="Forget user facts", category="memory", discovery_metadata={"tool": "forget_fact"}))
     registry.register(Capability(capability_id="chat.react", name="Message Reactions", description="React to messages", category="chat", discovery_metadata={"tool": "react_to_message"}))
+    registry.register(Capability(
+        capability_id="agentjev.coordination",
+        name="AgentJev Bounded Coordination",
+        description="Select among Aura-authored bounded candidates through the configured AgentJev coordinator.",
+        category="agent",
+        availability_state=CapabilityState.AVAILABLE,
+        discovery_metadata={"tool": "aura_jev_task"},
+    ))
 
     # Sandbox & Tool Synthesis capabilities
     registry.register(Capability(capability_id="sandbox.execute", name="Sandbox Execution", description="Execute code in Python sandbox", category="sandbox", discovery_metadata={"tool": "python_sandbox"}))
@@ -57,12 +65,43 @@ def register_core_capabilities(config=None):
         ("android.back", "Android Back Navigation", "Press the system back button.", ["android.accessibility"], "android.back"),
         ("android.home", "Android Home Navigation", "Go to the home screen.", ["android.accessibility"], "android.home"),
         ("android.app_launch", "Android Application Launch", "Launch an app by package name. Returns while the app settles; follow with android.wait_for('foreground=<package>').", ["android.accessibility"], "android.launch_app"),
+        ("android.app_resolve", "Android App Reference Resolution", "Resolve a human app reference against the current PackageManager-visible inventory. Read-only; reports unique, ambiguous, or not-found results and package visibility scope.", ["android.accessibility"], "android.app_resolve"),
+        ("android.app_info", "Android Application Information", "Read PackageManager identity and available metadata for an installed app reference. Read-only and inventory-backed.", ["android.accessibility"], "android.app_info"),
         ("android.wait_for", "Android Wait For State", "Wait until a condition holds: foreground=<package>, text_exists=<text>, node_gone=<id>, activity_changed. Bounded timeout; never a fixed sleep.", ["android.accessibility"], "android.wait_for"),
         ("android.verification", "Android State Verification", "Check a claim about current state: package_is=<pkg>, text_visible=<text>, node_exists=<id>. Verification is evidence; task completion requires it rather than the model saying complete.", ["android.accessibility"], "android.verify"),
-        ("android.app_inventory", "Android App Inventory", "Enumerate the apps currently installed on the device (package, label, launchable, enabled, version). A fresh, timestamped observation; re-query for current state.", ["android.accessibility"], "android.list_apps"),
+        ("android.app_inventory", "Android App Inventory", "Enumerate PackageManager-visible installed apps for the current Android user. Android 11+ package visibility may make this inventory incomplete; the result reports its visibility scope.", ["android.accessibility"], "android.list_apps"),
     ]
 
     for cap_id, name, desc, perms, tool_name in android_caps:
+        discovery_metadata = {"tool": tool_name}
+        inventory_contract = {}
+        if cap_id in {"android.app_inventory", "android.app_resolve", "android.app_info"}:
+            discovery_metadata.update({
+                "read_only_hint": True,
+                "destructive_hint": False,
+                "idempotent_hint": True,
+                "open_world_hint": True,
+                "inventory_source": "android.package_manager",
+                "package_identity": "package_name",
+            })
+            inventory_contract = {
+                "platform": "android",
+                "input_schema": {
+                    "type": "object",
+                    "properties": (
+                        {"reference": {"type": "string"}}
+                        if cap_id in {"android.app_resolve", "android.app_info"}
+                        else {}
+                    ),
+                    "required": (
+                        ["reference"]
+                        if cap_id in {"android.app_resolve", "android.app_info"}
+                        else []
+                    ),
+                },
+                "side_effects": False,
+                "risk_level": "safe",
+            }
         registry.register(Capability(
             capability_id=cap_id,
             name=name,
@@ -70,7 +109,8 @@ def register_core_capabilities(config=None):
             category="android",
             required_permissions=perms,
             required_dependencies=["android.companion"],
-            discovery_metadata={"tool": tool_name}
+            discovery_metadata=discovery_metadata,
+            **inventory_contract,
         ))
 
     # Add health checks for Android capabilities using device gateway

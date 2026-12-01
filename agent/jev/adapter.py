@@ -387,7 +387,10 @@ class AgentJevClient:
                 if not isinstance(level, int) or not 0 <= level < expected_level_count:
                     raise AgentJevProtocolError(f"Score answer '{ans_id}' invalid level: {level}")
 
-                score_float = float(score)
+                try:
+                    score_float = float(score)
+                except (ValueError, TypeError) as exc:
+                    raise AgentJevProtocolError(f"Score answer '{ans_id}' invalid score: {score}") from exc
                 if math.isnan(score_float) or math.isinf(score_float):
                     raise AgentJevProtocolError(f"Score answer '{ans_id}' invalid score: {score}")
                 if isinstance(probs, list):

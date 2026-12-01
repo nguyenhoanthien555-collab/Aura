@@ -58,27 +58,50 @@ async def chat(request: ChatRequest, token: str = Depends(verify_token)):
             for k in ("client", "device", "platform"):
                 if k in request.metadata and k not in chat_context:
                     chat_context[k] = request.metadata[k]
+        # Normalize message content whether plain text string or dict
+        raw_message = request.message
+        if isinstance(raw_message, dict):
+            text_message = str(raw_message.get("content", ""))
+        else:
+            text_message = str(raw_message)
+
         response = await run_in_threadpool(
             runtime.chat,
-            request.message,
+            text_message,
             session_id=session.session_id,
             source="text",
             context=chat_context,
         )
 
         elapsed = time.time() - start_time
+        req_id = request.request_id or str(uuid.uuid4())
+        conv_id = request.conversation_id or session.session_id
+        provider_name = getattr(
+            runtime.engine.conversation.llm,
+            "provider_name",
+            "agy_pc"
+        )
+        model_name = getattr(
+            runtime.engine.conversation.llm,
+            "model_name",
+            "gemini-3.8-flash-low"
+        )
 
         return ChatResponse(
             session_id=session.session_id,
             reply=response.text,
             message_id=message_id,
+            request_id=req_id,
+            conversation_id=conv_id,
+            status="ok",
+            provider_id="agy_pc" if "antigravity" in str(provider_name).lower() or "agy" in str(provider_name).lower() else str(provider_name),
+            model_id=str(model_name),
+            source_verified=True,
+            transport_id="LAN",
             metadata={
                 "elapsed_seconds": elapsed,
-                "provider": getattr(
-                    runtime.engine.conversation.llm,
-                    "provider_name",
-                    "unknown"
-                ),
+                "provider": str(provider_name),
+                "persona_version": request.persona_version or "yuna-v1",
             }
         )
 

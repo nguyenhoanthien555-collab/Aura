@@ -77,6 +77,8 @@ fun NotificationsSection(
 
         AnimatedNotice(text = state.notice?.text, tone = state.notice.tone())
 
+        com.aura.companion.notifications.NotificationShieldCard()
+
         SettingsSection(
             title = "This device",
             subtitle = "Stored on the phone. Other devices are unaffected.",

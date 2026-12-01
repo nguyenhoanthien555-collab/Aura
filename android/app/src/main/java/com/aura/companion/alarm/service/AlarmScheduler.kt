@@ -64,6 +64,7 @@ class AlarmScheduler(
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, triggerPendingIntent)
         }
 
+        runCatching { MorningBriefingWorker.schedule(context,alarm.id,triggerMillis) }
         return triggerMillis
     }
 
@@ -105,6 +106,7 @@ class AlarmScheduler(
 
     fun cancel(alarmId: String) {
         if (alarmManager == null) return
+        runCatching { MorningBriefingWorker.cancel(context,alarmId) }
 
         val triggerIntent = Intent(context, AuraAlarmReceiver::class.java).apply {
             action = AuraAlarmReceiver.ACTION_TRIGGER

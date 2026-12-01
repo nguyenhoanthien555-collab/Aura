@@ -843,12 +843,26 @@ def _build_tools(config: dict, bus, pipeline=None, vision=None):
 
     from tools.factory import build_tools
 
-    return build_tools(
-        config.get("tools") or {},
+    tools_config = dict(config.get("tools") or {})
+    executor = build_tools(
+        tools_config,
         events=bus,
         memory=pipeline,
         vision=vision,
     )
+
+    # Chat can reach the shared bounded coordinator only when the owner has
+    # explicitly enabled AgentJev. ToolPolicy's existing allowlist remains
+    # authoritative; enabling AgentJev does not implicitly authorize the
+    # task tool.
+    agentjev_config = config.get("agentjev") or {}
+    if isinstance(agentjev_config, dict) and agentjev_config.get("enabled") is True:
+        from agent.jev.coordinator import AuraJevTaskTool
+
+        if not executor.registry.has(AuraJevTaskTool.name):
+            executor.registry.register(AuraJevTaskTool())
+
+    return executor
 
 
 def _build_plugins(config: dict, bus, tools):

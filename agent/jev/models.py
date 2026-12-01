@@ -180,6 +180,8 @@ class JevTaskResult:
     confirmation_id: Optional[str] = None
     error_code: Optional[str] = None
     jev_metadata: Dict[str, Any] = field(default_factory=dict)
+    logical_action_id: Optional[str] = None
+    action_lifecycle: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         res = {
@@ -204,4 +206,8 @@ class JevTaskResult:
             res["error_code"] = self.error_code
         if self.jev_metadata:
             res["jev_metadata"] = self.jev_metadata
+        if self.logical_action_id:
+            res["logical_action_id"] = self.logical_action_id
+        if self.action_lifecycle is not None:
+            res["action_lifecycle"] = self.action_lifecycle
         return res

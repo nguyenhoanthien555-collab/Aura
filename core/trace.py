@@ -99,7 +99,10 @@ def provider_label(llm) -> str:
     if llm is None:
         return ""
 
-    direct = getattr(llm, "active_provider_name", None) or getattr(llm, "provider_name", None)
+    # Before a chain makes its first attempt, its first configured provider
+    # has not actually answered. Preserve the requested chain at that point.
+    unattempted_chain = hasattr(llm,"attempts") and not llm.attempts
+    direct = (getattr(llm,"provider_name",None) if unattempted_chain else None) or getattr(llm, "active_provider_name", None) or getattr(llm, "provider_name", None)
 
     if direct:
         return str(direct)

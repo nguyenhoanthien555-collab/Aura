@@ -13,6 +13,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1328,8 +1331,7 @@ fun ToolConsentCard(
                     text = consent.toolDescription,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = Color(0xFF94A3B8),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
                 )
             }
 
@@ -1380,7 +1382,7 @@ fun ToolConsentCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Cho phép",
+                        text = if (consent.requiresExplicitConfirmation) "Gửi" else "Cho phép",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     )
                 }

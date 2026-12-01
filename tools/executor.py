@@ -49,6 +49,7 @@ from tools.outcome import (
     EvidenceKind,
     SideEffect,
     ToolStatus,
+    ToolExecutionUnknown,
     retryability_of,
 )
 from tools.registry import ToolRegistry
@@ -260,7 +261,12 @@ class ToolExecutor:
 
         return ""
 
-    def _approved(self, tool: ToolProtocol, arguments: dict) -> bool:
+    def _approved(
+        self,
+        tool: ToolProtocol,
+        arguments: dict,
+        require_confirmation: bool = False,
+    ) -> bool:
         """
         Whether this specific call may proceed.
 
@@ -277,16 +283,20 @@ class ToolExecutor:
                 return False
 
         tool_name = getattr(tool, "name", str(tool))
-        try:
-            from server.tool_consent import get_consent_store
-            consent_store = get_consent_store()
-            if consent_store.is_approved(tool_name):
-                return True
-        except Exception as err:
-            logger.debug("Consent store lookup error: %s", err)
-            consent_store = None
-
         ws_callback = current_confirm_callback.get()
+        require_confirmation = require_confirmation or (
+            getattr(ws_callback, "require_fresh_confirmation", False) is True and tool.risk != ToolRisk.SAFE
+        )
+        consent_store = None
+        if not require_confirmation:
+            try:
+                from server.tool_consent import get_consent_store
+                consent_store = get_consent_store()
+                if consent_store.is_approved(tool_name):
+                    return True
+            except Exception as err:
+                logger.debug("Consent store lookup error: %s", err)
+
         if ws_callback is not None:
             try:
                 approved = bool(ws_callback(tool, arguments))
@@ -297,7 +307,7 @@ class ToolExecutor:
                 logger.warning("Tool confirmation failed: %s", error)
                 return False
 
-        if tool.risk in self.policy.auto_approve:
+        if not require_confirmation and tool.risk in self.policy.auto_approve:
             return True
 
         return False
@@ -310,6 +320,8 @@ class ToolExecutor:
         self,
         name: str,
         arguments: dict | None = None,
+        *,
+        require_confirmation: bool = False,
     ) -> ToolResult:
         """
         Run a tool by name. Never raises.
@@ -467,7 +479,8 @@ class ToolExecutor:
                 started_at,
             )
 
-        if not self._approved(tool, arguments):
+        require_confirmation = require_confirmation or getattr(tool, "confirm_each_call", False) is True
+        if not self._approved(tool, arguments, require_confirmation=require_confirmation):
             return self._finish(
                 name,
                 fail(
@@ -557,6 +570,13 @@ class ToolExecutor:
                 execution="not_attempted",
                 status=ToolStatus.TIMEOUT.value,
                 error_code=CODE_TIMEOUT,
+            )
+
+        except ToolExecutionUnknown:
+            return fail(
+                'Tool execution may have partial effects; inspect the result before further input',
+                tool=name, execution='failed', status=ToolStatus.UNKNOWN.value,
+                error_code=CODE_TOOL_ERROR,
             )
 
         except Exception as error:

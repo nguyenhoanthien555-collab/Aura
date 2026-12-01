@@ -34,6 +34,11 @@ from agent.reflection.macro_recorder import (
     WorkflowMacro,
 )
 
+try:
+    import vision_rs as _rust_vision
+except ImportError:
+    _rust_vision = None
+
 logger = logging.getLogger("AuraAdaptiveMacroEngine")
 
 
@@ -190,13 +195,6 @@ class AdaptiveMacroEngine:
             phys = aff.bbox_physical
             cx = (phys[0] + phys[2]) // 2
             cy = (phys[1] + phys[3]) // 2
-            dist = math.hypot(cx - target_x, cy - target_y)
-
-            if dist > self.search_radius_px:
-                continue
-
-            # Normalized distance factor [0.0, 1.0]
-            norm_dist = max(0.0, 1.0 - (dist / self.search_radius_px))
 
             # Role match factor
             role_match = 0.5
@@ -207,10 +205,25 @@ class AdaptiveMacroEngine:
             elif aff.role == UIElementRole.TEXT_BLOCK:
                 role_match = 0.2
 
-            # Argon Contrast Ratio factor (higher contrast is prioritized over background noise)
-            norm_contrast = min(1.0, max(0.0, (aff.contrast_ratio - 1.0) / 3.0))
+            if _rust_vision is not None and hasattr(_rust_vision, "compute_argon_affordance_score"):
+                composite_score, dist = _rust_vision.compute_argon_affordance_score(
+                    cx, cy, target_x, target_y, float(self.search_radius_px),
+                    role_match, float(aff.contrast_ratio),
+                )
+                if composite_score < 0.0:
+                    continue
+            else:
+                dist = math.hypot(cx - target_x, cy - target_y)
+                if dist > self.search_radius_px:
+                    continue
 
-            composite_score = (w_dist * norm_dist) + (w_role * role_match) + (w_contrast * norm_contrast)
+                # Normalized distance factor [0.0, 1.0]
+                norm_dist = max(0.0, 1.0 - (dist / self.search_radius_px))
+
+                # Argon Contrast Ratio factor (higher contrast is prioritized over background noise)
+                norm_contrast = min(1.0, max(0.0, (aff.contrast_ratio - 1.0) / 3.0))
+
+                composite_score = (w_dist * norm_dist) + (w_role * role_match) + (w_contrast * norm_contrast)
 
             if composite_score > best_score:
                 best_score = composite_score

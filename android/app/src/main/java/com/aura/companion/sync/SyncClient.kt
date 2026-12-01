@@ -31,8 +31,10 @@ class SyncClient(
     private val inbox: EventInbox,
     private val cursorStore: CursorStore,
     private val eventDispatcher: ((SyncEventDto) -> Boolean)? = null,
+    private val peerKey: () -> String = { "RENDER" },
 ) {
     private var registered = false
+    private var registeredEndpoint = ""
     private val syncMutex = Mutex()
 
     val nodeId: String
@@ -100,10 +102,12 @@ class SyncClient(
 
     suspend fun pullIncoming(): Int {
         if (!settings.current.isConfigured) return 0
-        val cursor = cursorStore.getCursor("RENDER")
+        val peer = peerKey()
+        val cursor = cursorStore.getCursor(peer)
 
         try {
-            val res = api().pullEvents(
+            val currentApi = api()
+            val res = currentApi.pullEvents(
                 nodeId = nodeId,
                 afterSequence = cursor,
                 limit = 100
@@ -125,7 +129,7 @@ class SyncClient(
                         successfullyApplied.add(event.eventId)
                         if (event.logicalSequence > latestSeq) {
                             latestSeq = event.logicalSequence
-                            cursorStore.setCursor("RENDER", latestSeq)
+                            cursorStore.setCursor(peer, latestSeq)
                         }
                     }
                     is InboxApplyResult.Conflict -> {
@@ -140,7 +144,7 @@ class SyncClient(
                             // CRITICAL INVARIANT: Advance cursor ONLY after application
                             if (event.logicalSequence > latestSeq) {
                                 latestSeq = event.logicalSequence
-                                cursorStore.setCursor("RENDER", latestSeq)
+                                cursorStore.setCursor(peer, latestSeq)
                             }
                         } else {
                             Log.w(TAG, "Event dispatch rejected by local domain: ${event.eventId}")
@@ -153,7 +157,7 @@ class SyncClient(
             // Acknowledge back to server
             if (successfullyApplied.isNotEmpty()) {
                 try {
-                    api().ackEvents(
+                    currentApi.ackEvents(
                         AckEventsRequestDto(
                             nodeId = nodeId,
                             eventIds = successfullyApplied
@@ -172,8 +176,10 @@ class SyncClient(
     }
 
     suspend fun syncCycle(): Pair<Int, Int> = syncMutex.withLock {
+        val endpoint = settings.current.serverUrl + "|" + nodeId
+        if (endpoint != registeredEndpoint) registered = false
         if (!registered) {
-            registerNode()
+            if (registerNode()) registeredEndpoint = endpoint
         }
         val pushed = pushPending()
         val pulled = pullIncoming()

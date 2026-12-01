@@ -12,6 +12,7 @@ by every request. A request never constructs a provider.
 """
 import os
 import time
+import threading
 from typing import Optional
 
 from core.config import load_config
@@ -149,6 +150,9 @@ class ServerRuntime:
         self.start_time: Optional[float] = None
         self._settings_service = None
         self._reflection_worker = None
+        self._desktop_session = None
+        self.overnight_service = None
+        self._desktop_session_lock = threading.Lock()
 
     @property
     def settings_store(self):
@@ -275,24 +279,22 @@ class ServerRuntime:
         logger.info(self.services.summary())
 
         # Phase 5B: Startup Recovery for Durable Tasks
+        task_runtime = None
+        registry = None
+        executor = None
         try:
-            from agent.task_runtime import TaskRuntime
-            from server.routes.agent import get_device_registry
-            from tools.base import ToolRisk
-            from tools.executor import ToolExecutor, ToolPolicy
+            from server.routes.agent import _get_task_executor, get_task_runtime
 
-            task_runtime = TaskRuntime(bus=self.services.bus)
-            registry = get_device_registry()
-            executor = ToolExecutor(
-                registry=registry,
-                policy=ToolPolicy(
-                    enabled=True,
-                    allowed=frozenset(registry.names()),
-                    auto_approve=frozenset({
-                        ToolRisk.SAFE, ToolRisk.SENSITIVE, ToolRisk.DANGEROUS,
-                    }),
-                ),
-            )
+            task_runtime = get_task_runtime()
+            executor = _get_task_executor()
+            registry = getattr(executor, "registry", None)
+            if executor is None or registry is None:
+                raise RuntimeError("shared typed ToolExecutor is unavailable; task recovery skipped")
+            from agent.overnight import OvernightBatchService
+            # Custom deployments may provide a recovery-only TaskRuntime port.
+            # Overnight admission requires the concrete durable SQLite authority.
+            self.overnight_service = (OvernightBatchService(task_runtime, executor)
+                                      if hasattr(task_runtime, "_session_factory") else None)
             resumed = task_runtime.resume_all_active(executor)
             if resumed:
                 logger.info(
@@ -316,9 +318,10 @@ class ServerRuntime:
                 prune_interval = float(pruning_cfg.get("interval_seconds", 3600.0))
 
                 self.daemon = AuraDaemon(
-                    task_runtime=task_runtime if "task_runtime" in locals() else None,
-                    tool_registry=registry if "registry" in locals() else None,
-                    tool_executor=executor if "executor" in locals() else None,
+                    task_runtime=task_runtime,
+                    overnight_service=self.overnight_service,
+                    tool_registry=registry,
+                    tool_executor=executor,
                     proactive_engine=getattr(self.services, "proactive", None),
                     notifications_outbox=self.notifications,
                     offline=False,
@@ -336,6 +339,14 @@ class ServerRuntime:
 
     def stop(self) -> None:
         """Stop the runtime."""
+        overnight = getattr(self, "overnight_service", None)
+        if overnight is not None:
+            try:
+                overnight.shutdown()
+            except Exception:
+                logger.error("Overnight shutdown persistence failed; admission is revoked")
+        if self._desktop_session is not None:
+            self._desktop_session.close()
         if not self.started:
             return
 
@@ -382,6 +393,27 @@ class ServerRuntime:
     def vision(self):
         """Vision manager."""
         return self.services.vision
+
+    @property
+    def desktop_session(self):
+        """Lazy desktop driver; no capture or physical action until start()."""
+        with self._desktop_session_lock:
+            if self._desktop_session is None:
+                from agent.desktop_session import DesktopSessionService, build_desktop_runtime, observe_desktop_locally
+                from agent.desktop_connection import DesktopConnection
+                from agent.cognitive.workflow_journal import WorkflowJournal
+                from core.paths import DATA_DIR
+                connection = DesktopConnection(self)
+                self._desktop_session = DesktopSessionService(
+                    lambda max_steps: build_desktop_runtime(
+                        self, max_steps, llm_override=connection.require_verified(),
+                        connection_guard=connection.guard,
+                    ),
+                    connection=connection,
+                    journal=WorkflowJournal(str(DATA_DIR / "checkpoints" / "workflows" / "desktop")),
+                    observer=lambda: observe_desktop_locally(self),
+                )
+            return self._desktop_session
 
     @property
     def screen_enabled(self) -> bool:
@@ -580,6 +612,13 @@ class ServerRuntime:
         """
         logger.warning("Emergency interruption triggered: %s", reason)
 
+        overnight = getattr(self, "overnight_service", None)
+        if overnight is not None:
+            try:
+                overnight.interrupt()
+            except Exception:
+                logger.error("Overnight interruption persistence failed; admission is revoked")
+
         # 1. Device Gateway pending invocations
         cancelled_devices = 0
         try:
@@ -612,6 +651,11 @@ class ServerRuntime:
         except Exception as e:
             logger.warning("Failed to cancel agent runs: %s", e)
 
+        if self._desktop_session is not None:
+            cancelled_desktop = self._desktop_session.interrupt(reason)
+            if cancelled_desktop is not None:
+                cancelled_runs.append(cancelled_desktop)
+
         # 4. Bus notification
         try:
             if self.bus is not None:
@@ -632,7 +676,7 @@ class ServerRuntime:
             "cancelled_tasks": cancelled_tasks,
             "cancelled_runs": cancelled_runs,
             "cancelled_device_invocations": cancelled_devices,
-            "message": "Em đã dừng lại ngay lập tức theo lệnh của anh rồi!",
+            "message": "Đã gửi yêu cầu ngắt. Kiểm tra trạng thái worker trước khi kết luận đã dừng.",
         }
 
     def readiness(self) -> dict:

@@ -35,6 +35,7 @@ Tests:
 import json
 import pytest
 import threading
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -462,16 +463,16 @@ def test_confirmation_argument_tampering_detected(sqlite_storage, standard_execu
         rec.arguments_json = json.dumps({"target": "/dev/sdh_TAMPERED"})
         s.commit()
 
-    # Re-run execution - should detect argument substitution!
+    # The persisted-plan manifest detects tampering before the confirmation
+    # boundary; preserve the task as UNKNOWN and do not dispatch anything.
     tampered_task = runtime.execute_compound_task(task.task_id, standard_executor)
-    assert tampered_task.status == TaskStatus.FAILED.value
+    assert tampered_task.status == TaskStatus.UNKNOWN.value
 
     step = runtime.get_step("step_danger_8")
-    assert step.status == StepStatus.FAILED.value
-    assert "mismatch" in step.result.get("error", "").lower() or "invalidated" in step.result.get("error", "").lower()
+    assert step.status == StepStatus.PENDING.value
 
     conf = runtime.get_confirmation_for_step("step_danger_8")
-    assert conf.status == "INVALIDATED"
+    assert conf.status == "APPROVED"
 
     # Tool must NOT have executed with tampered arguments!
     tool_obj = standard_executor.registry.get("mock_dangerous_tool")
@@ -736,7 +737,9 @@ def test_crash_restart_preserves_rejected_confirmation(sqlite_storage, standard_
 # --------------------------------------------------------------------------
 def test_crash_restart_preserves_waiting_for_clarification(sqlite_storage, standard_executor):
     runtime1 = TaskRuntime(session_factory=sqlite_storage.session)
-    task = runtime1.create_task(goal="Ambiguous goal", steps=[])
+    task = runtime1.create_pending_typed_task(
+        goal="Ambiguous goal", session_id="test"
+    )
     runtime1.update_task_status(task.task_id, TaskStatus.WAITING.value)
     runtime1.create_clarification_request(task.task_id, "Ambiguous goal", ["Q1"])
 
@@ -867,23 +870,13 @@ async def test_api_confirm_endpoint_conflict_on_re_resolution(sqlite_storage, sa
 # Test 23: API POST /tasks/{task_id}/clarify answers clarification and plans
 # --------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_api_clarify_endpoint(sqlite_storage, sample_registry, monkeypatch):
+async def test_api_clarify_endpoint_rejects_legacy_untyped_task(sqlite_storage, sample_registry, monkeypatch):
     runtime = TaskRuntime(session_factory=sqlite_storage.session)
     configure_task_runtime(runtime)
     configure_device_registry(sample_registry)
 
-    plan_raw = json.dumps({
-        "steps": [
-            {
-                "step_id": "step_0",
-                "name": "echo_clarified",
-                "tool": "mock_safe_tool",
-                "arguments": {"message": "clarified_msg"},
-            }
-        ]
-    })
-    llm = MockPlannerLLM(plan_raw)
-    monkeypatch.setattr("brain.router.BrainRouter", lambda: llm)
+    llm = MockPlannerLLM(json.dumps({"steps": []}))
+    monkeypatch.setattr("server.routes.agent._resolve_llm", lambda: llm)
 
     task = runtime.create_task(goal="Ambiguous goal", steps=[])
     runtime.update_task_status(task.task_id, TaskStatus.WAITING.value)
@@ -893,11 +886,10 @@ async def test_api_clarify_endpoint(sqlite_storage, sample_registry, monkeypatch
         clarification_id=clar.clarification_id,
         answers={"Which msg?": "clarified_msg"},
     )
-    res = await clarify_durable_task(task.task_id, req, token="valid")
-
-    assert res["clarified"] is True
-    assert res["status"] == "READY"
-    assert res["steps_count"] == 1
+    with pytest.raises(HTTPException) as error:
+        await clarify_durable_task(task.task_id, req, token="valid")
+    assert error.value.status_code == 409
+    assert llm.call_count == 0
 
 
 # --------------------------------------------------------------------------
@@ -1159,12 +1151,12 @@ def test_cryptographic_fingerprint_tool_mismatch_rejected(sqlite_storage, standa
     runtime.update_step("step_fp_30", StepStatus.PENDING.value)
     runtime._update_step_tool_name("step_fp_30", "mock_safe_tool")
 
-    # Re-execute: must detect fingerprint mismatch and invalidate confirmation
+    # The manifest mismatch is detected before confirmation/execution.
     res_task = runtime.execute_compound_task(task.task_id, standard_executor)
-    assert res_task.status == TaskStatus.FAILED.value
+    assert res_task.status == TaskStatus.UNKNOWN.value
     res_step = runtime.get_step("step_fp_30")
-    assert res_step.status == StepStatus.FAILED.value
-    assert res_step.result.get("error_code") == "CONFIRMATION_ARGUMENT_MISMATCH"
+    assert res_step.status == StepStatus.PENDING.value
+    assert standard_executor.registry.get("mock_dangerous_tool").call_count == 0
 
 
 # --------------------------------------------------------------------------
@@ -1172,33 +1164,27 @@ def test_cryptographic_fingerprint_tool_mismatch_rejected(sqlite_storage, standa
 # --------------------------------------------------------------------------
 def test_deep_nested_secret_redaction(sqlite_storage, standard_executor):
     runtime = TaskRuntime(session_factory=sqlite_storage.session, interactive_confirmation=True)
-    task = runtime.create_task(
-        goal="Configure cloud",
-        steps=[
-            {
-                "step_id": "step_sec_31",
-                "name": "cloud_config",
-                "tool": "mock_dangerous_tool",
-                "arguments": {
-                    "cluster_name": "prod-cluster",
-                    "auth": {
-                        "api_key": "super_secret_api_key_12345",
-                        "credentials": {
-                            "private_key": "-----BEGIN PRIVATE KEY-----...",
-                            "access_token": "token_abc_987",
-                        },
-                    },
-                    "users": [
-                        {"username": "admin", "password": "root_password_xyz"},
-                        {"username": "guest", "role": "readonly"},
-                    ],
-                },
-            }
+    task = runtime.create_task(goal="Configure cloud", steps=[])
+    raw_arguments = {
+        "cluster_name": "prod-cluster",
+        "auth": {
+            "api_key": "super_secret_api_key_12345",
+            "credentials": {
+                "private_key": "-----BEGIN PRIVATE KEY-----...",
+                "access_token": "token_abc_987",
+            },
+        },
+        "users": [
+            {"username": "admin", "password": "root_password_xyz"},
+            {"username": "guest", "role": "readonly"},
         ],
+    }
+    conf = runtime.create_confirmation_request(
+        task_id=task.task_id,
+        step_id="diagnostic_redaction_only",
+        tool="mock_dangerous_tool",
+        arguments=raw_arguments,
     )
-    runtime.execute_compound_task(task.task_id, standard_executor)
-    conf = runtime.get_pending_confirmation_for_task(task.task_id)
-    assert conf is not None
 
     # Verify that raw secrets are never in conf.to_dict()
     conf_dict = conf.to_dict()

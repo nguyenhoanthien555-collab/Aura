@@ -253,6 +253,7 @@ class AgentRuntime:
         clock=time.time,
         synthesis_engine=None,
         synthesis_policy=None,
+        action_decision=None,
     ):
         """
         `llm` is anything with generate_with_tools(system, messages,
@@ -274,6 +275,7 @@ class AgentRuntime:
         self._clock = clock
         self.synthesis_engine = synthesis_engine
         self.synthesis_policy = synthesis_policy
+        self.action_decision = action_decision
 
         self._runs: dict[str, AgentRun] = {}
         self._lock = threading.Lock()
@@ -285,6 +287,11 @@ class AgentRuntime:
             raise ValueError(
                 "AgentRuntime needs an executor for inline mode, or "
                 "deferred=True for device-driven execution"
+            )
+        if action_decision is not None and deferred:
+            raise ValueError(
+                "typed action decisions require inline ToolExecutor execution; "
+                "deferred tool directives are not an execution authority"
             )
 
         self._tools_payload = []
@@ -729,8 +736,14 @@ class AgentRuntime:
         if run.status is not RunStatus.RUNNING:
             raise RuntimeError(f"run {run.run_id} is {run.status.value}")
 
-        if run.rounds == 0:
+        if run.rounds == 0 and self.action_decision is None:
             self._maybe_synthesize_gap(run)
+
+        if self.action_decision is not None and run.tool_call_count == 0:
+            refusal = self._execute_typed_request(run)
+            if refusal is not None:
+                self._persist_run(run)
+                return refusal
 
         try:
             turn = self._model_round(run)
@@ -755,7 +768,20 @@ class AgentRuntime:
 
             return self.advance(run)
 
-        if turn.wants_tools:
+        if turn.wants_tools and self.action_decision is not None:
+            self._stop(
+                run,
+                StopReason.FAILED,
+                "MODEL_PROPOSED_UNTYPED_ACTION",
+            )
+            directive = Directive(
+                kind="final",
+                text=(
+                    "No additional action ran. The request must be resolved "
+                    "through the typed intent and capability boundary."
+                ),
+            )
+        elif turn.wants_tools:
             directive = self._take_tool_calls(run, turn)
         else:
             directive = self._consider_completion(run, turn)
@@ -883,7 +909,7 @@ class AgentRuntime:
         # example, the phone reconnects or screen capture is switched on),
         # so schemas are filtered at every round rather than frozen at boot.
         executable = []
-        if self.registry is not None:
+        if self.registry is not None and self.action_decision is None:
             for tool in self.registry.all():
                 capability_id = getattr(tool, "capability", None)
                 if not capability_id:
@@ -906,6 +932,117 @@ class AgentRuntime:
             run.consecutive_failures = 0
 
         return turn
+
+    def _execute_typed_request(self, run: AgentRun) -> Directive | None:
+        """Resolve one user request to a typed plan before ToolExecutor.
+
+        The model's semantic output is never an executable call. Only a
+        registry-bound plan produced by ActionDecisionPipeline may enter
+        the existing inline invocation ledger and ToolExecutor path.
+        """
+        prior_user_messages = []
+        for item in run.messages:
+            if not isinstance(item, dict) or item.get("role") != "user":
+                continue
+            content = item.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            content = content.strip()
+            if content.removeprefix("Goal:").strip() != run.goal.strip():
+                prior_user_messages.append(content)
+        prior_user_context = tuple(prior_user_messages[-4:])
+        try:
+            intent, constraints, resolution = self.action_decision.prepare(
+                run.goal, self.llm, context=prior_user_context
+            )
+        except Exception as error:
+            self._stop(run, StopReason.MODEL_ERROR, type(error).__name__)
+            return Directive(
+                kind="final",
+                text="No action ran. Aura could not safely interpret the request.",
+            )
+
+        if resolution.status.value != "ready" or resolution.plan is None:
+            code = resolution.code or resolution.status.value.upper()
+            requirement = getattr(resolution, "clarification_requirement", None)
+            detail = (
+                getattr(requirement, "question", "")
+                or resolution.clarification or resolution.message or code
+            )
+            self._stop(run, StopReason.FAILED, code)
+            return Directive(kind="final", text=f"No action ran. {detail}")
+
+        preflight = self.action_decision.check_plan(
+            resolution.plan, intent, constraints
+        )
+        if preflight.decision.value not in {"allow", "require_confirmation"}:
+            self._stop(run, StopReason.FAILED, preflight.code or "POLICY_BLOCKED")
+            return Directive(
+                kind="final",
+                text=f"No action ran. {preflight.message or preflight.code}",
+            )
+
+        typed = resolution.plan.typed_action
+        if typed is None:
+            self._stop(run, StopReason.FAILED, "INVALID_TYPED_PLAN")
+            return Directive(
+                kind="final", text="No action ran. A typed capability plan is required."
+            )
+
+        call_id = new_tool_call_id()
+        request = ToolCallRequest(
+            call_id=call_id,
+            name=typed.capability_id,
+            arguments=dict(typed.arguments),
+            raw={},
+        )
+        run.tool_call_count += 1
+        run.messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": typed.capability_id,
+                    "arguments": json.dumps(typed.arguments, ensure_ascii=False),
+                },
+            }],
+        })
+
+        # Persist the non-replayable decision boundary before the invocation
+        # ledger marks execution. A restarted run cannot reinterpret itself
+        # as a fresh request after an action may have started.
+        self._persist_run(run)
+        envelope = self._execute_inline(
+            call_id,
+            request,
+            run,
+            typed_plan=resolution.plan,
+            action_intent=intent,
+            action_constraints=constraints,
+        )
+        run.messages.append({
+            "role": "tool",
+            "tool_call_id": call_id,
+            "content": json.dumps([envelope], ensure_ascii=False, default=str),
+        })
+        self._absorb_envelopes(run, [envelope])
+
+        if not envelope.get("ok"):
+            detail = str(
+                envelope.get("error")
+                or envelope.get("output")
+                or envelope.get("status")
+                or "ToolExecutor reported that the action failed."
+            )
+            self._stop(run, StopReason.FAILED, detail)
+            return Directive(
+                kind="final",
+                text=f"The requested action did not complete. {detail}",
+            )
+
+        return None
 
     def _live_capability_context(self, intent: str) -> str:
         """Provide the model runtime evidence without exposing blocked schemas."""
@@ -1175,6 +1312,10 @@ class AgentRuntime:
         call_id: str,
         request: ToolCallRequest,
         run: AgentRun | None = None,
+        *,
+        typed_plan=None,
+        action_intent=None,
+        action_constraints=None,
     ) -> dict:
         ledger = getattr(self, "invocation_ledger", None)
         if ledger is None:
@@ -1214,7 +1355,14 @@ class AgentRuntime:
             except Exception:
                 pass
 
-        result = self.executor.execute(request.name, request.arguments)
+        if typed_plan is not None:
+            if self.action_decision is None or action_intent is None or action_constraints is None:
+                raise RuntimeError("typed execution context is incomplete")
+            result = self.action_decision.execute(
+                typed_plan, action_intent, action_constraints
+            )
+        else:
+            result = self.executor.execute(request.name, request.arguments)
 
         report = dict(getattr(result, "data", {}) or {})
         report.setdefault("ok", bool(result.ok))
@@ -1295,15 +1443,10 @@ class AgentRuntime:
                          or ObservationKind.DEVICE_STATE),
                 source=f"tool:{request.name}",
                 data=observation.get("data") or {},
+                task_id=run.task_id if run is not None else "",
+                run_id=run.run_id if run is not None else "",
+                session_id=run.session_id if run is not None else "",
             )
-
-            if run is not None:
-                stored = stored.with_scope(
-                    task_id=run.task_id,
-                    run_id=run.run_id,
-                    session_id=run.session_id,
-                )
-                self.observations.record(stored)
 
             envelope["observation_id"] = stored.observation_id
 

@@ -44,8 +44,12 @@ from typing import Protocol, Sequence
 from core.logger import logger
 from tools.base import Parameter, SideEffect, Tool, ToolResult, ToolRisk, fail, ok
 from tools.builtins.desktop import WindowSource
+from tools.outcome import ToolExecutionUnknown
 
 import os
+import time
+
+from core.dpi import enable_dpi_awareness
 
 
 # How far the pointer may sit from where it was aimed and still count as
@@ -71,6 +75,20 @@ MAX_CHORDS = 16
 CHUNK = 512
 
 MOUSE_BUTTONS = ("left", "right", "middle")
+SCROLL_DIRECTIONS = ("up", "down", "left", "right")
+WHEEL_DELTA = 120
+
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
+
+_MOUSE_VK = {"left": 0x01, "right": 0x02, "middle": 0x04}
 
 # Virtual-key codes, by the names a model is likely to produce. Aliases
 # are deliberate - a model that writes "escape", "esc", "return" or
@@ -174,6 +192,26 @@ class InputSynthesizer(Protocol):
     def held(self, key: Key) -> bool:
         ...
 
+    def drag(
+        self,
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        duration_ms: int = 300,
+        button: str = "left",
+    ) -> tuple[int, int]:
+        """`(accepted, submitted)`."""
+
+    def scroll(self, clicks: int, direction: str = "down") -> tuple[int, int]:
+        """`(accepted, submitted)`."""
+
+    def hover(self, x: int, y: int, hover_ms: int = 500) -> bool:
+        ...
+
+    def is_button_held(self, button: str) -> bool:
+        ...
+
 
 class MockInputSynthesizer:
     """
@@ -204,6 +242,9 @@ class MockInputSynthesizer:
         self.chords: list[tuple[str, ...]] = []
         self.clicks: list[tuple[str, bool]] = []
         self.moves: list[tuple[int, int]] = []
+        self.drags: list[tuple[int, int, int, int, int, str]] = []
+        self.scrolls: list[tuple[int, str]] = []
+        self.hovers: list[tuple[int, int, int]] = []
 
     def is_available(self) -> bool:
         return self._available
@@ -241,6 +282,33 @@ class MockInputSynthesizer:
     def held(self, key: Key) -> bool:
         return key.name in self._stuck
 
+    def drag(
+        self,
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        duration_ms: int = 300,
+        button: str = "left",
+    ) -> tuple[int, int]:
+        self.drags.append((start_x, start_y, end_x, end_y, duration_ms, button))
+        if self._moves:
+            self._cursor = (end_x, end_y)
+        return self._count(2)
+
+    def scroll(self, clicks: int, direction: str = "down") -> tuple[int, int]:
+        self.scrolls.append((clicks, direction))
+        return self._count(1)
+
+    def hover(self, x: int, y: int, hover_ms: int = 500) -> bool:
+        self.hovers.append((x, y, hover_ms))
+        if self._moves:
+            self._cursor = (x, y)
+        return self._moves
+
+    def is_button_held(self, button: str) -> bool:
+        return button in self._stuck
+
 
 class WindowsInputSynthesizer:
     """
@@ -266,18 +334,22 @@ class WindowsInputSynthesizer:
     `SetCursorPos` takes pixels.
     """
 
+    _global_api = None
+
     def __init__(self):
-        self._api = None
+        pass
 
     # ------------------------------------------------------------------
 
     def _bind(self):
 
-        if self._api is not None:
-            return self._api
-
         if os.name != "nt":
             return None
+
+        if WindowsInputSynthesizer._global_api is not None:
+            return WindowsInputSynthesizer._global_api
+
+        enable_dpi_awareness()
 
         try:
             import ctypes           # noqa: PLC0415
@@ -355,13 +427,46 @@ class WindowsInputSynthesizer:
             ]
             user32.GetWindowTextW.restype = ctypes.c_int
 
-            self._api = (ctypes, wintypes, user32, INPUT, KEYBDINPUT, MOUSEINPUT)
+            # Attach calling thread to active input desktop so synthesis works
+            # across interactive and non-interactive sessions
+            try:
+                h_input = user32.OpenInputDesktop(0, False, 0x01FF)
+                if h_input:
+                    user32.SetThreadDesktop(h_input)
+                else:
+                    h_desk = user32.OpenDesktopW('default', 0, False, 0x01FF)
+                    if h_desk:
+                        user32.SetThreadDesktop(h_desk)
+            except Exception as desk_err:
+                logger.debug('Desktop switch notice: %s', desk_err)
+
+            WindowsInputSynthesizer._global_api = (ctypes, wintypes, user32, INPUT, KEYBDINPUT, MOUSEINPUT)
 
         except Exception as error:
             logger.debug("Input synthesis unavailable: %s", error)
             return None
 
-        return self._api
+        return WindowsInputSynthesizer._global_api
+
+    def _ensure_desktop(self) -> None:
+        """
+        Ensure the calling thread is attached to the interactive input desktop.
+        Critical on Windows when tools are executed in background worker threads.
+        """
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            h_input = user32.OpenInputDesktop(0, False, 0x01FF)
+            if h_input:
+                user32.SetThreadDesktop(h_input)
+            else:
+                h_desk = user32.OpenDesktopW('default', 0, False, 0x01FF)
+                if h_desk:
+                    user32.SetThreadDesktop(h_desk)
+        except Exception as desk_err:
+            logger.debug('Desktop switch notice: %s', desk_err)
 
     def is_available(self) -> bool:
         return self._bind() is not None
@@ -369,7 +474,7 @@ class WindowsInputSynthesizer:
     # ------------------------------------------------------------------
 
     def bounds(self):
-
+        self._ensure_desktop()
         api = self._bind()
 
         if api is None:
@@ -394,7 +499,7 @@ class WindowsInputSynthesizer:
             return None
 
     def cursor(self):
-
+        self._ensure_desktop()
         api = self._bind()
 
         if api is None:
@@ -422,7 +527,7 @@ class WindowsInputSynthesizer:
         text area - whose title is usually empty, so `GetAncestor` walks
         up to the window the owner would recognise by name.
         """
-
+        self._ensure_desktop()
         api = self._bind()
 
         if api is None:
@@ -448,7 +553,7 @@ class WindowsInputSynthesizer:
             return ""
 
     def move(self, x: int, y: int) -> bool:
-
+        self._ensure_desktop()
         api = self._bind()
 
         if api is None:
@@ -457,10 +562,21 @@ class WindowsInputSynthesizer:
         _, _, user32, *_ = api
 
         try:
-            return bool(user32.SetCursorPos(int(x), int(y)))
-
+            if user32.SetCursorPos(int(x), int(y)):
+                return True
         except Exception as error:
-            logger.debug("Could not move the pointer: %s", error)
+            logger.debug("SetCursorPos failed: %s", error)
+
+        # Fallback: mouse_event absolute move
+        try:
+            w = user32.GetSystemMetrics(0) or 1920
+            h = user32.GetSystemMetrics(1) or 1080
+            norm_x = int(int(x) * 65535 / max(1, w - 1))
+            norm_y = int(int(y) * 65535 / max(1, h - 1))
+            user32.mouse_event(0x0001 | 0x8000, norm_x, norm_y, 0, 0)
+            return True
+        except Exception as error:
+            logger.debug("mouse_event move fallback failed: %s", error)
             return False
 
     # ------------------------------------------------------------------
@@ -472,7 +588,7 @@ class WindowsInputSynthesizer:
         A short total is the only evidence available for a whole family of
         failures, so it is returned rather than logged and dropped.
         """
-
+        self._ensure_desktop()
         api = self._bind()
 
         if api is None:
@@ -487,13 +603,19 @@ class WindowsInputSynthesizer:
             batch = events[start:start + CHUNK]
             array = (INPUT * len(batch))(*batch)
 
+            batch_accepted = 0
             try:
-                accepted += int(
+                batch_accepted = int(
                     user32.SendInput(len(batch), array, ctypes.sizeof(INPUT))
                 )
-
             except Exception as error:
                 logger.debug("SendInput failed: %s", error)
+
+            if 0 <= batch_accepted <= len(batch):
+                accepted += batch_accepted
+            if batch_accepted != len(batch):
+                # Never replay an accepted prefix or claim success from a void
+                # legacy API. Partial input is an unknown effect, not a retry.
                 break
 
         return (accepted, len(events))
@@ -509,14 +631,19 @@ class WindowsInputSynthesizer:
             ),
         )
 
-    def _mouse_event(self, flags: int):
+    def _mouse_event(self, flags: int, data: int = 0):
 
-        _, _, _, INPUT, _, MOUSEINPUT = self._bind()
+        _, wintypes, _, INPUT, _, MOUSEINPUT = self._bind()
 
         return INPUT(
             type=0,
             mi=MOUSEINPUT(
-                dx=0, dy=0, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0
+                dx=0,
+                dy=0,
+                mouseData=wintypes.DWORD(data),
+                dwFlags=flags,
+                time=0,
+                dwExtraInfo=0,
             ),
         )
 
@@ -610,6 +737,90 @@ class WindowsInputSynthesizer:
         except Exception as error:
             logger.debug("Could not read the key state: %s", error)
             return False
+
+    def is_button_held(self, button: str) -> bool:
+        api = self._bind()
+        if api is None:
+            return False
+        _, _, user32, *_ = api
+        vk = _MOUSE_VK.get(str(button or "left").lower(), 0x01)
+        try:
+            return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+        except Exception as error:
+            logger.debug("Could not read mouse button state: %s", error)
+            return False
+
+    def drag(
+        self,
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        duration_ms: int = 300,
+        button: str = "left",
+    ) -> tuple[int, int]:
+        if self._bind() is None:
+            return (0, 0)
+
+        down, up = {
+            "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        }[button]
+
+        self.move(start_x, start_y)
+        time.sleep(0.02)
+
+        accepted_down, sub_down = self._send([self._mouse_event(down)])
+
+        steps = max(5, min(100, int(duration_ms / 15)))
+        step_delay = (duration_ms / 1000.0) / steps
+
+        try:
+            for i in range(1, steps + 1):
+                cur_x = int(start_x + (end_x - start_x) * (i / steps))
+                cur_y = int(start_y + (end_y - start_y) * (i / steps))
+                self.move(cur_x, cur_y)
+                time.sleep(step_delay)
+            self.move(end_x, end_y)
+        finally:
+            accepted_up, sub_up = self._send([self._mouse_event(up)])
+
+        return (accepted_down + accepted_up, sub_down + sub_up)
+
+    def scroll(self, clicks: int, direction: str = "down") -> tuple[int, int]:
+        if self._bind() is None:
+            return (0, 0)
+
+        clicks = max(1, min(100, int(clicks)))
+        direction = str(direction or "down").strip().lower()
+
+        if direction == "up":
+            flags = MOUSEEVENTF_WHEEL
+            delta = clicks * WHEEL_DELTA
+        elif direction == "down":
+            flags = MOUSEEVENTF_WHEEL
+            delta = -clicks * WHEEL_DELTA
+        elif direction == "right":
+            flags = MOUSEEVENTF_HWHEEL
+            delta = clicks * WHEEL_DELTA
+        elif direction == "left":
+            flags = MOUSEEVENTF_HWHEEL
+            delta = -clicks * WHEEL_DELTA
+        else:
+            raise ValueError(
+                f"'{direction}' is not a valid scroll direction - use up, down, left or right"
+            )
+
+        event = self._mouse_event(flags, data=delta)
+        return self._send([event])
+
+    def hover(self, x: int, y: int, hover_ms: int = 500) -> bool:
+        if not self.move(x, y):
+            return False
+        if hover_ms > 0:
+            time.sleep(min(5.0, max(0.01, hover_ms / 1000.0)))
+        return True
 
 
 def default_input_synthesizer() -> InputSynthesizer | None:
@@ -874,7 +1085,7 @@ class _InputTool(Tool):
         """
 
         if submitted and accepted < submitted:
-            raise RuntimeError(
+            raise ToolExecutionUnknown(
                 f"the system accepted {accepted} of {submitted} {what} - "
                 f"something is blocking synthesised input (a lock screen, "
                 f"or a window running as administrator)"
@@ -1354,3 +1565,337 @@ def _truth(value, name: str) -> bool:
         return False
 
     raise ValueError(f"{name} must be true or false, got {value!r}")
+
+
+def _unstuck_mouse(synthesizer: InputSynthesizer, button: str) -> ToolResult | None:
+    if hasattr(synthesizer, "is_button_held") and synthesizer.is_button_held(button):
+        return fail(
+            f"the {button} mouse button is still held down after dragging",
+            tool="drag_mouse",
+        )
+    return None
+
+
+class DragMouseTool(_InputTool):
+    """
+    Click and drag the mouse from a start position to an end position on the screen, then release.
+    """
+
+    name = "drag_mouse"
+
+    description = (
+        "Click and drag the mouse from a start position to an end position on the screen, "
+        "holding the button down during the movement and releasing it at the end. "
+        "Useful for dragging files, sliders, selecting text, or moving windows"
+    )
+
+    parameters = (
+        Parameter(
+            name="start_x",
+            description="Starting x position in pixels from left of screen",
+            type="integer",
+        ),
+        Parameter(
+            name="start_y",
+            description="Starting y position in pixels from top of screen",
+            type="integer",
+        ),
+        Parameter(
+            name="end_x",
+            description="Ending x position in pixels from left of screen",
+            type="integer",
+        ),
+        Parameter(
+            name="end_y",
+            description="Ending y position in pixels from top of screen",
+            type="integer",
+        ),
+        Parameter(
+            name="duration_ms",
+            description="Duration of the drag in milliseconds (default: 300ms)",
+            type="integer",
+            required=False,
+        ),
+        Parameter(
+            name="button",
+            description="Mouse button to hold (left, right, or middle; default: left)",
+            required=False,
+        ),
+        Parameter(
+            name="window",
+            description="Only drag if this window is in front, as a safety check",
+            required=False,
+        ),
+    )
+
+    def _button(self, button) -> str:
+        wanted = str(button or "left").strip().lower()
+        if wanted not in MOUSE_BUTTONS:
+            raise ValueError(
+                f"'{button}' is not a mouse button - use {', '.join(MOUSE_BUTTONS)}"
+            )
+        return wanted
+
+    def _target(self, x, y) -> tuple[int, int]:
+        wanted = (_coordinate(x, "x"), _coordinate(y, "y"))
+        bounds = self._synthesizer().bounds()
+        if bounds is None:
+            return wanted
+        left, top, width, height = bounds
+        if not (left <= wanted[0] < left + width):
+            raise ValueError(
+                f"x={wanted[0]} is off the desktop, which is {width} pixels "
+                f"wide starting at x={left}"
+            )
+        if not (top <= wanted[1] < top + height):
+            raise ValueError(
+                f"y={wanted[1]} is off the desktop, which is {height} pixels "
+                f"tall starting at y={top}"
+            )
+        return wanted
+
+    def execute(
+        self,
+        start_x,
+        start_y,
+        end_x,
+        end_y,
+        duration_ms=300,
+        button=None,
+        window="",
+    ) -> str:
+        start = self._target(start_x, start_y)
+        end = self._target(end_x, end_y)
+        which = self._button(button)
+        self._guard(window)
+
+        dur = 300
+        if duration_ms is not None:
+            dur = max(50, min(5000, _coordinate(duration_ms, "duration_ms")))
+
+        synthesizer = self._synthesizer()
+        accepted, submitted = synthesizer.drag(
+            start[0], start[1], end[0], end[1], dur, which
+        )
+        self._sent(accepted, submitted, "mouse events")
+
+        return (
+            f"dragged the mouse from {start[0]}, {start[1]} to {end[0]}, {end[1]} "
+            f"using the {which} button ({dur}ms)"
+        )
+
+    def verify(
+        self,
+        start_x,
+        start_y,
+        end_x,
+        end_y,
+        duration_ms=300,
+        button=None,
+        window="",
+    ) -> ToolResult | None:
+        target = (_coordinate(end_x, "x"), _coordinate(end_y, "y"))
+        where = self._synthesizer().cursor()
+        if where is None:
+            return None
+
+        drift = (abs(where[0] - target[0]), abs(where[1] - target[1]))
+        if max(drift) > POINTER_TOLERANCE:
+            return fail(
+                f"the pointer is at {where[0]}, {where[1]} and not at "
+                f"{target[0]}, {target[1]} where the drag ended",
+                tool=self.name,
+            )
+
+        which = self._button(button)
+        stuck = _unstuck_mouse(self._synthesizer(), which)
+        if stuck is not None:
+            return stuck
+
+        return ok(f"drag ended at {where[0]}, {where[1]}", tool=self.name)
+
+
+class ScrollMouseTool(_InputTool):
+    """
+    Scroll the mouse wheel up, down, left, or right at an optional screen position.
+    """
+
+    name = "scroll_mouse"
+
+    description = (
+        "Scroll the mouse wheel at an optional position on the screen. "
+        "Each click corresponds to one standard wheel notch (120 units)"
+    )
+
+    parameters = (
+        Parameter(
+            name="clicks",
+            description="Number of wheel notches to scroll (positive integer, default: 1)",
+            type="integer",
+            required=False,
+        ),
+        Parameter(
+            name="direction",
+            description="Direction to scroll: 'up', 'down', 'left', or 'right' (default: 'down')",
+            required=False,
+        ),
+        Parameter(
+            name="x",
+            description="Pixels from the left of the screen to move pointer before scrolling",
+            type="integer",
+            required=False,
+        ),
+        Parameter(
+            name="y",
+            description="Pixels from the top of the screen to move pointer before scrolling",
+            type="integer",
+            required=False,
+        ),
+        Parameter(
+            name="window",
+            description="Only scroll if this window is in front, as a safety check",
+            required=False,
+        ),
+    )
+
+    def _direction(self, direction) -> str:
+        wanted = str(direction or "down").strip().lower()
+        if wanted not in SCROLL_DIRECTIONS:
+            raise ValueError(
+                f"'{direction}' is not a scroll direction - use {', '.join(SCROLL_DIRECTIONS)}"
+            )
+        return wanted
+
+    def _target(self, x, y) -> tuple[int, int]:
+        wanted = (_coordinate(x, "x"), _coordinate(y, "y"))
+        bounds = self._synthesizer().bounds()
+        if bounds is None:
+            return wanted
+        left, top, width, height = bounds
+        if not (left <= wanted[0] < left + width):
+            raise ValueError(
+                f"x={wanted[0]} is off the desktop, which is {width} pixels "
+                f"wide starting at x={left}"
+            )
+        if not (top <= wanted[1] < top + height):
+            raise ValueError(
+                f"y={wanted[1]} is off the desktop, which is {height} pixels "
+                f"tall starting at y={top}"
+            )
+        return wanted
+
+    def execute(
+        self,
+        clicks=1,
+        direction=None,
+        x=None,
+        y=None,
+        window="",
+    ) -> str:
+        which = self._direction(direction)
+        count = 1
+        if clicks is not None:
+            count = max(1, min(100, _coordinate(clicks, "clicks")))
+
+        self._guard(window)
+        synthesizer = self._synthesizer()
+
+        pos_str = ""
+        if x is not None and y is not None:
+            target = self._target(x, y)
+            if not synthesizer.move(*target):
+                raise RuntimeError(
+                    f"the pointer could not be moved to {target[0]}, {target[1]} before scrolling"
+                )
+            pos_str = f" at {target[0]}, {target[1]}"
+
+        accepted, submitted = synthesizer.scroll(count, which)
+        self._sent(accepted, submitted, "scroll events")
+
+        return f"scrolled {count} click{'s' if count != 1 else ''} {which}{pos_str}"
+
+    def verify(
+        self,
+        clicks=1,
+        direction=None,
+        x=None,
+        y=None,
+        window="",
+    ) -> ToolResult | None:
+        if x is not None and y is not None:
+            target = (_coordinate(x, "x"), _coordinate(y, "y"))
+            where = self._synthesizer().cursor()
+            if where is None:
+                return None
+            drift = (abs(where[0] - target[0]), abs(where[1] - target[1]))
+            if max(drift) > POINTER_TOLERANCE:
+                return fail(
+                    f"the pointer is at {where[0]}, {where[1]} and not at "
+                    f"{target[0]}, {target[1]} where scroll was positioned",
+                    tool=self.name,
+                )
+            return ok(f"scrolled with pointer at {where[0]}, {where[1]}", tool=self.name)
+        return None
+
+
+class HoverMouseTool(MoveMouseTool):
+    """
+    Move the mouse pointer to a position and hover for a duration to trigger tooltips or menus.
+    """
+
+    name = "hover_mouse"
+
+    description = (
+        "Move the mouse pointer to a position on the screen and hover for a specified duration. "
+        "Useful for triggering hover menus, tooltips, or preview cards"
+    )
+
+    parameters = (
+        Parameter(
+            name="x",
+            description="Pixels from the left of the screen",
+            type="integer",
+        ),
+        Parameter(
+            name="y",
+            description="Pixels from the top of the screen",
+            type="integer",
+        ),
+        Parameter(
+            name="hover_ms",
+            description="Milliseconds to hover at the position (default: 500ms)",
+            type="integer",
+            required=False,
+        ),
+        Parameter(
+            name="window",
+            description="Only hover if this window is in front, as a safety check",
+            required=False,
+        ),
+    )
+
+    def execute(self, x, y, hover_ms=500, window="") -> str:
+        target = self._target(x, y)
+        self._guard(window)
+        dur = 500
+        if hover_ms is not None:
+            dur = max(10, min(5000, _coordinate(hover_ms, "hover_ms")))
+
+        synthesizer = self._synthesizer()
+        if not synthesizer.hover(target[0], target[1], dur):
+            raise RuntimeError(
+                f"the pointer could not be moved to {target[0]}, {target[1]} for hovering"
+            )
+
+        under = ""
+        reader = getattr(synthesizer, "window_at", None)
+        if callable(reader):
+            under = reader(*target) or ""
+
+        return (
+            f"hovered the pointer at {target[0]}, {target[1]} for {dur}ms"
+            + (f", on '{under}'" if under else "")
+        )
+
+    def verify(self, x, y, hover_ms=500, window="") -> ToolResult | None:
+        return MoveMouseTool.verify(self, x, y)

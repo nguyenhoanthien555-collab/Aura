@@ -34,6 +34,17 @@ import java.util.concurrent.TimeUnit
  */
 class AuraStreamClientTest {
 
+    @Test
+    fun `a complete reply cannot be followed by another terminal error`() {
+        val client=clientFor { socket ->
+            socket.send("""{"type":"complete","session_id":"s-1","message_id":"m-1"}""")
+            socket.send("""{"type":"error","error":"internal_error"}""")
+        }
+        val events=collect(client)
+        assertEquals(1,events.count {it is StreamEvent.Complete})
+        assertFalse(events.any {it is StreamEvent.Failed})
+    }
+
     private lateinit var server: MockWebServer
 
     /** The frame the client sent after the socket opened. */
@@ -190,12 +201,11 @@ class AuraStreamClientTest {
 
         collect(client, message = "hi", sessionId = "s-9")
 
-        val path = server.takeRequest().path.orEmpty()
-
-        // A WebSocket handshake has nowhere to put an Authorization
-        // header, which is why the server reads `?token=`.
+        val request = server.takeRequest()
+        val path = request.path.orEmpty()
         assertTrue("path was: $path", path.startsWith("/api/chat/stream"))
-        assertTrue("path was: $path", path.contains("token=secret-token"))
+        assertFalse(path.contains("token="))
+        assertEquals("Bearer secret-token", request.getHeader("Authorization"))
         assertTrue("path was: $path", path.contains("session_id=s-9"))
     }
 
@@ -343,6 +353,18 @@ class AuraStreamClientTest {
         assertEquals("Authoritative reply", complete.text)
         assertEquals("pass", (complete.verifier?.get("decision") as? JsonPrimitive)?.content)
     }
+
+    @Test
+    fun `message consent retains exact preview and fresh confirmation flag`() {
+        val client = clientFor { socket ->
+            socket.send("""{"type":"tool_consent_request","request_id":"draft-1","tool_name":"android.send_sms","tool_description":"To +15551234567: exact draft","requires_explicit_confirmation":true}""")
+            socket.send("""{"type":"complete","text":"done"}""")
+        }
+        val consent = collect(client).filterIsInstance<StreamEvent.ToolConsentRequest>().single()
+        assertTrue(consent.requiresExplicitConfirmation)
+        assertEquals("To +15551234567: exact draft", consent.toolDescription)
+    }
+
 
     private companion object {
         /** Generous: this is a real socket, but it must not hang a build. */

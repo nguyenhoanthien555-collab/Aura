@@ -38,6 +38,10 @@ _SUPPORTED_TOOLS = frozenset({
     "current_time",
     "system_information",
     "android.get_device_health",
+    "android.tap",
+    "android.get_ui_tree",
+    "android.find_node",
+    "android.verify",
     "android.toggle_flashlight",
     "android.list_alarms",
     "android.set_alarm",
@@ -96,7 +100,16 @@ class CandidateBuilder:
                 return [], "Tham số công cụ không hợp lệ."
             cand = self._materialize_candidate(tool_name, tool_args, f"Execute {tool_name}")
             if cand:
-                return [cand], None
+                return [ActionCandidate(
+                    candidate_id="cand_0",
+                    tool=cand.tool,
+                    arguments=cand.arguments,
+                    description=cand.description,
+                    risk=cand.risk,
+                    confirmation_required=cand.confirmation_required,
+                    expected_postcondition=cand.expected_postcondition,
+                    idempotency_key=cand.idempotency_key,
+                )], None
             return [], f"Công cụ '{tool_name}' không hợp lệ hoặc thiếu tham số bắt buộc."
 
         # 2. Deterministic Intent Classifiers
@@ -129,7 +142,12 @@ class CandidateBuilder:
                 candidates.append(cand)
 
         # C. Phone Companion Health & Battery
-        if any(kw in lower_intent for kw in [
+        # In Vietnamese, "đèn pin điện thoại" contains the literal substring
+        # "pin điện thoại". Remove the flashlight noun phrase before checking
+        # battery keywords so a clear flashlight request doesn't materialize
+        # both a flashlight action and a battery observation.
+        battery_intent = re.sub(r"đèn\s+pin", "", lower_intent)
+        if any(kw in battery_intent for kw in [
             "pin điện thoại", "thời lượng pin", "pin máy", "pin của điện thoại",
             "sức khỏe máy", "tình trạng điện thoại", "phone battery", "battery level",
             "device health", "android health"
@@ -241,6 +259,49 @@ class CandidateBuilder:
             ))
 
         return indexed_candidates, None
+
+    def build_recovery_candidates(
+        self,
+        original: ActionCandidate,
+        failure_code: str,
+        task_id: str = "",
+    ) -> List[ActionCandidate]:
+        """Author a small, schema-checked recovery set from the known failure."""
+        if failure_code != "NODE_NOT_FOUND":
+            return []
+
+        target = original.arguments.get("text")
+        candidates: List[ActionCandidate] = []
+        if isinstance(target, str) and target.strip():
+            candidate = self._materialize_candidate(
+                "android.find_node",
+                {"text": target},
+                f"Find the existing UI node matching {target!r}",
+            )
+            if candidate:
+                candidates.append(candidate)
+
+        refresh = self._materialize_candidate(
+            "android.get_ui_tree",
+            {},
+            "Refresh the current UI observation before retrying",
+        )
+        if refresh:
+            candidates.append(refresh)
+
+        return [
+            ActionCandidate(
+                candidate_id=f"recovery_{index}",
+                tool=candidate.tool,
+                arguments=candidate.arguments,
+                description=candidate.description,
+                risk=candidate.risk,
+                confirmation_required=candidate.confirmation_required,
+                expected_postcondition=candidate.expected_postcondition,
+                idempotency_key=candidate.idempotency_key,
+            )
+            for index, candidate in enumerate(candidates)
+        ]
 
     def _materialize_candidate(
         self,

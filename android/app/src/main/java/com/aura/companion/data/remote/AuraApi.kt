@@ -33,6 +33,12 @@ interface AuraApi {
     @GET("api/health")
     suspend fun health(): Response<HealthDto>
 
+    @GET("api/briefing/morning")
+    suspend fun morningBriefing(): Response<BriefingDto>
+
+    @GET("api/sync/identity")
+    suspend fun coreIdentity():Response<CoreIdentityDto>
+
     @POST("api/chat")
     suspend fun chat(@Body request: ChatRequestDto): Response<ChatResponseDto>
 

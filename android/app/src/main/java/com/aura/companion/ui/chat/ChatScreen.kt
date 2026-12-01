@@ -105,6 +105,11 @@ fun ChatScreen(
                     val context = androidx.compose.ui.platform.LocalContext.current
                     var menuExpanded by remember { mutableStateOf(false) }
 
+                    androidx.compose.material3.TextButton(onClick = {
+                        context.startActivity(android.content.Intent(context,
+                            com.aura.companion.voice.LiveDuplexCallActivity::class.java))
+                    }) { Text("Gọi Aura") }
+
                     // 1. Hands-Free (Walkie-talkie) Toggle
                     IconButton(onClick = viewModel::toggleHandsFreeMode) {
                         Icon(

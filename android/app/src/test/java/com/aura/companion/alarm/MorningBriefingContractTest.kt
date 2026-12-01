@@ -12,7 +12,7 @@ class MorningBriefingContractTest {
 
     @Test
     fun `morning briefing text is clean for speech synthesis`() {
-        val raw = "Chào buổi sáng anh! Aura chúc anh một ngày mới tràn đầy năng lượng và hiệu quả. Hệ thống đã thức dậy cùng anh và sẵn sàng đồng hành!"
+        val raw = "Chào buổi sáng cậu nhé! Aura chúc cậu một ngày mới tràn đầy năng lượng và thật nhiều niềm vui nè. Hệ thống đã thức dậy cùng cậu và sẵn sàng đồng hành rồi đây!"
         val cleaned = AuraVoiceManager.cleanForSpeech(raw)
         assertTrue(cleaned.isNotEmpty())
         assertFalse(cleaned.contains("#"))

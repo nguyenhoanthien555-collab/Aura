@@ -609,6 +609,59 @@ class ChatViewModelTest {
     // Fixtures
     // ------------------------------------------------------------------
 
+    @Test
+    fun `an unanswered message draft expires with denial over the actual socket`() {
+        val scheduler = kotlinx.coroutines.test.TestCoroutineScheduler()
+        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher(scheduler))
+        val answer = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        streamRoute = {
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(socket: WebSocket, text: String) {
+                    if (text.contains("tool_consent_response")) {
+                        answer.set(text)
+                        socket.send("""{"type":"complete","text":"Draft cancelled"}""")
+                        socket.close(1000, null)
+                    } else {
+                        socket.send("""{"type":"tool_consent_request","request_id":"exact-draft","tool_name":"android.send_sms","tool_description":"Exact private draft","requires_explicit_confirmation":true}""")
+                    }
+                }
+            })
+        }
+        val model = send(viewModel(), "Prepare a draft")
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (model.state.value.pendingToolConsent == null && System.nanoTime() < deadline) {
+            scheduler.runCurrent(); Thread.sleep(10)
+        }
+        assertTrue(model.state.value.pendingToolConsent?.requiresExplicitConfirmation == true)
+        assertNull(answer.get())
+        scheduler.advanceTimeBy(30_000); scheduler.runCurrent()
+        while (answer.get() == null && System.nanoTime() < deadline) {
+            scheduler.runCurrent(); Thread.sleep(10)
+        }
+        val frame = kotlinx.serialization.json.Json.parseToJsonElement(answer.get() ?: error("No timeout decision")).toString()
+        assertTrue(frame.contains("\"approved\":false"))
+        assertFalse(frame.contains("\"approved\":true"))
+    }
+
+    @Test
+    fun `a delayed healthy probe cannot erase the error of a failed chat turn`() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        healthRoute = { entered.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS); healthOk() }
+        streamRoute = { MockResponse().setResponseCode(401) }
+        chatRoute = { MockResponse().setResponseCode(401) }
+        val model = viewModel()
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            send(model, "hello")
+            assertEquals(AuraError.Unauthorized, await(model, "chat refusal") { it.error != null }.error)
+            release.countDown()
+            val healthy = await(model, "late healthy probe") { it.connection is ConnectionState.Connected }
+            assertEquals(AuraError.Unauthorized, healthy.error)
+            assertTrue(healthy.messages.any { it.failed })
+        } finally { release.countDown() }
+    }
+
     private fun viewModel(serverUrl: String = server.url("/").toString()): ChatViewModel {
 
         // Cloud (server) mode: every test in this class exercises the REST /

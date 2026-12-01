@@ -47,6 +47,7 @@ class PendingInvocation:
     task_id: str = ""
     step_id: str = ""
     correlation_id: str = ""
+    action_context: dict | None = None
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -59,6 +60,7 @@ class PendingInvocation:
             "correlation_id": self.correlation_id,
             "tool": self.tool,
             "arguments": self.arguments,
+            "action_context": self.action_context,
         }
 
 
@@ -70,7 +72,9 @@ def _failure(invocation: PendingInvocation, code: str, message: str) -> dict:
         "ok": False,
         "run_id": invocation.run_id,
         "tool_call_id": invocation.tool_call_id,
+        "invocation_id": invocation.invocation_id,
         "tool": invocation.tool,
+        "action_context": invocation.action_context,
         "error": {"code": code, "message": message},
     }
 
@@ -127,6 +131,7 @@ class DeviceGateway:
         step_id: str = "",
         correlation_id: str = "",
         timeout_s: float = 30.0,
+        action_context: dict | None = None,
     ) -> dict:
         """
         Queue one invocation and block until the device answers.
@@ -151,6 +156,7 @@ class DeviceGateway:
             task_id=task_id,
             step_id=step_id,
             correlation_id=correlation_id,
+            action_context=dict(action_context) if isinstance(action_context, dict) else None,
             created_at=self._clock(),
         )
 
@@ -248,13 +254,21 @@ class DeviceGateway:
     # Device side
     # ------------------------------------------------------------------
 
-    def heartbeat(self, device_id: str, capabilities: dict | None = None) -> None:
+    def heartbeat(
+        self,
+        device_id: str,
+        capabilities: dict | None = None,
+        device_context: dict | None = None,
+    ) -> None:
         """Record runtime facts reported by a polling companion."""
         key = str(device_id or "unknown")
         with self._condition:
             self._devices[key] = {
                 "last_seen": self._clock(),
                 "capabilities": dict(capabilities or {}),
+                "device_context": (
+                    dict(device_context) if isinstance(device_context, dict) else None
+                ),
             }
 
     def device_status(self, device_id: str = "", max_age_s: float = 35.0) -> dict:
@@ -311,13 +325,16 @@ class DeviceGateway:
                 if isinstance(value, dict):
                     permissions.update(value.get("permissions") or {})
 
-            return {
+            status = {
                 "state": "AVAILABLE",
                 "healthy": True,
                 "reason": f"Android companion heartbeat received {age:.1f}s ago",
                 "permissions": permissions,
                 "capabilities": capabilities,
             }
+            if isinstance(record.get("device_context"), dict):
+                status["device_context"] = dict(record["device_context"])
+            return status
 
     def poll(self, timeout_s: float = 0.0) -> PendingInvocation | None:
         """
@@ -412,13 +429,28 @@ class DeviceGateway:
         self, invocation_id: str, task_runtime=None
     ) -> bool:
         """
-        Settles an ambiguous step in TaskRuntime using its late device report.
+        Settles an ambiguous step only when Android's durable action lifecycle
+        reports a matching invocation and a verifier-linked observation.
+
+        A transport-level ``ok`` is not sufficient: user-mediated and
+        unverified actions can return successfully without proving a
+        postcondition.
         """
         with self._condition:
             report = self._late_reports.get(invocation_id)
             inv = self._timed_out.get(invocation_id)
 
         if not report or not inv or not inv.task_id or not inv.step_id:
+            return False
+
+        settlement_evidence = self._verified_late_report_evidence(
+            invocation_id, inv, report
+        )
+        if not settlement_evidence:
+            logger.info(
+                "Leaving task %s step %s unknown: late report lacks matching verified action evidence",
+                inv.task_id, inv.step_id,
+            )
             return False
 
         if task_runtime is None:
@@ -432,7 +464,7 @@ class DeviceGateway:
                 logger.warning("Failed to get TaskRuntime for late report settlement: %s", e)
                 return False
 
-        ok = bool(report.get("ok", False))
+        ok = report["ok"]
         error = ""
         if not ok:
             err_dict = report.get("error")
@@ -442,21 +474,84 @@ class DeviceGateway:
                 else str(err_dict or "Late report failed")
             )
 
-        evidence = report.get("evidence") or []
-        res = report.get("result") or report
-        task_runtime.settle_ambiguous_step(
-            task_id=inv.task_id,
-            step_id=inv.step_id,
-            ok=ok,
-            result=res if isinstance(res, dict) else {"output": res},
-            evidence=evidence if isinstance(evidence, list) else [],
-            error=error,
-        )
+        res = report.get("result") or {}
+        result = dict(res) if isinstance(res, dict) else {"output": res}
+        result["action_lifecycle"] = report["action_lifecycle"]
+        result["gateway_invocation_id"] = invocation_id
+        try:
+            settled = task_runtime.settle_ambiguous_step(
+                task_id=inv.task_id,
+                step_id=inv.step_id,
+                ok=ok,
+                result=result,
+                evidence=settlement_evidence,
+                error=error,
+            )
+        except ValueError as e:
+            logger.info(
+                "Late action evidence did not settle task %s step %s: %s",
+                inv.task_id, inv.step_id, e,
+            )
+            return False
+        if not settled:
+            return False
         logger.info(
             "Settled task %s step %s from late report for invocation %s (ok=%s)",
             inv.task_id, inv.step_id, invocation_id, ok,
         )
         return True
+
+    @staticmethod
+    def _verified_late_report_evidence(
+        invocation_id: str, invocation: PendingInvocation, report: dict
+    ) -> list[dict]:
+        """Return verifier evidence only for a correlated Android lifecycle verdict."""
+        if not isinstance(report, dict) or type(report.get("ok")) is not bool:
+            return []
+        if invocation.tool and report.get("tool") != invocation.tool:
+            return []
+
+        lifecycle = report.get("action_lifecycle")
+        if not isinstance(lifecycle, dict):
+            return []
+
+        def field(snake_case: str, camel_case: str):
+            return lifecycle.get(snake_case, lifecycle.get(camel_case))
+
+        if field("invocation_id", "invocationId") != invocation_id:
+            return []
+
+        expected_context = invocation.action_context or {}
+        expected_action_id = expected_context.get(
+            "logical_action_id", expected_context.get("logicalActionId")
+        )
+        actual_action_id = field("logical_action_id", "logicalActionId")
+        if expected_action_id and actual_action_id != expected_action_id:
+            return []
+
+        if invocation.tool_call_id and field("tool_call_id", "toolCallId") != invocation.tool_call_id:
+            return []
+
+        verification = field("verification_status", "verificationStatus")
+        status = lifecycle.get("status")
+        observation_id = field(
+            "last_verification_observation_id", "lastVerificationObservationId"
+        )
+        if not isinstance(observation_id, str) or not observation_id.strip():
+            return []
+
+        if report["ok"]:
+            if status != "SUCCEEDED" or verification != "VERIFIED":
+                return []
+        elif status not in {"RECOVERY_ALLOWED", "BUDGET_EXHAUSTED", "FAILED"} or verification != "NOT_VERIFIED":
+            return []
+
+        return [{
+            "kind": "POSTCONDITION",
+            "source": "android.device_action_lifecycle",
+            "verified": report["ok"],
+            "reference": observation_id,
+        }]
 
     def get_late_report(self, invocation_id: str) -> dict | None:
         with self._condition:

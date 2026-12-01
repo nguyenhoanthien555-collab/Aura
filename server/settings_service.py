@@ -120,7 +120,7 @@ COMPANION_LIVE_PATHS = (
 # Live-applyable paths. A PATCH arrives flattened, so the checks are
 # exact dotted paths only.
 LIVE_PATHS = {
-    "llm.provider", "llm.gemini_model",
+    "llm.provider", "llm.gemini_model", "llm.task_models.vision",
     "llm.fallback_providers", "llm.fallback_model",
     "llm.groq_model", "llm.mistral_model",
     "llm.chatgpt_model", "llm.chatgpt_web_model", "llm.chatgpt_web_base_url",
@@ -229,7 +229,17 @@ class SettingsService:
         # proactive.* must not tear down the provider chain.
         llm_changed = any(path.startswith("llm.") for path in accepted)
 
-        if llm_changed:
+        vision_lane_only = all(path == "llm.task_models.vision" for path in accepted)
+        if vision_lane_only:
+            from brain.capabilities import TaskClass
+            from brain.model_router import CapabilityRouter
+            router = getattr(self.runtime.engine.conversation, "llm", None)
+            if isinstance(router, CapabilityRouter):
+                # Keep the live chat provider; invalidate just the changed lane.
+                router._built.pop(TaskClass.VISION, None)
+                router._lanes.pop(TaskClass.VISION, None)
+                router._absorb_config(self.runtime.config)
+        if llm_changed and not vision_lane_only:
             rebuilt = self._reapply_llm()
 
             if not rebuilt:

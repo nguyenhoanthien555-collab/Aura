@@ -31,9 +31,31 @@ ID_PATTERN = re.compile(r"^[a-z]+_[0-9a-f]{16}$")
 
 _ID_LENGTH = 16
 
+try:
+    from ids_rs import (
+        is_valid_id as _native_is_valid_id,
+        new_clarification_id as _native_new_clarification_id,
+        new_confirmation_id as _native_new_confirmation_id,
+        new_gap_id as _native_new_gap_id,
+        new_id as _native_new_id,
+        new_observation_id as _native_new_observation_id,
+        new_run_id as _native_new_run_id,
+        new_session_id as _native_new_session_id,
+        new_step_id as _native_new_step_id,
+        new_task_id as _native_new_task_id,
+        new_tool_call_id as _native_new_tool_call_id,
+    )
+
+    _HAVE_RUST_IDS = True
+except ImportError:
+    _HAVE_RUST_IDS = False
+
 
 def new_id(prefix: str) -> str:
     """One fresh identifier with the given prefix."""
+
+    if _HAVE_RUST_IDS:
+        return _native_new_id(prefix)
 
     if not re.fullmatch(r"[a-z]+", prefix or ""):
         raise ValueError(
@@ -44,38 +66,56 @@ def new_id(prefix: str) -> str:
 
 
 def new_task_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_task_id()
     return new_id("task")
 
 
 def new_run_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_run_id()
     return new_id("run")
 
 
 def new_tool_call_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_tool_call_id()
     return new_id("call")
 
 
 def new_observation_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_observation_id()
     return new_id("obs")
 
 
 def new_step_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_step_id()
     return new_id("step")
 
 
 def new_gap_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_gap_id()
     return new_id("gap")
 
 
 def new_session_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_session_id()
     return new_id("session")
 
 
 def new_confirmation_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_confirmation_id()
     return new_id("conf")
 
 
 def new_clarification_id() -> str:
+    if _HAVE_RUST_IDS:
+        return _native_new_clarification_id()
     return new_id("clar")
 
 
@@ -88,5 +128,8 @@ def is_valid_id(value: object) -> bool:
     where it arrived instead of failing later in a lookup that cannot
     explain itself.
     """
+
+    if _HAVE_RUST_IDS:
+        return _native_is_valid_id(value)
 
     return isinstance(value, str) and bool(ID_PATTERN.fullmatch(value))

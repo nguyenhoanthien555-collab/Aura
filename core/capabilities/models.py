@@ -1,6 +1,7 @@
 ﻿from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
+from core.capabilities.readiness import CapabilityDependency, CapabilityExecutionMode
 
 class CapabilityState(str, Enum):
     AVAILABLE = "AVAILABLE"
@@ -39,5 +40,7 @@ class Capability:
     side_effects: bool = False
     risk_level: str = "safe"
     discovery_metadata: Dict[str, Any] = field(default_factory=dict)
+    readiness_dependencies: List[CapabilityDependency] = field(default_factory=list)
+    execution_mode: CapabilityExecutionMode = CapabilityExecutionMode.DIRECT
 
 

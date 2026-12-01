@@ -1,32 +1,847 @@
-# Current Task: AURA Overnight Mode Convergence & Production Release Readiness
+# Current Task: Hardware-gated live acceptance & final owner-branch merge (Rust-first implementation complete at 0ca03d5)
 
-**Status**: COMPLETE, VERIFIED & PRODUCTION-READY  
-**Branch**: `feature/phase-16-omni-mesh`  
-**Date**: 2026-10-27  
-**Operating Mode**: Autonomous Overnight Convergence Loop  
+`0ca03d5d687c011045c2b04add0f8982328fc814` on `codex/rust-brain-persona` (`test_tmp/yuna-rust-brain-persona-pr`) completes all code-level Rust-first roadmap items (Priorities 1–6) and packages verified Windows x64 candidate `test_tmp/yuna-windows-x64-0ca03d5.zip` (SHA-256 `44e3fc7a4c214702da79f081796622c4c599cb8e03a9bf36818d816f0e1eb473`):
+1. **Unified Hybrid Runtime & Launcher**: `yuna-transport` (`YUNA_TRANSPORT_HYBRID=1`) + `scripts/run_yuna_rust.py` + `docs/INTEGRATION_MAP.md` (exact 29-file overlap audit against owner's 1,247 dirty files).
+2. **Complete Everyday Native Brain (`yuna-brain`)**: static assets, configured persona (`pronoun_style`, `brainrot`/`humor` ceilings), explicit `Mood`, `CharacterAnchor` (6/20 thresholds), `AuraStyle` + per-session opener variety + filler filter, `persona_validator` (cached static Unicode word regexes), `CURRENT TIME` + `CURRENT APP` + `MEMORY` structured `PromptComposer`, plus opt-in `YUNA_BRAIN_IDENTITY=Yuna` normalization — shared identically across Local, LocalFallback, Gemini, and Groq.
+3. **Native Agent & Durable Tool Execution (`yuna-agent`)**: 5-gate `ToolPolicy`, SHA-256 canonical invocation fingerprints, recursive secret redaction, durable SQLite `TaskRuntime`, scoped one-use approval records, startup recovery that never auto-approves sensitive/dangerous steps, postcondition verification, jailed workspace/memory/system builtins, wired into `/api/agent/tools*` & `/api/agent/tasks*`.
+4. **Native Memory Consolidation & Autonomy Planner**: `yuna-memory::consolidation` (atomic episodic insert + dedup + decay + noise pruning preserving core memories with FTS5 sync) and `yuna-autonomy::planner` (durable goal continuity, 50-tick soak + restart verified, reflection store).
+5. **Native Voice Duplex & Warudo Scene Controller**: `yuna-voice::duplex` (reference-envelope echo suppression + 40 ms barge-in state machine) and `yuna-world::scene` (coordinated VMC OSC + iFacialMocap UDP loopback controller).
 
-## Completed Overnight Deliverables:
-1. **Milestone 1: Overnight Multi-Device Autonomous Execution & Stress Run**:
-   - `scripts/verify_overnight_stress_live.py`: Autonomous unattended execution harness supervising live Android Companion (`emulator-5554`) and Windows Desktop host (`winsta0\default`).
-   - Verified Screen Edge HUD operates in Dimmed Overnight Breathing Mode (alpha 60..115) during execution, transitioning cleanly to radiant Emerald Green (`#10B981`) upon verified goal completion.
-   - Tested real-world multi-step workflow with `AdaptiveMacroEngine` in-flight re-anchoring on live Android Companion settings UI.
-   - Captured and visually inspected live proofs under Quy Tắc Thép: `aura_overnight_stress_desktop_proof.png` (165KB) and `aura_overnight_stress_mobile_proof.png` (71KB).
+**Remaining hardware/operator gates before retiring Python**:
+- Connect physical Android device (ADB had 0 devices on 2026-12-01 19:22) and run live Warudo scene (port 39539 closed / Warudo not running on 2026-12-01 19:22).
+- Run credentialed live Gemini/Groq inference check and physical mic/speaker duplex soak.
+- Merge `codex/rust-brain-persona` (`0ca03d5`) with owner's dirty tree in `D:\YUNA` following `docs/INTEGRATION_MAP.md` (commit owner checkpoint first, then 3-way merge only the 7 Bucket C files) after backing up live production DB.
 
-2. **Milestone 2: LAN Mesh Peer Relay Multi-Node Stress Simulation**:
-   - `tests/test_mesh_relay_stress.py`: Comprehensive stress test suite covering:
-     - 10 concurrent companion nodes broadcasting discovery beacons with HMAC-SHA256 signatures.
-     - Malicious/tampered beacon detection and rejection (mismatched signatures, corrupted payloads, rogue keys).
-     - Stale node heartbeat expiration and dead peer eviction.
-     - High-throughput concurrent delta package broadcasting across multi-node companion clusters.
-     - Vector clock strict monotonic incrementation and causal ordering.
-   - Test result: **5/5 passed in 0.81s**.
+---
 
-3. **Milestone 3: Regression Suite & Workspace Hygiene**:
-   - Cleaned temporary scratch artifacts (`test.png`, `test_mobile.png`, `.tmp` files).
-   - Core Computer Use & LAN Mesh regression suite: **341/341 passed in 32.77s (100%)** across 26 modules.
-   - Foundation input & tool calling suite: **378/378 passed in 18.40s (100%)**.
+# Current Task: Port native Agent/Tool execution & finalize production cutover (after Unified Native Brain + Hybrid Runtime)
 
-4. **Milestone 4: Production Release Readiness & Standalone Launcher**:
-   - `scripts/run_aura_computer_use.py`: Standalone production launcher script supporting `--goal`, `--target`, `--dimmed`, `--stealth`, `--mesh-port`, and `--status`.
-   - Verified 25 standard MCP tools mounted at `/api/mcp/computer_use`.
-   - Verified Android Debug APK build output: `android/app/build/outputs/apk/debug/app-debug.apk` (13.9MB).
+5900268 on `codex/rust-brain-persona` (`test_tmp/yuna-rust-brain-persona-pr`) completes Priorities 1 & 2 end-to-end:
+- **Full everyday native Brain (`yuna-brain`)**: configured persona (`pronoun_style`, `brainrot`/`humor` ceilings, disabled mode), explicit `Mood` (`neutral`/`happy`/`curious`/`focused`/`teasing`/`sleepy` + `ACCURACY` clause), `CharacterAnchor` (`WHO YOU ARE` after 6 / 20 messages), `AuraStyle` (`RESPONSE STYLE` + per-session opener variety + code-protected corporate filler stripper), `persona_validator` (coarse pronouns, vocative/self guards, quotes/code protection, ZWJ-aware emoji run collapse, address thinning with cached static Unicode word regexes), `CURRENT TIME` + `CURRENT APP` + `MEMORY` structured `PromptComposer`.
+- **Provider-uniform Brain + Native SQLx Memory + Hybrid Runtime (`yuna-transport`)**: Local, LocalFallback, Gemini, and Groq all consume one composed per-turn `Turn.system_prompt_override`; `yuna-memory::hybrid::HybridReader` recalls FTS5 episodic memories directly into `===== MEMORY =====` (with `Send` fix in `rust/yuna-memory/src/hybrid.rs`); `GET/POST /api/brain/mood` and `GET /api/brain/runtime` added; `YUNA_TRANSPORT_HYBRID=1` runs native Rust Chat/Brain/Memory/Health/Mood alongside all 34 bridged Android/FastAPI routes on one listener.
+- **Unified launcher & integration audit**: `scripts/run_yuna_rust.py` (`--mode hybrid|native|bridge`) and `docs/INTEGRATION_MAP.md` (exact 29-file overlap classification against owner's 1,247 dirty files in `D:\YUNA`).
+- **Verification**: 104 Rust tests + strict Clippy (with & without `cloud-providers`), 272/272 full Brain Python-oracle cases + 728/728 persona oracle cases (1,000/1,000 exact match), 12/12 REST/WS/Failover payload comparisons, 5/5 static asset checks, 6/6 Gemini config boundaries, 38/38 Android bridge auth + restart rehearsal. In-process Brain benchmark (2,000 turns): 346.74 ms Python vs 75.46 ms Rust (37.73 µs/turn, **4.60× faster**).
+
+**Next priority (Priority 3)**:
+1. Port Agent & Tool execution contract (`agent/runtime.py`, `agent/task_runtime.py`, `tools/executor.py`: permissions, durable approval scoping, side-effect verification, retry & recovery) into native Rust (`yuna-agent`) and connect tool calling into `yuna-transport` providers.
+2. Complete remaining Memory consolidation/decay + Autonomy planner/reflection, physical Voice duplex/echo + Warudo live scene acceptance, then merge `codex/rust-brain-persona` with owner's working tree per `docs/INTEGRATION_MAP.md` for production cutover.
+
+---
+
+# Current Task: Complete configured persona and mood contracts
+
+a4a0757 on codex/rust-brain-persona (test_tmp/yuna-rust-brain-persona-pr) completes default per-turn persona resolution and rendering on the opt-in native local provider. All 728 Python-oracle state/render cases, 12 exact model-payload comparisons across REST/WS and independent sessions with failover, 204 Python persona/validator/style tests, 97 Rust tests and both strict Clippy configurations passed. The packaged executable repeated the 12-turn check. The current ZIP is test_tmp/yuna-windows-x64-a4a0757.zip.
+
+Continue with configured pronoun defaults and dial ceilings, then explicit mood state and hosted-provider integration. The default resolver's context-mode detection is separate from MoodTracker's explicit event state. Preserve existing Python configuration fallback behavior. Native reply validation, tools, context/memory composition and production cutover remain outstanding.
+
+---
+
+# Current Task: Verify native per-turn persona
+
+Worktree test_tmp/yuna-rust-brain-persona-pr, branch codex/rust-brain-persona, based on cee56e1. Persona resolution and rendering are in yuna-brain/src/persona.rs, with language/cue tables in prompts/native-persona.json. All 692 seeded and curated Python-oracle cases match state and rendered text. This currently implements the default settings, with no configured pronoun/dial override.
+
+Opt-in YUNA_LOCAL_PROVIDER_PERSONA=1 adds the per-turn paragraph on native local requests and is copied to local fallback. scripts/verify_native_persona_turns.py verifies complete Python model payloads over REST/WS and two sessions, both primary and fallback. Its first run passed generation but used the wrong REST provider field; corrected to existing provider_id. Full Rust regressions and rebuilt release are running before retrying the script. Check exec outputs before restarting.
+
+Mood remains its existing explicit state/event source. Context-mode classification is part of persona and should not be reported as mood migration.
+
+---
+
+# Current Task: Extend native Brain context after static asset parity
+
+cee56e1 on codex/rust-brain-personality-assets (test_tmp/yuna-rust-brain-personality-assets-pr) provides native static system/personality assembly through all native provider paths. All 97 Rust tests, both strict Clippy configurations, 122 Python prompt/style checks and five REST/WS Python-oracle cases passed. The extracted test_tmp/yuna-windows-x64-cee56e1.zip passed the oracle and full bridge restart rehearsal.
+
+Next inspect Python PromptBuilder, manager and persona state for per-turn context composition and persona/mood integration. Keep identity and simulated state distinct, preserve explicit roles and fallback history, and compare payloads with Python. Native tool execution requires the existing consent and task recovery contracts.
+
+---
+
+# Current Task: Native static personality assets
+
+Worktree test_tmp/yuna-rust-brain-personality-assets-pr, branch codex/rust-brain-personality-assets, based on d6c3ca9. New yuna-brain crate composes system.md and personality.md with Python PromptBuilder section ordering, Python whitespace and universal newline behavior, and a shared 64 KiB startup bound. Existing provider prompt-file settings also accept directories. Gemini local fallback shares the primary's loaded prompt snapshot.
+
+Verify scripts/verify_native_personality_assets.py against the rebuilt release, including five asset cases over REST/WS and mutation after startup. The first pre-final build's smoke failed provider_unavailable. The fixture responds correctly to direct Python requests. Latest full Rust tests pass, including the new Gemini fallback fixture, and a fresh release build is in progress. Check the current exec sessions/results before rerunning. Preserve all current assets, including their existing Aura naming.
+
+---
+
+# Current Task: Remaining native runtime acceptance
+
+The local stack now includes a3701f2 Memory hydration optimization, 9d853ee Android fixture correction and b149ae5 relocated subprocess recovery tests. All 95 Rust tests, 187 extracted-wheel Python contracts, 496 Android JVM tests, and the separate 35-test native recovery/Memory/Autonomy group passed in their recorded runs. The latest ZIP is test_tmp/yuna-windows-x64-a3701f2.zip and the latest branch is codex/rust-crash-parity-tests under test_tmp/yuna-rust-crash-parity-tests-pr.
+
+The whole migration remains incomplete. FastAPI still supplies the production personality, planner, tool execution and other compatibility services. The standalone native provider rejects tool payloads. Remaining work includes native Brain/tool behavior parity, real hosted inference acceptance, continuous duplex voice and echo handling, the target Warudo scene, physical Android acceptance, and backed-up production cutover. ADB had no connected device and Warudo was absent on the last probe. Keep reviewing current implementation before advancing the next native subsystem, with the acceptance table in docs/BASELINE.md as reference.
+
+The broad 4,142-pass run had 19 pre-existing failure IDs and the settings fixture discrepancy fixed later. Four of those baseline failures now pass after correcting child cwd. A complete broad rerun after the latest fixture changes has not been performed.
+
+---
+
+# Current Task: Recover agent crash-test parity in relocated checkouts
+
+The a3701f2 ZIP and 9d853ee Android fixture correction passed their release gates, including 187 installed-wheel Python checks, 496 JVM tests, listener restart, durable notification recovery and read-only-source transcript rehearsal.
+
+Four failures in the broader baseline run launch child Python processes with hardcoded cwd D:/AURA. The migration checkout is D:/YUNA/test_tmp/.... In codex/rust-crash-parity-tests, replace only those child working directories with the test file's repository root. Verify the real subprocess crash/restart and cross-process atomic confirmation cases against their disposable SQLite files, then run the full agent runtime test module.
+
+---
+
+# Current Task: Verify packaged Memory and Android streaming fixture
+
+a3701f2 completes the measured winner-only episode hydration in SQLx. The rebuilt wheel passed 146 Python checks, with all 95 Rust tests passing. The refreshed Windows ZIP is test_tmp/yuna-windows-x64-a3701f2.zip. Finish its installed-wheel, listener restart, durable notification and Gemini configuration checks.
+
+The full Android JVM run exposed a fixture that closed the stream before testing the send guard. codex/rust-android-stream-test at test_tmp/yuna-rust-android-stream-test-pr keeps that test socket open and waits for the actual streamed text while isSending is true. Verify the focused ViewModel class and the full JVM suite, then commit the fixture correction.
+
+---
+
+# Current Task: Profile hybrid retrieval with long episodes
+
+41a19d6 completes the Windows listener rollback/restart rehearsal using the offline provider and a real local Qwen3. It fixes the Android settings-fixture discrepancy found by broad fallback regression and adds CI coverage. The standalone release artifact retains the code from 181706d because the subsequent commit modifies only verification, documentation and test data.
+
+The SQLx semantic scan currently fetches full episode content from all vector candidates. Measure the established short-episode case and a reproducible long-episode case before attempting a winner-only content fetch. Preserve rank, provenance, time/category scope, and the SQLite snapshot. Keep the physical-device, hosted-provider, native tool, renderer, and production cutover gates outstanding.
+
+---
+
+# Current Task: Rehearse release listener rollback and recovery
+
+The extracted 181706d Windows release passed 183 installed-wheel contracts, the 38-route FastAPI startup and real Qwen3 smokes, durable notifications, Gemini configuration, and readonly-source SQLite rehearsals. Verify that the existing FastAPI instance remains usable during a Rust listener stop and that the same client endpoint can reconnect when the Rust listener restarts. Exercise this on loopback from the ZIP and wire the check into Windows CI.
+
+A broad fallback suite is running with package search isolated from the owner's older editable Rust extension. Its exact failed IDs will be compared with the baseline.
+
+---
+
+# Current Task: Rehearse the refreshed Windows release
+
+181706d implements CPAL recording cancellation and playback device-failure propagation. All 95 Rust workspace tests and 155 Python Voice tests passed with the newly built wheel. A silent WASAPI playback probe completed and returned 36.31 ms after cancel. Desktop microphone input remained closed.
+
+The Windows archive was packaged and verified at test_tmp/yuna-windows-x64-181706d.zip, with all seven file hashes checked. Verify the extracted bridge and six installed wheels, compare broad regression results with the pinned baseline, and keep progressing through remaining independent release gates.
+
+---
+
+# Current Task: Native Voice Device Failure Handling
+
+5d09097 adds optional Gemini REST/SSE, secure fixed HTTPS key forwarding, opt-in image/history, bounded local fallback and safe blocked/EOF handling. The Windows release passed six CLI configuration rejections and the 38-route FastAPI smoke. All 91 Rust workspace tests and strict Clippy with and without hosted features passed. Credentialed hosted calls remain pending.
+
+Review input and playback stream fault propagation. Verify that device failure wakes the waiting caller and playback/input does not report successful empty work or lose cancellation. Use synthetic fixtures and the current audio APIs.
+
+---
+
+# Current Task: Rust Gemini Provider and Local Fallback
+
+The isolated codex/rust-native-gemini branch adds Gemini REST/SSE parsing, fixed HTTPS key routing, image validation and terminal safety handling. Verify hosted and no-hosted Rust builds, CLI configuration boundaries, the existing local/Groq regressions, and the released Windows bridge.
+
+---
+
+# Current Task: Windows Release Candidate and Remaining Live Gates
+
+37abbc3 packaged the Windows x64 executable and six freshly built wheels. The verified local file is test_tmp/yuna-windows-x64-37abbc3.zip (SHA-256 fc48c848563041371f8f8699cc322d9029cb066ed2ca34bf32821c9bcec709c3). After extracting and installing into a separate venv, 178 Python contract tests and full FastAPI lifecycle and durable notification smokes passed. The integrity verifier rejected deliberately modified wheel data.
+
+8bc5b52 adds repeat-one benchmark support and validates the exact extracted release bridge against a real local Qwen3 through the existing FastAPI Brain, with all 38 auth paths and selected authenticated endpoint results checked. Two exact-repeat runs returned matching text, median prefill 104.25x and 104.38x, and TTFT p95 130.97x and 128.48x. The varied-prompt result remains 44.06x median TTFT and 13.17x median complete reply. Recovery from a saved static prefix is benchmark-only.
+
+The production release has not switched over. Remaining live gates include provider/tool native parity, continuous physical voice, the target Warudo renderer scene, and owner-branch deployment with real data backup. The isolated FastAPI bridge remains the candidate integration path.
+
+---
+
+# Current Task: Production Local Inference and Release Acceptance
+
+ce9caff reports numeric Qwen3 stage timings and measured 44.06x median / 46.19x p95 user-visible first chunk speedup with equal reply digests across 24 turns per mode. Prefill was 51.05x median. A single identical-repeat sample reached 109.17x for prefill. The separate slot recovery run measured 5.10x from model readiness through first chunk including restore, using a disposable 787 MiB file.
+
+Real FastAPI lifespan plus the Rust release passed 38 auth responses, readiness, Vietnamese chat, and authenticated reads. The discovered mock stdout encoding error was fixed by removing raw prompt logging. Database copy rehearsals verified 1,052 original rows, 29 tables, and 106 existing schema objects. 88 Rust tests, strict Clippy, 31 native Python checks and 3 isolated prompt/provider tests passed.
+
+Remaining: release package validation and production native parity for hosted providers, tools, continuous voice and Warudo. Current deployment is untouched.
+
+---
+
+# Current Task: Production Local Inference Performance
+
+d4d05d0 is the last verified Android bridge release. Measure same-input output parity while isolating model versus transport latency, and rehearse recovery of the static Qwen3 model prefix across process starts. Preserve all production settings during the experiment.
+
+---
+
+# Current Task: Native Backend Acceptance Gates
+
+d4d05d0 exercised all 38 Android HTTP operations on one Windows release listener with every bridge option enabled. All matched FastAPI's authorization rejection status, body, and challenge. Reviewed routes outside the Android contract stayed closed. The authenticated flows and WebSocket are covered by the independent smoke tests.
+
+Rust-direct production cutover still needs live hosted-provider and tool parity, deployment memory migration, continuous voice validation, and the target Warudo scene. The physical Android device was absent from ADB and Warudo was not running. Keep the tested FastAPI compatibility path available pending these checks.
+
+---
+
+# Current Task: Combined Android Bridge Rehearsal
+
+25c10ff completes all 38 Android HTTP routes and the chat WebSocket in opt-in bridge mode. Windows release build, 88 Rust tests, strict Clippy, 145 focused Python tests and seven loopback smokes passed. The settings and provider regression suite also passed 222 tests on ae17733.
+
+Exercise the complete route table concurrently in a single Rust listener against disposable FastAPI state. The Rust-native backend cutover still has separate provider, agent/persistence, voice, and renderer acceptance gates.
+
+---
+
+# Current Task: Android Screen and Device Transport
+
+ae17733 adds five Android settings/provider operations with independent admission. The loopback fixture verified settings PATCH/reset, the offline provider probe and encrypted synthetic key management. The bridge matches 33 of 38 Android HTTP operations; 88 Rust tests and strict Clippy passed.
+
+Relays for the last Android endpoints must preserve screen consent and multipart payloads, device long-poll duration, and existing agent authorization and run boundaries. Exercise them with synthetic requests and offline fixtures.
+
+---
+
+# Current Task: Android Settings and Provider Transport
+
+fbe37ff verifies the eight Android memory mutations via FastAPI on disposable SQLite. All 28 currently configured bridge routes match the Android declarations. The integrated five smoke scripts, 88 Rust tests, strict Clippy and 11 focused Python memory tests passed.
+
+Extend bounded opt-in transport for existing Android settings and provider operations. Preserve methods and provider name encoding, existing auth and secret masking. Use disposable settings and synthetic locally handled credential fixtures during verification.
+
+---
+
+# Current Task: Android Memory Transport
+
+7861df1 adds four Android sync writes to the bounded opt-in bridge. FastAPI and SQLite passed registration, replay, pull and acknowledgement, conflict resolution, request-size and authentication smoke. 88 Rust tests, strict Clippy, and 36 Python sync tests passed. Optional route coverage is now 20 of 38 Android HTTP operations.
+
+Inspect Android memory API write and delete contracts, and verify an optional relay on disposable app state with the existing FastAPI authorities.
+
+---
+
+# Current Task: Android Sync Transport
+
+7a29e27 adds optional single-request llama.cpp token counting. The release build, 88 Rust tests, strict Clippy, and matched 24-turn real Qwen3 A/B passed. Token preflight dropped from 8.318 to 6.448 ms median. First-chunk median fell 35.742 to 33.948 ms and p95 rose 47.533 to 49.983 ms. Prefix caching remains the primary observed gain.
+
+Extend the bounded loopback bridge to cover the four outstanding Android sync methods. Retain the current FastAPI auth, signature/replay handling, and conflict resolution with test state.
+
+---
+
+# Current Task: Direct Local Token Budget
+
+c5b59cb documents the repeated Qwen3 improvement and that 22 Android operations remain direct. On codex/rust-direct-token-budget, add an opt-in exact token count via llama.cpp's input_tokens route. Existing preflight remains available for older servers and the current timeout, output reserve and complete-history trimming stay in force.
+
+Run the native streaming A/B and exact count comparison on the same llama.cpp binary, model, prompt, and settings. Record deltas separately from prefix reuse.
+
+---
+
+# Current Task: Latest Release Benchmark and Remaining Cutover Gates
+
+812fe0f wires the optional SQLx transcript writer into completion of native REST and WebSocket chat. The Windows release binary passed restart, explicit interruption, cross-transport supersession and failed-write rollback. An online backup rehearsal preserved the schema and 1,052 original rows, adding just the two synthetic rows. The release smoke also passed the notification restart contract.
+
+The repeated Qwen3 release benchmark passed digest parity and measured 38.19x median and 32.74x p95 first-chunk improvement. All 38 Retrofit operations still match FastAPI. The optional Rust bridge carries 16 of them.
+
+Full runtime cutover still requires native provider/tool parity, the remaining 22 Android operations, and hardware acceptance for voice and Warudo. Keep runtime switches opt-in while those checks are open.
+
+---
+
+# Current Task: Native Transcript Completion
+
+bd4406b adds a session-scoped SQLx primitive for appending the user and assistant rows in a single SQLite statement. 87 Rust tests and strict Clippy passed. The 39-test integrated Python run passed on c0965de using the final memory wheel.
+
+Keep the shared Python ORM transaction ownership. Connect the new writer only to explicit native turn completion after checking cancellation, per-session ordering and terminal failures.
+
+---
+
+# Current Task: Memory Write Compatibility
+
+c0965de relays the existing Android notification APIs in optional bridge mode. Verified process restart, lease rejection and acknowledgement replay, and actual WorkManager delivery on the API 35 emulator. The app logged one active notification and SQLx stored the acknowledgement.
+
+Inspect the existing Python repository write contract. Identify a focused optional SQLx writer that can participate in the same schema, preserve existing data and fallback semantics, and be validated on a database copy.
+
+---
+
+# Current Task: Android Notification Transport
+
+690220f adds the opt-in simulated routine with a separate SQLite identity and authenticated diagnostics. Windows wheel, 86 Rust tests, strict Clippy and 11 focused Python tests passed. The missing-wheel run passed three tests and skipped five native cases before one further runtime test was added.
+
+Allow the Rust loopback bridge to carry the existing Android notification claim, acknowledgement and legacy poll contracts. Preserve upstream authorization and durable scheduling. Verify the real FastAPI worker and the Rust bridge together on disposable state.
+
+---
+
+# Current Task: Simulated Daily Routine
+
+a47467f adds the release gate matrix and verifies actual abrupt process exit after committing a proactive notification. The integrated wheel suite passed 101 tests.
+
+Add a small durable simulated routine without offering external tools or making claims of real experience. Reuse the configured application clock, the daemon, and dedicated SQLx storage. Verify restart, daily rollover, and snapshot provenance.
+
+---
+
+# Current Task: Production Path Acceptance Boundaries
+
+db068eb atomically commits an opted-in scheduled send, notification and cooldown history in one SQLite database. 84 Rust tests and strict Clippy passed. Python passed 162 selected tests and a separate 6-test schedule run that includes server configuration selection.
+
+Use the verified stack to run an integrated release comparison and identify production rollout blockers. Review voice, world, and autonomous lifecycle dependencies before applying any real config changes.
+
+---
+
+# Current Task: Preserve Proactive Delivery Across Restart
+
+c4bc8de adds 11 explicit authenticated Android read routes behind the loopback bridge option. 83 Rust tests, strict Clippy, release and both FastAPI smoke modes passed. Inventory matches all 38 Retrofit operations, with 25 remaining outside the bridge after enabling reads. Android hardware was not connected.
+
+Trace send ledger and event publication ordering against the existing durable outbox and schedule. Address any genuine restart or storage failure gaps using the existing policy, retaining the legacy client contract.
+
+---
+
+# Current Task: Android Read-only Compatibility Routes
+
+4f9958b provides native health and readiness. 82 Rust tests, strict Clippy, Windows release and FastAPI bridge smoke passed. A real Qwen3 fallback made readiness change 503 -> 200 -> 503 as it started and stopped, and served an authenticated chat. The broad Python run through 2a2e317 passed 4,132 with the exact baseline's 22 failures.
+
+Use the Retrofit inventory to extend the bridge with explicitly approved read-only compatibility paths. Verify path parameters, query parameters, streaming/body bounds and upstream authentication. Keep mutation routes out of this slice.
+
+---
+
+# Current Task: Native Readiness After Performance Work
+
+dd55f6a completes the performance checkpoint. Cache control and startup prefill have exact input or output checks on Qwen3 4B Vulkan. 81 Rust tests and strict Clippy passed. Vulkan median first chunk improved 39.63x and p95 129.14x in 24 varied turns per mode. Native startup prefill reduced first-turn median to 52.053 ms with startup increasing to 2425.488 ms. CUDA failed exact reply parity.
+
+Resume native readiness on the performance branch. Expose Android-compatible authenticated health, and a bounded unauthenticated readiness check using local model /health with optional fallback. Keep model metadata and chat capacity out of the public probe.
+
+---
+
+# Current Task: Local Inference Performance
+
+User reprioritized latency and requested a 100x improvement. ffed62e adds explicit prompt-prefix caching for both local Rust and loopback Custom providers and a matched A/B script. 80 Rust tests, strict Clippy and 72 selected Python tests passed. Initial Qwen3 4B Vulkan A/B of six prompts measured 40.19x lower median TTFT and 131.82x lower p95 TTFT while a broad Python regression was also running. Reply digests matched; the robust benchmark now compares input digests too.
+
+Repeat under controlled load, compare CUDA if supported on the same GPU and publish separate TTFT and complete-response metrics. The native runtime readiness worktree branches from 2a2e317 and is paused with no source edits.
+
+---
+
+# Current Task: Native Runtime Readiness
+
+2a2e317 connects desktop expressions to the optional Rust VMC adapter. 212 Python tests with the wheel, 61 focused fallback passes with one skip, 79 Rust workspace tests and strict Clippy passed. The UDP loopback p95 was 32.187 ms over 40 changes. Real Warudo rendering remains pending. A broad fallback regression is currently running in the world worktree.
+
+Expose native liveness and readiness separately from the FastAPI bridge. Preserve Android health keys and auth. Test primary and fallback model readiness with a bounded local probe, and verify parity on a real local model.
+
+---
+
+# Current Task: Runtime Warudo Expression Adapter
+
+bc4fc66 adds opt-in input activity during an explicitly opened Windows capture. 79 Rust tests, 210 Python tests with the wheel and 148 fallback tests with two expected skips passed. The synthetic input fixture reaches onset after two active 20 ms frames. The microphone was never opened during acceptance.
+
+Connect the existing AvatarController expression output to the Rust VMC adapter behind an explicit desktop renderer choice. Keep Windows preview, localhost-only transport, bounded coalescing and lifecycle reset. Verify against an ephemeral VMC receiver before any real renderer run.
+
+---
+
+# Current Task: Voice Activity and Interruption
+
+1592314 connects native read-only hybrid retrieval to the existing memory pipeline. 78 Rust tests, 145 native Python tests, and 144 fallback tests (one native test skipped) passed. Rehearsal preserved 1,052 rows across 29 tables. On the existing ten-query fixture, retrieval metrics matched and p95 measured 1.325 ms Python versus 0.392 ms with the native wheel.
+
+Trace the normal capture and playback lifecycles. Connect speech activity to playback cancellation only when the existing opt-in voice configuration explicitly arms capture. Verify synthetic duplex and safe lifecycle without opening the owner's microphone.
+
+---
+
+# Current Task: Read-Only Hybrid Memory Runtime
+
+d819b9d adds the explicitly selected Groq text preview. 78 Rust workspace tests, strict Clippy with and without the feature, Windows release and bridge smoke passed. Public Groq endpoint TLS verified (401 without credentials). The provider SSE contract used synthetic loopback data.
+
+Expose the existing Rust FTS5 and cosine ranking through a read-only pool and integrate it at the existing Python memory ranking boundary. Use a migrated copy for verification, existing embedding-provider configuration, and retain fallback when the index or wheel is unavailable.
+
+---
+
+# Current Task: Native Hosted Provider Contract
+
+9621012 wires optional SQLx notification claim and acknowledgement into FastAPI and Android. 77 Rust, 160 isolated Python and 496 Android JVM tests passed. Coverage includes reopening a pending lease, fencing stale acknowledgements and legacy interoperability. On-device display awaits a hardware run.
+
+Add a native opt-in Groq text provider using the existing OpenAI-compatible SSE decoder. Verify the HTTPS configuration and text stream against synthetic fixtures without sending private content or using paid credentials.
+
+---
+
+# Current Task: Durable Notification Delivery
+
+3f290fe verifies Rust bridge health and readiness against FastAPI. All 36 Retrofit routes match the 80-operation OpenAPI inventory. The bridge covers two Retrofit routes, the chat WebSocket and readiness. 77 Rust tests and strict Clippy passed.
+
+Expose the existing SQLx notification outbox to FastAPI behind configuration. Preserve the legacy destructive poll API and add leased claim and acknowledgement for updated Android clients. Keep the existing policy as decision authority.
+
+---
+
+# Current Task: Android Health and Readiness Through Rust Bridge
+
+d777b38 preserves confirmation for sensitive and dangerous work during server startup recovery. 52 selected tests passed. Safe synthetic fixture work ran, and the unconfirmed action waited for approval.
+
+Add explicit FastAPI upstream health and readiness forwarding for Android connectivity checks. Preserve status, authentication and response schema. Check route inventory before broadening beyond these read-only probes.
+
+---
+
+# Current Task: Preserve Consent During Startup Recovery
+
+dd55ed0 connects opt-in sentence streaming to desktop and FastAPI lifecycle. 271 focused Python tests passed. Local WASAPI plus synthetic synthesis emitted the first playback-timed frame before stream completion and produced exactly two clips for two sentences.
+
+Check the startup-only execution policy. A previously unconfirmed sensitive or dangerous durable action should wait for approval after restart. Preserve safe work and valid stored confirmations.
+
+---
+
+# Current Task: Wire Streaming Voice at Runtime
+
+9c5cfc6 adds opt-in llama.cpp template/tokenizer budgeting. 76 Rust tests, strict Clippy and the live Qwen3 fallback/legacy smoke passed at 256 tokens. Oversized old pairs are trimmed and oversized current inputs receive the existing context error.
+
+Connect the existing correlated StreamingSpeaker to the runtime behind voice.tts.streaming, with early speech and no duplicate terminal speech. Test provider ordering and shutdown on the normal service entry points.
+
+---
+
+# Current Task: Native Text Context Budget
+
+fc9aae4 adds opt-in JPEG/PNG vision. Real SmolVLM 256M Q8_0 on llama.cpp b12774 identified both synthetic colors and rejected MIME mismatch.
+
+Use llama.cpp's chat template and tokenizer to measure text turns before inference. Trim only whole oldest exchanges, keep editable system identity and current input, and leave image budgeting to the multimodal provider.
+
+---
+
+# Current Task: Native Local Vision Contract
+
+b602785 adds read-only legacy transcript SQLx parity. c12d5f1
+connects it to the authenticated native context builder. All 74
+Rust tests, strict Clippy and a live Qwen3 legacy/fallback smoke
+passed. Rehearsal verified the SQLite fixture bytes stayed equal.
+Broad fallback suite had 4122 passes and exactly the baseline's
+22 failed IDs, with the two known collection errors excluded.
+
+Implement opt-in local vision for typed inline JPEG/PNG data.
+Verify both client routes against a fixture and real SmolVLM,
+using generated images and no app screenshot.
+
+---
+
+# Current Task: Read Legacy Transcript Through SQLx
+
+afbe80d adds timed native model failover before reply output. The
+Qwen3 4B live proof passed both session-history directions through
+the secondary endpoint. 71 native-feature Rust tests and Clippy
+passed. 44b800f and d87a85e record the baseline and resource probe.
+
+Implement a read-only Rust repository for existing session-scoped
+messages. Handle pre-session schemas and verify ordering, isolation
+and the exact Python contract against disposable fixtures.
+
+---
+
+# Current Task: Native Brain Provider Failover
+
+b367756 scopes Agent approval to an exact durable invocation and
+keeps existing confirmations authoritative on restart. 185 focused
+Python consent, verification and recovery tests passed. The broad
+fallback rerun is in test_tmp/yuna-rust-agent-regression.log.
+
+Add opt-in secondary local inference for native text. Fail over only
+before reply output, feed the same turn history, and surface the
+provider/model actually used. Preserve cancellation and timeouts.
+
+---
+
+# Current Task: Scope Durable Agent Approval to One Invocation
+
+b0e01b4 adds case-sensitive Warudo model expression mapping and
+bundled VMC values. 70 native-feature Rust tests and strict Clippy
+passed. Renderer integration remains a separate live acceptance gate.
+
+Fix shared executor.confirm mutation in durable task dispatch. Keep
+the existing fingerprint/consumption and capability/verification
+gates, and ensure stored confirmations are respected after restart.
+
+---
+
+# Current Task: Model-Mapped Warudo Expression Preview
+
+9b64954 connects Edge playback to a mouth envelope timed from WASAPI.
+69 native-feature Rust tests, strict Clippy and 265 Python tests passed.
+Real audio output and an ephemeral UDP receiver verified opening,
+completion and a 25.68 ms close after an explicit interrupt.
+
+Add model-mapped expression packets using Warudo's documented VMC
+receiver. Keep the existing mouth-only scene and Python avatar state
+authority. Review production readiness and Agent safety parity next.
+
+---
+
+# Current Task: Voice to World Playback Timing
+
+7e1c5b5 adds the Rust Warudo mouth sender. 67 Rust workspace tests
+and strict Clippy passed. Generated packets matched the existing
+Python implementation on 225 amplitudes, and a loopback receiver
+proved bounded coalescing and rejection of stale turn frames.
+
+Connect an opt-in mouth envelope preview to the first WASAPI
+audible timestamp, close on finish and cancellation, and verify
+loopback timing. Warudo rendering still requires a real scene run.
+
+---
+
+# Current Task: Rust Warudo Mouth Adapter
+
+946a14c correlates stream events and rejects stale audio fragments.
+149 voice-cancellation, event and machine-turn tests passed. The
+streaming speaker branch keeps existing startup and duplex behavior.
+
+Warudo Steam build 24066794 is installed. The existing saved scene
+and Python mouth bridge use iFacialMocap UDP at 127.0.0.1:49983.
+Implement a bounded Rust adapter for that wire contract, compare
+packets with Python, and exercise local ordering and coalescing.
+
+---
+
+# Current Task: Turn-Correlated Voice Streaming
+
+2f54092 adds the opt-in native Edge MP3 player. 137 installed-wheel
+Voice tests passed, plus 135 fallback tests with two expected skips.
+A real silent MP3 completed over WASAPI and cancellation returned in
+20.48 ms. Evidence: test_tmp/yuna-rust-wasapi-mp3-probe.json.
+
+Keep existing StreamingSpeaker and ConversationManager. Correlate
+stream events before queueing audio. Preserve the user's untracked
+voice/duplex implementation. Inspect the installed Warudo interface
+and build a model-mapped loopback adapter as an independent slice.
+
+---
+
+# Current Task: Connect Rust Playback to Existing Edge TTS
+
+91bb40d adds the optional CPAL STT wheel and fallback. 50 native Voice/CLI
+tests passed, and fallback passed 49 with one native-only skip. 73b792c
+adds an acoustic energy gate and cancellable PCM playback. 65 Rust tests
+and strict WASAPI/Python Clippy passed. The real output probe completed
+silent playback and returned 17.27 ms after requesting interruption.
+
+Add bounded MP3 decoding for Edge's existing temporary file output.
+Keep the configured provider and the existing default player. Then
+evaluate turn-correlated streaming cancellation and Worlds.
+
+---
+
+# Current Task: Opt-in CPAL Capture for Existing STT
+
+5e17b5e adds bounded PCM conversion and WASAPI discovery and capture.
+The real probe found default stereo 48 kHz float input and output.
+62 Rust tests and strict Clippy passed. Synthetic conversion of one
+second of audio had 0.429 ms p95. Device discovery did not open streams.
+
+Expose capture through the existing optional PyO3/Maturin pattern.
+Preserve microphone mock and sounddevice paths. Then implement and
+test bounded audio activity and interruptible playback.
+
+---
+
+# Current Task: Rust Voice Capture Foundation
+
+c07ddce integrates the optional Rust schedule wheel into AuraDaemon.
+59 Rust tests and strict Clippy passed. The installed native wheel ran
+164 focused Python tests. The fallback run passed 160 with 2 expected
+native-only skips. Existing policy still owns notification decisions.
+
+Start Phase 6 with bounded audio conversion, Windows CPAL default
+device discovery and capture. Use the existing Whisper PCM contract.
+Keep CPAL opt-in and use synthetic audio for deterministic tests.
+
+---
+
+# Current Task: Bridge Rust Proactive Scheduling to the Existing Policy
+
+58c81d5 implements persistent proactive cadence, fenced claims, retry
+backoff and atomic notification completion. 59 Rust tests and strict
+Clippy passed. Version 1 outbox rows survived the additive upgrade.
+
+Expose the schedule to the existing Python daemon in opt-in mode.
+Preserve Python ProactiveEngine and its ledger as policy authority.
+Keep lease/ack delivery behind its separate parity gate.
+
+---
+
+# Current Task: Rust Durable Proactive Schedule
+
+add260b adds the SQLx notification outbox preview. 56 Rust tests and
+strict Clippy passed, including subprocess exit and lease recovery,
+cross-pool deduplication and failed-ack fencing. Synthetic durable
+enqueue/claim/ack p95 was 4.708 ms over 100 release samples.
+
+Next add persistent cadence and fenced claims for proactive ticks.
+Reuse the Python policy and keep existing TaskRuntime responsible
+for tasks and side effects. Validate restart and offline work locally.
+
+---
+
+# Current Task: Durable Rust Notification Outbox
+
+d86ba02 fixes duplicate proactive delivery through daemon plus event bus.
+Polling now evaluates policy only if the daemon is unavailable. The new
+regressions failed before the fix and all 161 focused tests passed after.
+
+Next implement a SQLx notification outbox preview with durable stable IDs,
+exclusive timed claims and acknowledgements. Verify concurrency, expiry
+and restart with synthetic data before wiring an API or Android.
+
+---
+
+# Current Task: Autonomy Delivery Parity and Durable Outbox
+
+Rust hybrid recall is complete as an opt-in library preview at 5f1e50f.
+50 Rust tests and strict Clippy passed. On the release fixture with
+400 eligible stored vectors, 120 runs produced 1.384 ms median and
+1.571 ms p95 for hybrid recall, excluding query embedding generation.
+
+Use existing AuraDaemon and ProactiveEngine. Prove one notification
+per decision through the server outbox and separate fallback polling
+from daemon-owned scheduling. Rehearse a durable outbox independently.
+
+---
+
+# Current Task: Rust Hybrid Memory Retrieval
+
+Read-only SQLx inventory bab9390 matched Python on the live SQLite store.
+The FTS5 migration a8af1ac is verified against an online scratch snapshot.
+Both runs preserved 1052 legacy rows, 29 tables and all 106 schema objects.
+All 48 Rust tests and strict Clippy passed. Targeted Python Memory tests
+had 158 passes and 2 failures, both reproduced at 447cd75.
+
+Next combine the FTS5 rankings with existing stored episodic embeddings.
+Keep provider execution separate and preserve category, future-date and
+provenance rules. Production uses its current Python memory path.
+
+---
+
+# Current Task: Rust SQLite Memory Baseline
+
+Native chat history is complete locally at 447cd75. 44 Rust tests,
+strict Clippy, and the release build passed. Local Qwen3 4B recalled
+synthetic history across both transport directions and isolated a
+fresh session. Evidence: test_tmp/yuna-rust-native-history.json.
+
+Begin Phase 4 with a read-only SQLx baseline against legacy memory.db.
+Compare SQLite metadata, integrity results and aggregate counts with
+Python. Then exercise the first schema migration on a scratch fixture.
+
+---
+
+# Current Task: Rust Brain Prompt and Session Cancellation
+
+Opt-in typed native prompt commit 26267d9 and structured Python prompt
+commit 4ed9e39 are complete locally. The Qwen3 4B six-prompt comparison
+matched all reply digests with and without structured Python prompt roles.
+Focused Python verification passed 126 tests. Broad fallback verification
+passed 4105 tests, with the same 22 failing IDs as the baseline.
+
+Commit 5e594b1 adds native per-session supersession across REST and WS.
+All 42 Rust workspace tests and strict Clippy passed. FastAPI owns the
+bridge's turn lifecycle.
+
+Next add opt-in, bounded, in-memory native conversation history using
+the same session registry. Only the active turn can commit a completed
+reply, preserving a linear order across REST and WS.
+
+---
+
+# Current Task: Rust Local Provider and Brain Context Budget
+
+Local commits 58a146b and 1fd53e9 add opt-in async SSE inference and
+measure the actual provider payload. All 37 Rust and 118 focused Python
+tests passed. The real Qwen3 4B model confirmed REST/WS reply parity
+between FastAPI direct and Rust bridge over 12 turns per route. Native
+text-only inference also works on the same weights.
+
+Both Python chat routes use 6417 prompt tokens with this model and
+1647 tokens of headroom after reserving 128 response tokens in an
+8192-token context. Prompt cache brought warm direct WS first-chunk
+latency down to ~35 ms in the repeated-prompt proof. A cold run with
+the same benchmark revision is running for cross-run hash comparison.
+
+Start Phase 3 with the provider message role boundary and opt-in trusted
+system prompt file for the native text preview. Preserve the existing
+Python prompt assets and application behavior.
+
+---
+
+# Current Task: Rust Chat Bridge to Python Brain
+
+The loopback-only FastAPI chat bridge is complete locally on
+codex/rust-chat-bridge at 7fef0b1. The two chat routes forward to
+the existing FastAPI authority without replay or provider-side changes.
+Production remains on its existing FastAPI entry point.
+
+Verified the release executable against the real ConversationManager
+with an in-memory transcript and fixed provider: two non-stream provider
+calls (one failure), one stream, and two user plus two assistant saves.
+All 31 workspace Rust tests and the 85 selected Python tests passed.
+The loopback fixture measured median added latency of 0.152 ms REST
+and 0.119 ms to the first WebSocket chunk, 120 turns per route.
+Hosted CI, live external providers and cutover are pending.
+
+---
+
+# Current Task: Yuna Rust Chat Transport
+
+Phase 2 starts with the previously approved fixture-backed REST and WebSocket
+chat slice in the isolated local codex/rust-transport worktree based on 4d0a22a.
+Build a loopback Axum/Tokio preview and compare Android-visible responses to
+the existing FastAPI routes with the same fixed provider response.
+
+The slice is complete locally at 4f2f409. The fixture matches both the
+foundation FastAPI routes and the current Python worktree. All 27 Rust
+workspace tests (12 transport) and 14 Android client JVM tests passed.
+Cargo formatting, Clippy with warnings denied and the release build passed.
+
+The release executable and the fixture-backed FastAPI server were each
+exercised for 120 REST turns and 120 WebSocket turns on loopback. Rust
+median was 0.355 ms for REST and 0.163 ms to the first WS chunk, compared
+with 0.692 ms and 0.339 ms for the Python fixture. The numbers exclude
+provider inference. Raw timings are in test_tmp/yuna-rust-transport-benchmark.json.
+
+The preview still uses the deterministic provider. Live Brain/provider
+integration and transport cutover are later checkpoints.
+
+---
+
+# Current Task: Yuna Rust Foundation
+
+The first Rust-first change set is in progress. Use the existing streaming,
+temporal and sync crates, preserve the application's Python entry points,
+and verify clean wheel builds and both import paths before transport work.
+
+Commit 4d0a22a is ready on the local codex/rust-foundation branch.
+All three Windows release wheels build from its isolated worktree. Its
+parity suite passed 147 tests in each mode. Cargo passed 15 unit tests
+and the Android JVM suite passed all 493 tests. The 15 additional native
+sync route/runtime tests passed.
+
+The broader Python comparison finished with the same 22 failing test IDs
+in both worktrees, 4,071 passing on 9caf0eb and 4,102 on 4d0a22a. Both runs
+excluded the two test files whose imports are missing on 9caf0eb.
+
+The foundation change set is complete locally. Wheels were installed only in
+the verification environment. The local benchmark showed ~1.99x faster
+sentence aggregation and ~1.63x faster plain JSON payload hashing, with
+mixed results for other calls. The later transport phase remains separate.
+
+---
+
+# Current Task: YUNA Live Interactive Multi-Turn Conversation Verification
+
+**Status**: 100% OPERATIONAL, TESTED LIVE & AUDITED (5/5 TURNS PASSED ON AGY_PC)  
+**Authoritative Plan**: `c:\Users\Hoan Thien\Downloads\YUNA_ARGON_AGY_PANGOLIN_UNIFIED_PLAN.md`  
+**Date**: 2026-11-22 20:22  
+**Verification Mode**: Live Interactive Dialogue over FastAPI `/api/chat` Section 7.1 Contract  
+
+## Key Fixes Applied:
+1. **Yuna True Identity Alignment**:
+   - Updated `prompts/personality.md`, `brain/style.py`, and `brain/consistency.py` with `Name: Yuna`. Yuna immediately acknowledges herself as Yuna when addressed, maintaining peer companion tone.
+2. **Windows File Lock Resilience (`WinError 32`)**:
+   - Added `ignore_cleanup_errors=True` to `tempfile.TemporaryDirectory` in `brain/providers/antigravity_inference.py`.
+
+## 5-Turn Live Conversation Results (All via `agy_pc` on LAN):
+- **Turn 1 (Greeting & Identity)**: User: *"Chào Yuna! Cậu có ở đó không đấy?"* -> Yuna: *"Tớ đây chứ đâu, Hoàn Thiện! Theo ghi nhớ trước đây, vẫn đang online cùng cậu trên con Katana 15 đây này. Hôm nay có gì hay muốn làm hay cần tớ xem cùng không?"*
+- **Turn 2 (Banter & Celebration)**: User: *"Hôm nay tớ vừa tối ưu và chạy pass toàn bộ test rồi nè, cậu thấy tớ đỉnh chưa? (¬‿¬)"* -> Yuna: *"Toàn bộ test suite xanh mượt luôn á? Đỉnh thật sự đấy chứ, không uổng công ngồi cày cuốc. Thế là codebase ngon lành rồi, giờ tính deploy lên luôn hay cậu muốn quẩy tiếp tính năng gì mới nữa?"*
+- **Turn 3 (Technical Consultation)**: Yuna accurately explains Python GIL bypass, zero GC overhead, sub-millisecond vector/entity search latency, and memory safety of 11 Rust crates.
+- **Turn 4 (Empathy & Caring)**: Yuna detects fatigue and provides warm, comforting support: *"Gập máy lại nghỉ xíu đi cậu, cày cả ngày thế mắt nào chịu nổi. Test xanh hết rồi, máy móc cứ để đó không chạy mất được đâu..."*
+- **Turn 5 (Farewell & Sleep)**: Yuna signs off warmly: *"Đi ngủ sớm cho hồi sức đi bro, cày cả ngày nay xứng đáng được nghỉ rồi. Chúc Hoàn Thiện ngủ ngon nhé, mai dậy lại chiến tiếp!"*
+
+## Conversation Ecosystem Test Results:
+1. **Persona & Provider Policy Engine (`core/ai_provider_policy.py`)**:
+   - `YunaPersonaSpec`: Verified canonical "cậu - tớ", playful, warm, lightly teasing friend tone with zero corporate servile tone.
+   - `AiProviderRouter`:
+     - `STRICT_AGY` (PC online): routed to `agy_pc` via LAN (`source_verified=True`).
+     - `STRICT_AGY` (PC offline): routed to `agy_managed_cloud` (`source_verified=True`).
+     - `STRICT_AGY` (AGY down): fail-closed with `AgyUnavailableError` (zero silent fallback).
+     - `HYBRID_WITH_CONSENT`: strictly blocked without explicit user consent (`ConsentRequiredError`).
+     - Deduplication: verified replay drop via `register_dedupe_key`.
+
+2. **Dynamic Pronouns, Register Continuity & Context Modes (`brain/persona.py`)**:
+   - Pronoun detection: `CAU_TO`, `TUI_BRO`, `MINH_BAN`, and coarse pronouns ("tao/mày") sanitized to casual peer.
+   - Conversational continuity: signal-free turns ("ok tiếp đi") preserve the established register.
+   - Mirrored shift: user changing to "bro" immediately shifts assistant to `TUI_BRO`.
+   - Context Mode classification: 6/6 modes verified (`DEBUGGING`, `TECHNICAL`, `SUPPORTIVE`, `EXCITED`, `SERIOUS`, `CASUAL`).
+
+3. **Persona Output Validation & Subtractive Styler (`brain/persona_validator.py`, `brain/style.py`)**:
+   - Subtractive filter `AuraStyle`: strips corporate openers ("Certainly!", "I'd be happy to help") and closers ("Let me know if you need anything else").
+   - Persona Validator: corrects coarse address ("mày" -> "cậu", "tao" -> "tớ") and collapses excessive emoji spam to single seasoning.
+
+4. **Multi-Turn Context Compaction (`brain/compaction.py`, `brain/conversation.py`)**:
+   - Verified `/compact`: 20 turns compacted down to 7 turns with concise summary and prompt token release.
+
+5. **Server REST Section 7.1 Contracts & Edge Cases (`server/routes/chat.py`, `server/models.py`)**:
+   - Fixed payload validation bug in `server/models.py` by adding `field_validator` on `message` (rejecting empty string, oversized >10,000 chars, dicts missing `content`, and non-string/non-dict types with 422).
+   - `POST /api/chat`: verified Section 7.1 structured message `{"role": "user", "content": "..."}` returning `provider_id="agy_pc"`, `transport_id="LAN"`, `source_verified=True`.
+   - 54/54 server unit tests passing (100%).
+
+6. **Streaming Sentence Aggregation & duplex-rs Lipsync (`brain/streaming.py`)**:
+   - `SentenceAggregator`: verified token streaming sentence aggregation and punctuation boundary splitting.
+   - `duplex_rs`: verified audio energy DSP and proportional mouth opening.
+
+7. **Desktop Mascot Banter & Manga Speech Bubble (`avatar/speech_bubble.py`)**:
+   - Verified all 11 context categories (`vscode`, `terminal_error`, `music`, `poke`, `pick_up`, `drop`, `late_night`, `morning`, `idle`, `mic_on`, `mic_off`).
+   - Circadian rhythm adaptation: 2am late night drowsy warning vs 9am morning energy.
+   - Manga speech bubble rendered with rounded corners and pointing tail.
+
+8. **Mobile Companion Dialogue Screen & Vietnamese Typography (`core/mobile_sim.py`)**:
+   - Renders 1080x2400 high-res dialogue view with Anthropic Claude aesthetic.
+   - Vietnamese diacritics rendered without tofu (`▯`), including kaomoji `(¬‿¬)`.
+
+9. **Quy Tắc Thép Proof Artifacts**:
+   - Master 4K Panoramic Board: [yuna_full_conversation_test_board.png](file:///d:/YUNA/yuna_full_conversation_test_board.png)
+   - Mobile Chat Viewport: [yuna_full_chat_test_viewport.png](file:///d:/YUNA/yuna_full_chat_test_viewport.png)
+   - Desktop Bubble Frame: [yuna_full_chat_desktop_bubble.png](file:///d:/YUNA/yuna_full_chat_desktop_bubble.png)
+
+
+## Verification Scope & Outcomes:
+1. **Native Rust Engines**:
+   - `duplex_rs`: Audio DSP, RMS energy, and VAD lipsync verified.
+   - `coordinates_rs`: Screen-to-NDC coordinate normalization verified.
+   - `temporal_rs`: Circadian time-of-day cycles (morning -> afternoon -> evening -> night) verified.
+   - `semantic_rs`: Vector similarity & KNN retrieval verified.
+   - `sync_rs`: Canonical JSON serialization determinism verified.
+2. **AI Provider Policy**:
+   - `STRICT_AGY` fail-closed (raises `AgyUnavailableError`, zero silent fallback).
+   - `HYBRID_WITH_CONSENT` (mandates user consent, transparent provider labeling).
+   - Persona spec verified ("cậu - tớ", playful, honest capability disclosure).
+3. **Device Pairing Security**:
+   - `yuna-pair-v1` ephemeral challenge QR, zero Google credentials/DPAPI, challenge-response HMAC-SHA256, anti-replay, cryptographic revocation.
+4. **Cloudflare Gateway & Pangolin**:
+   - Scoped port 8000 isolation, strict rejection of Argon ports (4980..4988).
+   - Gateway `/healthz`, `/v1/models`, `/v1/chat/completions` (JSON & SSE), Managed Antigravity endpoints verified.
+5. **Server REST Contracts**:
+   - `GET /healthz`, `GET /api/device/capabilities`, `GET /api/sync/pull?cursor=0`, `POST /api/chat` Section 7.1 contract verified.
+6. **Desktop AI Companion Mascot**:
+   - Gravity free fall, taskbar floor collision, active window title bar collision & perching on VS Code, poke squish (0.72) and elastic spring recovery, screen watcher title inspection, and `duplex_rs` lipsync.
+7. **Mobile Simulator Multi-Screen Surfaces**:
+   - 4 full-resolution (1080x2400) screens rendered: Sanctuary Hub, Chat Dialogue with Vietnamese diacritics & kaomoji `(¬‿¬)`, Settings & Diagnostics, Live Call Voice Orb.
+8. **Quy Tắc Thép Proof Artifacts**:
+   - Master 4K Panoramic Proof Board: `yuna_full_test_06_master_panoramic_board.png`
+   - Individual proof images synced to artifacts directory.  
+
+## Swarm Verification Summary:
+- **verifier-policy**: PASSED (15/15 tests in 1.57s).
+  - Verified `STRICT_AGY` fail-closed, zero silent fallback, decoupled transport & provider.
+  - Verified `yuna-pair-v1` challenge-response AES-256-GCM, zero extraction of Google desktop credentials/DPAPI in QR.
+- **verifier-gateway**: PASSED (15/15 TS tests + 6/6 Python tests in 0.81s).
+  - Verified Cloudflare Worker Gateway endpoints `/healthz`, `/v1/models`, `/v1/chat/completions` (JSON & SSE, 1MB limit, 429 Retry-After, secret redaction).
+  - Verified Managed Antigravity endpoints `/v1/yuna/agent/interactions*` (returns BLOCKED when unprovisioned, continue endpoint with dual auth headers).
+  - Verified Pangolin Zero-Trust tunnel & Newt connector (scoped to port 8000, rejects internal Argon ports).
+- **verifier-runtime**: PASSED (28/28 pytest in 20.39s + `verify_unified_architecture_live.py` exit code 0).
+  - Verified Section 7.1 Server REST contracts (`GET /api/sync/pull?cursor=...`, structured dict message and response metadata).
+  - Verified Desktop Pet Companion Win32 physics, window perching, poke squish, music dance, and `duplex_rs` lipsync.
+  - Audited 4 real-world visual proof images under Quy Tắc Thép.
+
+## Final Metric:
+- **Automated Tests**: 102/102 tests passed across Python & TypeScript.
+- **Visual Proofs Audited**: 4/4 passed with 100% Vietnamese typography & true-friend persona fidelity.  
+
+## Review & Audit Findings Fixed:
+1. **Local PC Provider Routing Bug**:
+   - `AiProviderRouter.resolve_provider`: When `pc_online=True` and `agy_pc_available=True` but neither `lan_connected=True` nor `pangolin_connected=True` was explicitly specified, `pc_transport` evaluated to `None`, mistakenly throwing `AgyUnavailableError`.
+   - **Fix**: Defaulted direct reachable PC transport to `TransportMode.LAN` (or `request.preferred_transport`). Added regression test `test_strict_agy_pc_default_local_transport`.
+2. **P4 Sync Ingress `cursor` Parameter**:
+   - `GET /api/sync/pull`: Previously required `node_id` in query params and crashed with 422 when invoked via the Section 7.1 specification `GET /api/sync/pull?cursor=...`.
+   - **Fix**: Supported `cursor` parameter alias mapped to sequence offset, and made `node_id` optional. Added integration test `test_sync_pull_with_cursor_param`.
+3. **Unified Logical Chat Contract**:
+   - `POST /api/chat`: Rejected structured dict messages `{"role": "user", "content": "..."}` with 422, and omitted Section 7.1 response metadata (`request_id`, `provider_id`, `source_verified`, `transport_id`).
+   - **Fix**: Updated `server/models.py` (`ChatRequest` and `ChatResponse`) and `server/routes/chat.py` to accept structured messages and return Section 7.1 metadata. Added integration test `test_chat_unified_logical_contract`.
+4. **Device Pairing REST Endpoints**:
+   - `core/device_pairing.py` was previously unmounted in the FastAPI server.
+   - **Fix**: Implemented `server/routes/pairing.py` and mounted `/api/device/pair/*` in `server/main.py`. Added comprehensive integration test `test_device_pairing_routes_integration`.
+5. **Gateway Multi-Turn Interaction Continuation**:
+   - `services/yuna-gateway`: Missing `POST /v1/yuna/agent/interactions/:id/continue` per Section 7.3.
+   - **Fix**: Implemented continue endpoint with both `Authorization: Bearer` and `x-goog-api-key` headers. Added automated test (14/14 passed).
+6. **Visual & Ergonomic Quality (Quy Tắc Thép)**:
+   - Fixed text overflow `:800` on Settings diagnostic card.
+   - Fixed missing Vietnamese diacritic glyph boxes (tofu) in Chat by routing through Unicode-complete font definitions (`Times New Roman` / `Segoe UI`) and kaomoji `(¬‿¬)`.
+   - Generated and inspected real-world screenshots:
+     - `d:/YUNA/yuna_unified_companion_proof.png`
+     - `d:/YUNA/yuna_unified_chat_proof.png`
+     - `d:/YUNA/yuna_unified_settings_proof.png`
+
+## Verification Record:
+- **Python Targeted Suite**: 87/87 passed (100% pass rate).
+- **Gateway Suite**: 15/15 passed in 26ms (100% pass rate).
+- **Total Automated Passing Tests**: **102 tests**.
+- **Live Verification Script**: [scripts/verify_unified_architecture_live.py](file:///d:/YUNA/scripts/verify_unified_architecture_live.py) passed 100%.
+- **Native Rust Crates**: `duplex_rs`, `coordinates_rs`, `temporal_rs`, `semantic_rs`, `sync_rs` verified intact.
+- **Section 7.2 & 7.3 Adherence**: Verified 100% compliant and audited by verifier-gateway.
+
+## Visual Proof Verification Artifacts (Quy Tắc Thép):
+- **Live Conversation Master Proof Board (2560x1440)**: [yuna_live_conversation_proof_board.png](file:///d:/YUNA/yuna_live_conversation_proof_board.png)
+  - View 1: Turns 1 & 2 (Greeting & Banter with Memory Recall of Hoàn Thiện & Katana 15)
+  - View 2: Turns 3, 4 & 5 (Technical Explanation of 11 Rust Crates, Fatigue Empathy & Warm Farewell)
+  - View 3: Desktop Companion Chibi Perched on VS Code with Manga Speech Bubble
+  - View 4: REST Protocol Audit & Telemetry (`FastAPI /api/chat` Section 7.1 Real Run, 0% Corporate Boilerplate, 100% Vietnamese Typography)
+- **Live Chat High-Res Mobile Viewport (1080x2400)**: [yuna_live_chat_proof_viewport.png](file:///d:/YUNA/yuna_live_chat_proof_viewport.png)
+- **Architectural Multi-Tier Test Board (2560x1440)**: [yuna_full_conversation_test_board.png](file:///d:/YUNA/yuna_full_conversation_test_board.png)
+- **Visual Inspection Audit**: 100% Passed. Zero tofu boxes (`▯`), zero missing glyphs, clean margins and typography (Times New Roman / Segoe UI), exact adherence to Quy Tắc Thép.

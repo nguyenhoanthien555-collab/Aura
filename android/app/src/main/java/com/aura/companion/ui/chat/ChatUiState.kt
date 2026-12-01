@@ -45,6 +45,7 @@ data class ToolConsentState(
     val toolName: String,
     val toolDescription: String,
     val secondsRemaining: Int = 30,
+    val requiresExplicitConfirmation: Boolean = false,
 )
 
 data class ChatMessage(

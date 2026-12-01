@@ -397,10 +397,14 @@ def test_router_provider_is_lazy():
 
 
 def test_router_rejects_unknown_provider(monkeypatch):
-    # Offline mode rewrites any external/unknown provider to local_aura, so
-    # the rejection this test asserts only exists on the cloud-routing path.
-    # Opt into it explicitly through the authoritative override.
-    monkeypatch.setenv("AURA_OFFLINE", "0")
+    # Keep this provider-construction test independent of credentials in the
+    # developer's .env file. An unknown primary with no configured fallback
+    # must fail before any provider can make a network request.
+    monkeypatch.setattr(
+        "brain.router.load_config",
+        lambda: {"llm": {"fallback_providers": []}},
+    )
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     router = BrainRouter(provider_name="does-not-exist")
 

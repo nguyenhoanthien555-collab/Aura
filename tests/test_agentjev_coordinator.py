@@ -18,6 +18,7 @@ from agent.jev.errors import (
     AgentJevUnavailableError,
 )
 from agent.jev.models import (
+    ActionCandidate,
     BooleanAnswer,
     ChoiceAnswer,
     JevDecision,
@@ -184,11 +185,31 @@ class TestCandidateBuilder:
         assert candidates == []
         assert "không nằm trong danh sách hỗ trợ" in clarification
 
+    def test_structured_candidate_has_stable_candidate_identity(self, mock_registry):
+        builder = CandidateBuilder(mock_registry)
+        candidates, clarification = builder.build_candidates(
+            "", parameters={"tool": "current_time", "arguments": {}}
+        )
+        assert clarification is None
+        assert len(candidates) == 1
+        assert candidates[0].candidate_id == "cand_0"
+
     def test_ambiguous_flashlight_request_requires_clarification(self, mock_registry):
         builder = CandidateBuilder(mock_registry)
         candidates, clarification = builder.build_candidates("Đèn pin")
         assert candidates == []
         assert clarification == "Bạn muốn bật hay tắt đèn pin?"
+
+    def test_explicit_phone_flashlight_request_is_not_also_classified_as_battery(
+        self, mock_registry
+    ):
+        builder = CandidateBuilder(mock_registry)
+        candidates, clarification = builder.build_candidates("Tắt đèn pin điện thoại nhé.")
+
+        assert clarification is None
+        assert len(candidates) == 1
+        assert candidates[0].tool == "android.toggle_flashlight"
+        assert candidates[0].arguments == {"enabled": False}
 
 
 class TestAgentJevCoordinator:
@@ -220,6 +241,7 @@ class TestAgentJevCoordinator:
         assert mock_client.evaluate.called
 
     def test_compound_request_does_not_silently_select_only_one_action(self, mock_registry, mock_executor):
+        mock_executor.execute = MagicMock(wraps=mock_executor.execute)
         mock_client = MagicMock(spec=AgentJevClient)
         # A multi-action request offers only its fully materialized safe candidates.
         mock_client.evaluate.return_value = JevDecision(
@@ -247,6 +269,242 @@ class TestAgentJevCoordinator:
         assert result.status == JevTaskStatus.CLARIFICATION_NEEDED.value
         assert "nhiều hành động độc lập" in result.summary
         mock_client.evaluate.assert_not_called()
+        mock_executor.execute.assert_not_called()
+
+    def test_choice_executes_only_the_selected_aura_candidate_with_its_original_arguments(
+        self, mock_registry, mock_executor, monkeypatch
+    ):
+        candidates = [
+            ActionCandidate(
+                candidate_id="cand_0",
+                tool="system_information",
+                arguments={},
+                description="Read system information",
+            ),
+            ActionCandidate(
+                candidate_id="cand_1",
+                tool="current_time",
+                arguments={"format": "iso"},
+                description="Read the current time in ISO format",
+            ),
+        ]
+        mock_executor.execute = MagicMock(wraps=mock_executor.execute)
+        mock_client = MagicMock(spec=AgentJevClient)
+        mock_client.evaluate.return_value = JevDecision(
+            answers={
+                "candidate_selection": ChoiceAnswer(
+                    id="candidate_selection",
+                    value="cand_1",
+                    top_probability=0.92,
+                    margin=0.81,
+                    probabilities={"cand_0": 0.08, "cand_1": 0.92},
+                )
+            },
+            latency_ms=1.0,
+        )
+        coordinator = AgentJevCoordinator(
+            client=mock_client,
+            registry=mock_registry,
+            executor=mock_executor,
+        )
+        monkeypatch.setattr(
+            coordinator.candidate_builder,
+            "build_candidates",
+            lambda **_kwargs: (candidates, None),
+        )
+
+        result = coordinator.coordinate("Choose the requested bounded action")
+
+        assert result.status == JevTaskStatus.SUCCESS.value
+        assert result.candidate_id == "cand_1"
+        assert result.tool == "current_time"
+        assert result.arguments == {"format": "iso"}
+        mock_executor.execute.assert_called_once_with("current_time", {"format": "iso"})
+        question = mock_client.evaluate.call_args.kwargs["questions"][0]
+        assert set(question.options) == {"cand_0", "cand_1"}
+
+    def test_unknown_candidate_id_is_rejected_before_tool_execution(
+        self, mock_registry, mock_executor, monkeypatch
+    ):
+        candidates = [
+            ActionCandidate("cand_0", "current_time", {}, "Read current time"),
+            ActionCandidate("cand_1", "system_information", {}, "Read system information"),
+        ]
+        mock_executor.execute = MagicMock(wraps=mock_executor.execute)
+        mock_client = MagicMock(spec=AgentJevClient)
+        mock_client.evaluate.return_value = JevDecision(
+            answers={
+                "candidate_selection": ChoiceAnswer(
+                    id="candidate_selection",
+                    value="forged_candidate",
+                    top_probability=0.99,
+                    margin=0.98,
+                    probabilities={"cand_0": 0.01, "forged_candidate": 0.99},
+                )
+            },
+            latency_ms=1.0,
+        )
+        coordinator = AgentJevCoordinator(
+            client=mock_client,
+            registry=mock_registry,
+            executor=mock_executor,
+        )
+        monkeypatch.setattr(
+            coordinator.candidate_builder,
+            "build_candidates",
+            lambda **_kwargs: (candidates, None),
+        )
+
+        result = coordinator.coordinate("Choose a bounded action")
+
+        assert result.status == JevTaskStatus.FAILED.value
+        assert result.error_code == "CANDIDATE_MISMATCH"
+        mock_executor.execute.assert_not_called()
+
+    def test_tool_executor_denial_cannot_be_overridden_by_a_positive_jev_decision(
+        self, mock_registry
+    ):
+        tool = mock_registry.get("current_time")
+        tool.execute = MagicMock(wraps=tool.execute)
+        denied_executor = ToolExecutor(
+            registry=mock_registry,
+            policy=ToolPolicy(enabled=True, allowed=frozenset()),
+        )
+        mock_client = MagicMock(spec=AgentJevClient)
+        mock_client.evaluate.return_value = JevDecision(
+            answers={
+                "candidate_alignment": BooleanAnswer(
+                    id="candidate_alignment",
+                    value=True,
+                    probability=0.99,
+                    probabilities={"true": 0.99, "false": 0.01},
+                )
+            },
+            latency_ms=1.0,
+        )
+        coordinator = AgentJevCoordinator(
+            client=mock_client,
+            registry=mock_registry,
+            executor=denied_executor,
+        )
+
+        result = coordinator.coordinate("Mấy giờ rồi?")
+
+        assert result.status == JevTaskStatus.DENIED.value
+        assert result.verified is None
+        tool.execute.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("lifecycle_status", "recovery_budget", "terminal"),
+        [
+            ("OUTCOME_UNKNOWN", 1, False),
+            ("BUDGET_EXHAUSTED", 0, True),
+            ("RECOVERY_ALLOWED", 0, False),
+            ("RECOVERY_ALLOWED", 1, True),
+        ],
+    )
+    def test_recovery_decision_is_not_requested_without_lifecycle_permission(
+        self,
+        mock_registry,
+        mock_executor,
+        lifecycle_status,
+        recovery_budget,
+        terminal,
+    ):
+        mock_executor.execute = MagicMock(wraps=mock_executor.execute)
+        mock_client = MagicMock(spec=AgentJevClient)
+        coordinator = AgentJevCoordinator(
+            client=mock_client,
+            registry=mock_registry,
+            executor=mock_executor,
+        )
+        candidate = ActionCandidate(
+            candidate_id="cand_0",
+            tool="android.tap",
+            arguments={"text": "Settings"},
+            description="Tap Settings",
+            risk=ToolRisk.DANGEROUS,
+            confirmation_required=True,
+        )
+        first_result = JevTaskResult(
+            task_id="task-1",
+            run_id="run-1",
+            session_id="session-1",
+            status=JevTaskStatus.FAILED.value,
+            summary="Lifecycle did not authorize another step.",
+            # Even if a stale or contradictory result claims recovery is allowed,
+            # the lifecycle snapshot remains the deciding authority.
+            error_code="ACTION_RECOVERY_ALLOWED",
+            jev_metadata={"device_error_code": "NODE_NOT_FOUND"},
+            logical_action_id="action-1",
+            action_lifecycle={
+                "logical_run_id": "run-1",
+                "logical_action_id": "action-1",
+                "status": lifecycle_status,
+                "recovery_budget_remaining": recovery_budget,
+                "logical_action_attempts": 1,
+                "max_logical_action_attempts": 2,
+                "tool_invocations": 1,
+                "max_tool_invocations": 8,
+                "terminal": terminal,
+                "cancelled": False,
+                "stale": False,
+            },
+        )
+
+        result = coordinator._continue_recovery(
+            intent="Tap the Settings button",
+            candidate=candidate,
+            candidate_set=[candidate],
+            task_id="task-1",
+            run_id="run-1",
+            session_id="session-1",
+            logical_action_id="action-1",
+            decision_meta={},
+            first_result=first_result,
+            approval_granted=False,
+        )
+
+        assert result is first_result
+        mock_client.evaluate.assert_not_called()
+        mock_executor.execute.assert_not_called()
+
+    def test_android_tool_result_alone_cannot_claim_lifecycle_success(
+        self, mock_registry, mock_executor
+    ):
+        tool = mock_registry.get("android.toggle_flashlight")
+        tool.execute = MagicMock(wraps=tool.execute)
+        mock_client = MagicMock(spec=AgentJevClient)
+        mock_client.evaluate.return_value = JevDecision(
+            answers={
+                "candidate_alignment": BooleanAnswer(
+                    id="candidate_alignment",
+                    value=True,
+                    probability=0.99,
+                    probabilities={"true": 0.99, "false": 0.01},
+                )
+            },
+            latency_ms=1.0,
+        )
+        coordinator = AgentJevCoordinator(
+            client=mock_client,
+            registry=mock_registry,
+            executor=mock_executor,
+        )
+
+        pending = coordinator.coordinate("Bật đèn pin")
+        assert pending.status == JevTaskStatus.PENDING_CONFIRMATION.value
+        result = coordinator.coordinate(
+            "",
+            session_id=pending.session_id,
+            confirmation_id=pending.confirmation_id,
+            action="confirm",
+        )
+
+        assert result.status == JevTaskStatus.FAILED.value
+        assert result.error_code == "ACTION_LIFECYCLE_MISSING"
+        assert result.status != JevTaskStatus.SUCCESS.value
+        tool.execute.assert_called_once_with(enabled=True)
 
     def test_user_cancels_pending_confirmation(self, mock_registry, mock_executor):
         mock_client = MagicMock(spec=AgentJevClient)

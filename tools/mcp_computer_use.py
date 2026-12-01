@@ -12,6 +12,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -35,6 +37,10 @@ class PendingConfirmationToken:
     created_at: float
     expires_at: float
     status: str = "PENDING"  # "PENDING", "APPROVED", "REJECTED", "EXPIRED"
+    execution_mode: str = "tool"
+    role: str = "OPERATOR"
+    actor_id: str = "mcp-caller"
+    session_id: str = "mcp-session"
 
     @property
     def is_expired(self) -> bool:
@@ -47,40 +53,78 @@ class ConfirmationTokenStore:
     def __init__(self, default_ttl_s: float = 60.0) -> None:
         self.default_ttl_s = default_ttl_s
         self._tokens: dict[str, PendingConfirmationToken] = {}
+        self._lock = threading.RLock()
 
-    def create_token(self, tool_name: str, arguments: dict[str, Any]) -> PendingConfirmationToken:
-        token_id = f"conf_{uuid.uuid4().hex[:12]}"
+    @staticmethod
+    def _payload_hash(tool_name: str, arguments: dict[str, Any]) -> str:
+        payload_repr = json.dumps(
+            {"tool": tool_name, "arguments": arguments},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(payload_repr.encode("utf-8")).hexdigest()
+
+    def create_token(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        execution_mode: str = "tool",
+        role: str = "OPERATOR",
+        actor_id: str = "mcp-caller",
+        session_id: str = "mcp-session",
+    ) -> PendingConfirmationToken:
         now = time.time()
-        payload_repr = f"{tool_name}:{sorted(arguments.items())}"
-        payload_hash = hashlib.sha256(payload_repr.encode("utf-8")).hexdigest()[:16]
-
         token = PendingConfirmationToken(
-            token_id=token_id,
+            token_id=f"conf_{uuid.uuid4().hex}",
             tool_name=tool_name,
-            arguments=arguments,
-            payload_hash=payload_hash,
+            arguments=dict(arguments),
+            payload_hash=self._payload_hash(tool_name, arguments),
             created_at=now,
             expires_at=now + self.default_ttl_s,
             status="PENDING",
+            execution_mode=execution_mode,
+            role=role,
+            actor_id=actor_id,
+            session_id=session_id,
         )
-        self._tokens[token_id] = token
+        with self._lock:
+            self._tokens[token.token_id] = token
         return token
 
     def get_token(self, token_id: str) -> Optional[PendingConfirmationToken]:
-        token = self._tokens.get(token_id)
-        if token and token.status == "PENDING" and token.is_expired:
-            token.status = "EXPIRED"
-        return token
+        with self._lock:
+            token = self._tokens.get(token_id)
+            if token and token.status == "PENDING" and token.is_expired:
+                token.status = "EXPIRED"
+            return token
+
+    def matches(self, token: PendingConfirmationToken, tool_name: str, arguments: dict[str, Any]) -> bool:
+        return (
+            token.tool_name == tool_name
+            and token.payload_hash == self._payload_hash(tool_name, arguments)
+        )
 
     def resolve_token(self, token_id: str, approved: bool) -> bool:
-        token = self.get_token(token_id)
-        if not token or token.status != "PENDING":
-            return False
-        if token.is_expired:
-            token.status = "EXPIRED"
-            return False
-        token.status = "APPROVED" if approved else "REJECTED"
-        return True
+        with self._lock:
+            token = self.get_token(token_id)
+            if not token or token.status != "PENDING":
+                return False
+            if token.is_expired:
+                token.status = "EXPIRED"
+                return False
+            token.status = "APPROVED" if approved else "REJECTED"
+            return True
+
+    def consume_token(self, token_id: str) -> bool:
+        with self._lock:
+            token = self.get_token(token_id)
+            if not token or token.status != "APPROVED":
+                return False
+            token.status = "CONSUMED"
+            return True
 
 
 # Global confirmation token store
@@ -1324,6 +1368,197 @@ class AuraMacroHubManageTool(Tool):
             return ToolResult(ok=False, error=str(e), tool=self.name)
 
 
+class AuraVoiceLiveStreamTool(Tool):
+    """MCP Tool: Controls and inspects real-time full-duplex voice stream and barge-in floor."""
+
+    name = "aura_voice_live_stream"
+    description = (
+        "Controls or monitors the full-duplex live continuous voice stream, "
+        "interruption state, and barge-in floor arbitrator."
+    )
+    risk = ToolRisk.SAFE
+    capability = "computer_use"
+    side_effect = SideEffect.IDEMPOTENT
+    parameters = (
+        Parameter(name="action", description="'status', 'speak', 'interrupt', or 'finish_speaking'.", required=True, type="string"),
+        Parameter(name="text", description="Spoken text to utter when action='speak'.", required=False, type="string"),
+    )
+
+    def __init__(self, orchestrator: Optional[Any] = None) -> None:
+        if orchestrator is None:
+            from voice.duplex.live_orchestrator import TurnlessLiveOrchestrator
+            self.orchestrator = TurnlessLiveOrchestrator()
+        else:
+            self.orchestrator = orchestrator
+
+    def execute(self, action: str, text: Optional[str] = None) -> ToolResult:
+        try:
+            if action == "status":
+                return ToolResult(
+                    ok=True,
+                    output={
+                        "state": self.orchestrator.state.value,
+                        "turns_count": len(self.orchestrator.dialogue_history),
+                        "barge_in_armed": self.orchestrator.barge_in.is_bot_speaking,
+                    },
+                    tool=self.name,
+                )
+            elif action == "speak" and text:
+                self.orchestrator.speak_response(text)
+                return ToolResult(
+                    ok=True,
+                    output={"status": "SPEAKING", "spoken_text": text},
+                    tool=self.name,
+                )
+            elif action == "interrupt":
+                ack = self.orchestrator.trigger_interruption_acknowledgment()
+                return ToolResult(
+                    ok=True,
+                    output={"status": "INTERRUPTED", "acknowledgment": ack},
+                    tool=self.name,
+                )
+            elif action == "finish_speaking":
+                self.orchestrator.finish_speaking()
+                return ToolResult(
+                    ok=True,
+                    output={"status": "IDLE", "barge_in_armed": False},
+                    tool=self.name,
+                )
+            return ToolResult(ok=False, error=f"Invalid action or missing parameters for '{action}'.", tool=self.name)
+        except Exception as e:
+            return ToolResult(ok=False, error=str(e), tool=self.name)
 
 
+class AuraWorldModelSimulateTool(Tool):
+    """MCP Tool: Evaluates hypothetical UI action consequences and assesses pre-action hazards."""
 
+    name = "aura_world_model_simulate"
+    description = (
+        "Simulates counter-factual UI transitions before action execution, "
+        "predicting destination screen states and classifying irreversible, financial, or credential hazards."
+    )
+    risk = ToolRisk.SAFE
+    capability = "computer_use"
+    side_effect = SideEffect.READ_ONLY
+    parameters = (
+        Parameter(name="target_label", description="Label or text of the target UI element.", required=True, type="string"),
+        Parameter(name="action_name", description="Action type ('click', 'type', 'drag'). Default: 'click'.", required=False, type="string"),
+        Parameter(name="current_screen", description="Current screen identifier.", required=False, type="string"),
+        Parameter(name="app_id", description="Application identifier or package name.", required=False, type="string"),
+    )
+
+    def __init__(self, engine: Optional[Any] = None) -> None:
+        if engine is None:
+            from agent.cognitive.world_model import WorldModelSimulationEngine
+            self.engine = WorldModelSimulationEngine()
+        else:
+            self.engine = engine
+
+    def execute(
+        self,
+        target_label: str,
+        action_name: str = "click",
+        current_screen: str = "current",
+        app_id: str = "general",
+    ) -> ToolResult:
+        try:
+            prediction, hazard = self.engine.simulate_action(
+                current_screen=current_screen,
+                action_name=action_name,
+                target_label=target_label,
+                app_id=app_id,
+            )
+            return ToolResult(
+                ok=True,
+                output={
+                    "predicted_destination": prediction.destination_screen,
+                    "confidence": prediction.confidence,
+                    "is_terminal_hazard": prediction.is_terminal_hazard,
+                    "hazard": hazard.to_dict(),
+                },
+                tool=self.name,
+            )
+        except Exception as e:
+            return ToolResult(ok=False, error=str(e), tool=self.name)
+
+
+class AuraVoiceHITLEscalateTool(Tool):
+    """MCP Tool: Escalates high-risk operations to interactive voice confirmation dialogue."""
+
+    name = "aura_voice_hitl_escalate"
+    description = (
+        "Escalates or resolves hazardous operations via interactive Voice Human-In-The-Loop (HITL) "
+        "dialogue, adhering strictly to peer companion boundaries ('cậu - tớ')."
+    )
+    risk = ToolRisk.SENSITIVE
+    capability = "computer_use"
+    side_effect = SideEffect.IDEMPOTENT
+    parameters = (
+        Parameter(name="action_type", description="'request' or 'resolve'.", required=True, type="string"),
+        Parameter(name="mission_id", description="Target voice mission ID.", required=True, type="string"),
+        Parameter(name="action_label", description="Target UI action name for 'request'.", required=False, type="string"),
+        Parameter(name="category", description="Hazard category string for 'request'.", required=False, type="string"),
+        Parameter(name="confirmed", description="True to confirm, False to deny for 'resolve'.", required=False, type="boolean"),
+    )
+
+    def __init__(self, bridge: Optional[Any] = None) -> None:
+        if bridge is None:
+            from agent.swarm.live_voice_bridge import LiveVoiceBridge
+            self.bridge = LiveVoiceBridge()
+        else:
+            self.bridge = bridge
+
+    def execute(
+        self,
+        action_type: str,
+        mission_id: str,
+        action_label: Optional[str] = None,
+        category: Optional[str] = None,
+        confirmed: Optional[bool] = None,
+    ) -> ToolResult:
+        try:
+            if action_type == "request":
+                from agent.cognitive.world_model import HazardAssessment, HazardCategory
+                cat_enum = HazardCategory.SAFE
+                try:
+                    if category:
+                        cat_enum = HazardCategory(category)
+                except ValueError:
+                    pass
+
+                lbl = action_label or "Thao tác nguy hiểm"
+                hazard = HazardAssessment(
+                    action_label=lbl,
+                    risk_score=0.90,
+                    category=cat_enum,
+                    is_hazard=True,
+                    rationale=f"Yêu cầu xác nhận cho thao tác {lbl}",
+                    recommended_voice_warning=f"Cậu ơi, bấm vào '{lbl}' có thể gây rủi ro. Cậu có chắc muốn tớ tiếp tục không?",
+                )
+                warning = self.bridge.request_voice_hitl_escalation(mission_id=mission_id, hazard=hazard)
+                return ToolResult(
+                    ok=True,
+                    output={
+                        "status": "AWAITING_VOICE_HITL",
+                        "mission_id": mission_id,
+                        "spoken_warning": warning,
+                    },
+                    tool=self.name,
+                )
+            elif action_type == "resolve":
+                if confirmed is None:
+                    return ToolResult(ok=False, error="Parameter 'confirmed' (bool) is required for 'resolve'.", tool=self.name)
+                reply = self.bridge.resolve_voice_hitl(mission_id=mission_id, confirmed=confirmed)
+                return ToolResult(
+                    ok=True,
+                    output={
+                        "status": "RESOLVED",
+                        "mission_id": mission_id,
+                        "confirmed": confirmed,
+                        "spoken_reply": reply,
+                    },
+                    tool=self.name,
+                )
+            return ToolResult(ok=False, error=f"Invalid action_type '{action_type}'.", tool=self.name)
+        except Exception as e:
+            return ToolResult(ok=False, error=str(e), tool=self.name)

@@ -37,6 +37,7 @@ import com.aura.companion.ui.components.SettingsSection
 import com.aura.companion.ui.components.StatusRow
 import com.aura.companion.ui.components.StatusTone
 import com.aura.companion.ui.settings.SettingsViewModel
+import com.aura.companion.ui.settings.LanDiscoveryPicker
 import com.aura.companion.ui.settings.TestResult
 
 /**
@@ -128,6 +129,10 @@ fun ConnectionSection(
             title = "Server",
             subtitle = "Saved encrypted on this phone",
         )
+
+        LanDiscoveryPicker(viewModel::onDiscoveredUrlSelected)
+        com.aura.companion.sync.SyncConnectionCard()
+        com.aura.companion.sync.TrustedFallbackCard()
 
         SettingsCard {
 

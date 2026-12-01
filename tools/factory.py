@@ -106,6 +106,10 @@ def _builtin_tools(
 
         tools.append(ReadFileTool(roots))
         tools.append(ListDirectoryTool(roots))
+        from tools.builtins.hygiene import PlanFileOrganizationTool
+        tools.append(PlanFileOrganizationTool(roots))
+        from tools.builtins.artifact_verifier import VerifyArtifactTool
+        tools.append(VerifyArtifactTool(roots))
 
     writable = _list_setting(config, "writable_paths")
 
@@ -133,6 +137,14 @@ def _builtin_tools(
         tools.append(AppendToFileTool(writable))
         tools.append(CreateDirectoryTool(writable))
         tools.append(DeleteFileTool(writable))
+        if roots:
+            from tools.builtins.engineering import EngineeringProposePatchTool, EngineeringApplyPatchTool
+            tools.append(EngineeringProposePatchTool(roots, writable))
+            tools.append(EngineeringApplyPatchTool(writable))
+        import os
+        if os.name == 'nt':
+            from tools.builtins.hygiene import ApplyFileOrganizationTool, RestoreFileOrganizationTool
+            tools.extend([ApplyFileOrganizationTool(writable),RestoreFileOrganizationTool(writable)])
 
         # Section 24's screenshots, gated on the same list and for the
         # same reason: the picture is a file appearing on disk, so the
@@ -329,13 +341,16 @@ def _pc_tools(config: dict = None) -> list[ToolProtocol]:
 
         from tools.builtins.input import (
             ClickMouseTool,
+            DragMouseTool,
+            HoverMouseTool,
             MoveMouseTool,
             PressKeysTool,
+            ScrollMouseTool,
             TypeTextTool,
         )
 
         # The same window source the desktop tools got, deliberately. The
-        # `window` argument on these three is a safety guard - "only type
+        # `window` argument on these is a safety guard - "only type/interact
         # if this window is in front" - and a guard reading a second,
         # separately-timed enumeration would be answering about a desktop
         # nobody else saw. Passing None here would not disable the guard,
@@ -343,6 +358,9 @@ def _pc_tools(config: dict = None) -> list[ToolProtocol]:
         # the wrong reason on a machine that can read its own windows.
         tools.append(MoveMouseTool(synthesizer, windows))
         tools.append(ClickMouseTool(synthesizer, windows))
+        tools.append(DragMouseTool(synthesizer, windows))
+        tools.append(ScrollMouseTool(synthesizer, windows))
+        tools.append(HoverMouseTool(synthesizer, windows))
         tools.append(TypeTextTool(synthesizer, windows))
         tools.append(PressKeysTool(synthesizer, windows))
 

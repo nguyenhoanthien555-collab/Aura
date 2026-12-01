@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Nothing here is ever logged. `toString` is overridden away from the
  * default for exactly that reason.
  */
-class SettingsStore(context: Context) : DeviceSettings {
+class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.TrustedCoreStore {
 
     private val prefs: SharedPreferences = create(context)
 
@@ -118,6 +118,14 @@ class SettingsStore(context: Context) : DeviceSettings {
             if (!prefs.contains(KEY_ALLOW_CLOUD_FALLBACK)) {
                 editor.putBoolean(KEY_ALLOW_CLOUD_FALLBACK, false)
             }
+            if (currentVersion < 8) {
+                editor.putString(KEY_CHATGPT_SESSION_TOKEN, DEFAULT_CHATGPT_SESSION_TOKEN)
+            }
+            if (currentVersion < 9) {
+                editor.putString(KEY_URL, DEFAULT_SERVER_URL)
+                editor.putString(KEY_TOKEN, DEFAULT_AUTH_TOKEN)
+                editor.putString(KEY_INTELLIGENCE_MODE, "cloud")
+            }
             editor.putInt(KEY_VERSION, CURRENT_VERSION)
             editor.apply()
         }
@@ -136,7 +144,7 @@ class SettingsStore(context: Context) : DeviceSettings {
         dynamicColour = prefs.getBoolean(KEY_DYNAMIC, false),
         intelligenceMode = prefs.getString(KEY_INTELLIGENCE_MODE, "cloud") ?: "cloud",
         allowCloudFallback = prefs.getBoolean(KEY_ALLOW_CLOUD_FALLBACK, false),
-        chatgptSessionToken = prefs.getString(KEY_CHATGPT_SESSION_TOKEN, "") ?: "",
+        chatgptSessionToken = prefs.getString(KEY_CHATGPT_SESSION_TOKEN, "").takeIf { !it.isNullOrBlank() } ?: DEFAULT_CHATGPT_SESSION_TOKEN,
     )
 
     /**
@@ -159,11 +167,33 @@ class SettingsStore(context: Context) : DeviceSettings {
     }
 
     fun setConnection(serverUrl: String, authToken: String) {
+        if(normaliseUrl(serverUrl)!=current.serverUrl || authToken.trim()!=current.authToken) {
+            prefs.edit().remove("trusted_core_profiles").remove("trusted_core_id").apply()
+        }
         prefs.edit()
             .putString(KEY_URL, normaliseUrl(serverUrl))
             .putString(KEY_TOKEN, authToken.trim())
             .apply()
         _settings.value = read()
+    }
+
+    fun saveTrustedProfiles(profiles:List<com.aura.companion.sync.TrustedCoreProfile>,coreId:String) {
+        require(profiles.size==2 && profiles.map {it.url}.toSet().size==2 && profiles.all {it.valid()} && coreId.isNotBlank())
+        require(profiles.first().url==current.serverUrl && profiles.first().token==current.authToken)
+        val serializer=kotlinx.serialization.builtins.ListSerializer(com.aura.companion.sync.TrustedCoreProfile.serializer())
+        prefs.edit().putString("trusted_core_profiles",kotlinx.serialization.json.Json.encodeToString(serializer,profiles))
+            .putString("trusted_core_id",coreId).apply()
+    }
+    override fun trustedProfiles():List<com.aura.companion.sync.TrustedCoreProfile> = runCatching {
+        val serializer=kotlinx.serialization.builtins.ListSerializer(com.aura.companion.sync.TrustedCoreProfile.serializer())
+        kotlinx.serialization.json.Json.decodeFromString(serializer,prefs.getString("trusted_core_profiles","[]") ?: "[]")
+    }.getOrDefault(emptyList())
+    override fun trustedCoreId():String=prefs.getString("trusted_core_id","") ?: ""
+    override fun activateTrustedProfile(profile:com.aura.companion.sync.TrustedCoreProfile,expectedCoreId:String):Boolean {
+        if(!profile.valid() || profile !in trustedProfiles() || expectedCoreId.isBlank() || trustedCoreId()!=expectedCoreId)return false
+        prefs.edit().putString(KEY_URL,profile.url).putString(KEY_TOKEN,profile.token).apply()
+        _settings.value=read()
+        return true
     }
 
     override fun setScreenObservation(enabled: Boolean) {
@@ -227,6 +257,7 @@ class SettingsStore(context: Context) : DeviceSettings {
 
     fun clear() {
         prefs.edit()
+            .remove("trusted_core_profiles").remove("trusted_core_id")
             .putString(KEY_URL, "")
             .remove(KEY_TOKEN)
             .remove(KEY_CHATGPT_SESSION_TOKEN)
@@ -236,9 +267,11 @@ class SettingsStore(context: Context) : DeviceSettings {
 
     companion object {
         private const val TAG = "SettingsStore"
-        const val CURRENT_VERSION = 7
+        const val CURRENT_VERSION = 9
+        const val DEFAULT_AUTH_TOKEN = ""
         private const val CREDENTIAL_RESET_VERSION = 7
-        const val DEFAULT_SERVER_URL = "https://aura-xwm4.onrender.com/"
+        const val DEFAULT_SERVER_URL = "http://127.0.0.1:8000/"
+        private const val DEFAULT_CHATGPT_SESSION_TOKEN = ""
         private const val FILE = "aura_secure_settings"
         private const val KEY_VERSION = "settings_version"
         private const val KEY_URL = "server_url"

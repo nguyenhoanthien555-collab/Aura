@@ -26,6 +26,12 @@ model's own docstring forbids.
 """
 
 from memory.user_model import CATEGORIES, IDENTITY
+from core.action_intent import (
+    ActionEffect,
+    CapabilitySemantics,
+    IntentDomain,
+    IntentOperation,
+)
 from tools.base import Parameter, Tool, ToolRisk, fail, ok
 
 
@@ -58,6 +64,14 @@ class RememberTool(Tool):
 
     risk = ToolRisk.SAFE
     capability = 'memory.write'
+    action_semantics = CapabilitySemantics(
+        domain=IntentDomain.MEMORY,
+        operation=IntentOperation.CREATE,
+        effect=ActionEffect.MUTATION,
+        target="user_fact",
+        argument_bindings=(("key", "key"), ("value", "value")),
+        verification_required=True,
+    )
 
     # Inline, not on the executor's worker thread, and this is required
     # rather than an optimisation.
@@ -218,6 +232,14 @@ class ForgetTool(Tool):
 
     risk = ToolRisk.SAFE
     capability = "memory.write"
+    action_semantics = CapabilitySemantics(
+        domain=IntentDomain.MEMORY,
+        operation=IntentOperation.DELETE,
+        effect=ActionEffect.MUTATION,
+        target="user_fact",
+        argument_bindings=(("key", "key"), ("query", "query")),
+        verification_required=True,
+    )
     timeout = 0
 
     parameters = (

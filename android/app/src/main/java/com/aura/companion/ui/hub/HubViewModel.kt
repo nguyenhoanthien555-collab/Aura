@@ -213,7 +213,12 @@ data class HubUiState(
      * does not report it.
      */
     val activeModel: String
-        get() = primaryProvider?.model?.ifBlank { null } ?: server.config.llm.geminiModel
+        get() = primaryProvider?.model?.ifBlank { null }
+            ?: when (server.config.llm.provider) {
+                "antigravity" -> server.config.llm.antigravityModel.ifBlank { null }
+                else -> null
+            }
+            ?: server.config.llm.geminiModel
 
     /** Model names this build knows for the primary provider; may be empty. */
     val modelChoices: List<String>

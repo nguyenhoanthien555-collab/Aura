@@ -12,6 +12,7 @@ import time
 from core.ids import is_valid_id
 from core.observations import (
     DEFAULT_FRESH_WINDOW_S,
+    ConflictingObservationError,
     Observation,
     ObservationKind,
     ObservationStore,
@@ -199,3 +200,144 @@ def test_observations_are_immutable_snapshots():
     # observation, never an edit in place.
     with pytest.raises(dataclasses.FrozenInstanceError):
         observation.observed_at = 0.0
+
+
+def test_latest_uses_observation_time_when_an_older_capture_arrives_late():
+    store = make_store()
+    newer = store.create(
+        kind=ObservationKind.FOREGROUND_APP,
+        source="device",
+        data={"package": "com.new"},
+        run_id="run_order12345678901",
+        observed_at=1010.0,
+    )
+    store.create(
+        kind=ObservationKind.FOREGROUND_APP,
+        source="delayed-device-report",
+        data={"package": "com.old"},
+        run_id="run_order12345678901",
+        observed_at=1005.0,
+    )
+
+    assert store.latest(
+        ObservationKind.FOREGROUND_APP, run_id="run_order12345678901"
+    ) == newer
+
+
+def test_latest_fails_closed_on_conflicting_snapshots_with_same_timestamp():
+    import pytest
+
+    store = make_store()
+    store.create(
+        kind=ObservationKind.DEVICE_STATE,
+        source="device-a",
+        data={"wifi": "enabled"},
+        run_id="run_tie1234567890123",
+        observed_at=1000.0,
+    )
+    store.create(
+        kind=ObservationKind.DEVICE_STATE,
+        source="device-b",
+        data={"wifi": "disabled"},
+        run_id="run_tie1234567890123",
+        observed_at=1000.0,
+    )
+
+    with pytest.raises(ConflictingObservationError, match="conflicting observations"):
+        store.latest(ObservationKind.DEVICE_STATE, run_id="run_tie1234567890123")
+
+
+def test_future_dated_observation_is_not_fresh():
+    import pytest
+
+    store = make_store()
+    observation = store.create(
+        kind=ObservationKind.DEVICE_STATE,
+        source="device",
+        data={"wifi": "enabled"},
+        run_id="run_future1234567890",
+        observed_at=1001.0,
+    )
+
+    assert observation.age(now=1000.0) == -1.0
+    assert observation.is_fresh(now=1000.0) is False
+    with pytest.raises(StaleObservationError, match="future"):
+        store.require_fresh(
+            ObservationKind.DEVICE_STATE,
+            run_id="run_future1234567890",
+            now=1000.0,
+        )
+
+
+def test_record_rejects_reuse_of_observation_id_with_changed_content():
+    from dataclasses import replace
+    import pytest
+
+    store = make_store()
+    original = store.create(
+        kind=ObservationKind.DEVICE_STATE,
+        source="device",
+        data={"wifi": "enabled"},
+        run_id="run_identity123456789",
+        observed_at=1000.0,
+    )
+    altered = replace(
+        original,
+        data={"wifi": "disabled"},
+        content_hash=hash_payload({"wifi": "disabled"}),
+    )
+
+    with pytest.raises(ValueError, match="observation id.*conflicting"):
+        store.record(altered)
+
+
+def test_recording_identical_observation_id_is_idempotent():
+    store = make_store()
+    original = store.create(
+        kind=ObservationKind.DEVICE_STATE,
+        source="device",
+        data={"wifi": "enabled"},
+        run_id="run_dup123456789012345",
+        observed_at=1000.0,
+    )
+
+    assert store.record(original) == original
+    assert store.history(run_id="run_dup123456789012345") == [original]
+
+
+def test_non_finite_observation_timestamp_is_rejected():
+    import math
+    import pytest
+
+    store = make_store()
+    with pytest.raises(ValueError, match="timestamp must be finite"):
+        store.create(
+            kind=ObservationKind.DEVICE_STATE,
+            source="device",
+            data={},
+            observed_at=math.nan,
+        )
+
+
+def test_conflicting_payloads_are_not_hidden_by_same_supplied_hash():
+    from dataclasses import replace
+    import pytest
+
+    store = make_store()
+    first = store.create(
+        kind=ObservationKind.DEVICE_STATE,
+        source="device-a",
+        data={"wifi": "enabled"},
+        run_id="run_payload1234567890",
+        observed_at=1000.0,
+    )
+    conflicting = replace(
+        first,
+        observation_id="obs_1234567890abcdef",
+        source="device-b",
+        data={"wifi": "disabled"},
+    )
+    store.record(conflicting)
+
+    with pytest.raises(ConflictingObservationError):
+        store.latest(ObservationKind.DEVICE_STATE, run_id="run_payload1234567890")

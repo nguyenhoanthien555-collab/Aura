@@ -18,6 +18,17 @@ import java.nio.file.Files
 
 class SyncClientTest {
 
+    @Test
+    fun `changing peer never inherits the previous server cursor`() = runTest {
+        cursorStore.setCursor("first-core",999)
+        val client=SyncClient(api={ApiFactory.create(settings,settings.current.serverUrl)},settings=settings,
+            outbox=outbox,inbox=inbox,cursorStore=cursorStore,peerKey={"second-core"})
+        server.enqueue(MockResponse().setBody("""{"status":"ok","events":[],"cursor":0,"has_more":false}"""))
+        client.pullIncoming()
+        assertTrue(server.takeRequest().path.orEmpty().contains("after_sequence=0"))
+        assertEquals(999L,cursorStore.getCursor("first-core"))
+    }
+
     private lateinit var server: MockWebServer
     private lateinit var tempDir: File
     private lateinit var settings: FakeSettings

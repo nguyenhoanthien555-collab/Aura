@@ -333,7 +333,16 @@ class EvidenceLedger:
         for tool in self.tools:
 
             name = tool.tool.lower().replace(".", " ").replace("_", " ")
-            content = (tool.outcome or "").lower()
+            # Phase 3 evidence may carry the observed target/check in its
+            # detail (for example ``text_visible=AURA Gate A target``).
+            # Keep matching deterministic token overlap, but include that
+            # canonical evidence text so the verifier can bind a claim to
+            # the postcondition that actually checked it. Provenance lives
+            # in ``reference`` and is intentionally excluded from matching.
+            evidence_detail = " ".join(
+                item.detail for item in tool.evidence if item.detail
+            )
+            content = f"{tool.outcome or ''} {evidence_detail}".lower()
             capability = tool.capability.lower().replace(".", " ").replace("_", " ")
 
             aliases = set(name.split()) | set(capability.split())

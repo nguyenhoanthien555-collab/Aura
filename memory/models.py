@@ -39,6 +39,47 @@ class Base(DeclarativeBase):
     pass
 
 
+class OvernightBatchRecord(Base):
+    """Scheduling metadata only; TaskRuntime owns every action and its evidence."""
+    __tablename__ = "overnight_batches"
+    batch_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_request_id: Mapped[str] = mapped_column(String(128), unique=True)
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(32), default="SCHEDULED")
+    not_before: Mapped[float] = mapped_column(Float)
+    ends_at: Mapped[float] = mapped_column(Float)
+    active_task_id: Mapped[str] = mapped_column(String(64), default="")
+    reason: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[str] = mapped_column(String(32), default=timestamp_now)
+    updated_at: Mapped[str] = mapped_column(String(32), default=timestamp_now)
+
+
+class OvernightMemberRecord(Base):
+    __tablename__ = "overnight_members"
+    # Membership is server-owned and cannot be supplied through task metadata.
+    task_id: Mapped[str] = mapped_column(ForeignKey("durable_tasks.task_id"), primary_key=True)
+    batch_id: Mapped[str] = mapped_column(ForeignKey("overnight_batches.batch_id"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    disposition: Mapped[str] = mapped_column(String(32), default="QUEUED")
+    __table_args__ = (UniqueConstraint("batch_id", "position"),)
+
+
+class OvernightReviewRecord(Base):
+    """Append-only operator decisions; these never settle or replay runtime actions."""
+    __tablename__ = "overnight_reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[str] = mapped_column(String(64), unique=True)
+    client_request_id: Mapped[str] = mapped_column(String(128), unique=True)
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    batch_id: Mapped[str] = mapped_column(ForeignKey("overnight_batches.batch_id"), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("overnight_members.task_id"), index=True)
+    decision: Mapped[str] = mapped_column(String(32))
+    note: Mapped[str] = mapped_column(String(1000), default="")
+    actor: Mapped[str] = mapped_column(String(64), default="authenticated_operator")
+    created_at: Mapped[str] = mapped_column(String(32), default=timestamp_now)
+
+
 class Message(Base):
     __tablename__ = "messages"
 

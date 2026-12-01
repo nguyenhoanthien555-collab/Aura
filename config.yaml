@@ -3,7 +3,9 @@ app:
   version: 0.2.0
 
 llm:
-  provider: chatgpt_web
+  provider: antigravity
+  antigravity_model: gemini-3.8-flash-low
+  antigravity_effort: low
 
   # Gemini's model. Gemini is the default provider, so this is the primary
   # model. Older pinned names (gemini-1.5/2.0/2.5) are being retired; the

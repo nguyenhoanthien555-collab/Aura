@@ -10,6 +10,7 @@ import com.aura.companion.data.remote.ChatRequestDto
 import com.aura.companion.data.remote.DevicePollRequestDto
 import com.aura.companion.data.remote.DevicePollResponseDto
 import com.aura.companion.data.remote.DeviceCapabilityStatusDto
+import com.aura.companion.data.remote.DeviceCapabilityContextDto
 import com.aura.companion.data.remote.DeviceResultAckDto
 import com.aura.companion.data.remote.DeviceResultReportDto
 import com.aura.companion.data.remote.DeviceResultSubmissionDto
@@ -39,6 +40,7 @@ import com.aura.companion.data.remote.PurgeMemoryRequestDto
 import com.aura.companion.data.remote.RelationCreateRequestDto
 import com.aura.companion.data.remote.StreamEvent
 import com.aura.companion.data.chat.SessionStore
+import com.aura.companion.data.local.LocalLlmManager
 import com.aura.companion.data.settings.SettingsProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -76,6 +78,7 @@ import java.util.concurrent.atomic.AtomicReference
 class AuraRepository(
     private val settings: SettingsProvider,
     private val session: SessionStore = SessionStore.None,
+    private val localLlm: LocalLlmManager? = null,
 ) {
 
     private val cached = AtomicReference<Pair<String, AuraApi>?>(null)
@@ -137,6 +140,9 @@ class AuraRepository(
 
     suspend fun health(): AuraResult<HealthDto> = call { it.health() }
 
+    suspend fun morningBriefing(): AuraResult<com.aura.companion.data.remote.BriefingDto> =
+        call { it.morningBriefing() }
+
     suspend fun telemetry(): AuraResult<TelemetryDto> = call { it.getTelemetry() }
 
     // ------------------------------------------------------------------
@@ -153,8 +159,9 @@ class AuraRepository(
         deviceId: String,
         timeoutS: Double = 0.0,
         capabilities: Map<String, DeviceCapabilityStatusDto> = emptyMap(),
+        deviceContext: DeviceCapabilityContextDto? = null,
     ): AuraResult<DevicePollResponseDto> =
-        call { it.pollDeviceInvocations(DevicePollRequestDto(deviceId, timeoutS, capabilities)) }
+        call { it.pollDeviceInvocations(DevicePollRequestDto(deviceId, timeoutS, capabilities, deviceContext)) }
 
     /** Structured reports for invocations this device executed. */
     suspend fun submitDeviceResults(
@@ -169,6 +176,13 @@ class AuraRepository(
     // ------------------------------------------------------------------
 
     suspend fun send(message: String, context: JsonObject = JsonObject(emptyMap())): AuraResult<ChatReply> {
+        if (settings.current.isOnDevice && localLlm != null) {
+            val result = localLlm.send(message, _sessionId.get(), context)
+            if (result is AuraResult.Ok) {
+                adopt(result.value.sessionId)
+            }
+            return result
+        }
 
         val result = call {
             it.chat(
@@ -206,20 +220,37 @@ class AuraRepository(
     fun stream(
         message: String,
         context: JsonObject = JsonObject(emptyMap()),
-    ): Flow<StreamEvent> =
-        streamClient.stream(message, _sessionId.get(), context)
+    ): Flow<StreamEvent> {
+        if (settings.current.isOnDevice && localLlm != null) {
+            return localLlm.stream(message, _sessionId.get(), context)
+                .onEach { event ->
+                    when (event) {
+                        is StreamEvent.Started -> adopt(event.sessionId)
+                        is StreamEvent.Complete -> adopt(event.sessionId)
+                        else -> Unit
+                    }
+                }
+        }
+        return streamClient.stream(message, _sessionId.get(), context)
             .onEach { event ->
                 when (event) {
                     is StreamEvent.Started -> adopt(event.sessionId)
                     is StreamEvent.Complete -> adopt(event.sessionId)
                     else -> Unit
                 }
-            }
-
-    fun sendToolConsentResponse(requestId: String, approved: Boolean): Boolean =
-        streamClient.sendToolConsentResponse(requestId, approved)
-
-    /**
+            }
+    }
+
+
+
+    fun sendToolConsentResponse(requestId: String, approved: Boolean): Boolean =
+
+        streamClient.sendToolConsentResponse(requestId, approved)
+
+
+
+    /**
+
      * The one place a session id is written.
      *
      * REST used to set the field directly and only streaming came through

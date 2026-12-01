@@ -28,6 +28,12 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 _engine: SyncEngine | None = None
 
 
+@router.get("/identity")
+def core_identity(token: str = Depends(verify_token)):
+    node = NodeIdentityManager.get_local_node()
+    return {"core_id": node.installation_id or node.node_id, "protocol_version": 1}
+
+
 def get_sync_engine() -> SyncEngine:
     global _engine
     if _engine is None:
@@ -100,6 +106,7 @@ def register_node(req: RegisterNodeRequest, token: str = Depends(verify_token)):
 
 
 @router.post("/events/push")
+@router.post("/push")
 def push_events(req: PushEventsRequest, token: str = Depends(verify_token)):
     """
     Receive a batch of events from a remote node or peer.
@@ -127,26 +134,30 @@ def push_events(req: PushEventsRequest, token: str = Depends(verify_token)):
 
 
 @router.get("/events/pull")
+@router.get("/pull")
 def pull_events(
-    node_id: str = Query(..., description="Target node requesting events"),
-    after_sequence: int = Query(0, ge=0),
+    node_id: Optional[str] = Query(None, description="Target node requesting events"),
+    after_sequence: Optional[int] = Query(None, ge=0),
+    cursor: Optional[int] = Query(None, ge=0, description="Cursor sequence alias per Unified Plan"),
     limit: int = Query(100, ge=1, le=500),
     token: str = Depends(verify_token),
 ):
     """
     Pull events from the durable relay that originated from other nodes.
+    Supports both cursor=... and after_sequence=...
     """
     engine = get_sync_engine()
-    events_after = engine.event_log.get_events_after_cursor(after_sequence=after_sequence, limit=limit * 2)
+    start_seq = cursor if cursor is not None else (after_sequence or 0)
+    events_after = engine.event_log.get_events_after_cursor(after_sequence=start_seq, limit=limit * 2)
 
-    # Filter out events originated by the requester itself
+    # Filter out events originated by the requester itself if node_id provided
     filtered = [
         e.to_dict()
         for e in events_after
-        if e.origin_node_id != node_id
+        if not node_id or e.origin_node_id != node_id
     ][:limit]
 
-    latest_seq = max((e.get("logical_sequence", 0) for e in filtered), default=after_sequence)
+    latest_seq = max((e.get("logical_sequence", 0) for e in filtered), default=start_seq)
     has_more = len(filtered) >= limit
 
     return {
@@ -158,6 +169,7 @@ def pull_events(
 
 
 @router.post("/events/ack")
+@router.post("/ack")
 def ack_events(req: AckEventsRequest, token: str = Depends(verify_token)):
     """Client confirms durable receipt and persistence of events."""
     engine = get_sync_engine()
