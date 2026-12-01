@@ -293,3 +293,17 @@ The same FastAPI process served authenticated chat directly while the
 Rust listener was down. After restarting Rust on the same port, the
 bridge served readiness, chat and the same settings response. The
 rehearsal passed with the offline fixture and a loopback Qwen3 model.
+
+The refreshed a3701f2 archive includes the optimized Memory wheel.
+Its extracted installation passed 187 Python contracts, the 38-route
+authorization check, listener restart, notification recovery and the
+six Gemini configuration checks. The transcript rehearsal preserved
+all 1,052 original rows on a disposable online backup.
+
+The Android suite passed all 496 JVM tests after correcting a fixture
+that closed its WebSocket before testing the active-send guard.
+Four baseline subprocess recovery tests used a hardcoded checkout path.
+After deriving that path from the test file, all 22 tests in the agent
+runtime module passed. The native-wheel recovery, Memory and Autonomy
+group passed 35 tests. The remaining broad baseline failures have
+not received a complete rerun after these fixture changes.
