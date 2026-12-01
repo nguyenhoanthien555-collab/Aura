@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
+pub mod composer;
+pub mod consistency;
+pub mod mood;
 pub mod persona;
+pub mod style;
+pub mod validator;
 
 use std::{
     fs::File,

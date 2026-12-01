@@ -416,6 +416,7 @@ fn turn() -> Turn {
         persona_version: String::new(),
         context: Default::default(),
         history: Vec::new(),
+        system_prompt_override: None,
     }
 }
 

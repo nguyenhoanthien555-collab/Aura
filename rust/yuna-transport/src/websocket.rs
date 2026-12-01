@@ -234,6 +234,10 @@ async fn stream(
     if !send(writer, &started, write_deadline(state, deadline)).await {
         return None;
     }
+    let (turn, persona) = match timeout_at(deadline, state.prepare_turn_context(turn)).await {
+        Ok(prepared) => prepared,
+        Err(_) => return Some((Reply::default(), Some(TurnFailure::Timeout))),
+    };
     let mut reply = Reply::default();
     let mut fragments = state.routed_stream(turn, deadline);
     let failure = loop {
@@ -262,6 +266,9 @@ async fn stream(
             Err(error) => break Some(error),
         }
     };
+    if failure.is_none() {
+        reply.text = state.finalize_reply(session_id, &reply.text, persona.as_ref());
+    }
     Some((reply, failure))
 }
 

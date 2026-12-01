@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod brain_runtime;
 pub mod bridge;
 pub mod fixture;
 #[cfg(feature = "cloud-gemini")]
@@ -121,6 +122,8 @@ pub struct Transport {
     fallback: Option<Arc<dyn Provider>>,
     legacy_transcript: Option<Arc<LegacyTranscript>>,
     transcript_writer: Option<Arc<legacy_context::Persistence>>,
+    brain: Option<Arc<brain_runtime::NativeBrain>>,
+    hybrid_bridge: Option<bridge::ChatBridge>,
     slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
     started: Instant,
@@ -144,12 +147,24 @@ impl Transport {
             fallback: None,
             legacy_transcript: None,
             transcript_writer: None,
+            brain: None,
+            hybrid_bridge: None,
             shutdown: CancellationToken::new(),
         }
     }
 
     pub fn with_fallback(mut self, fallback: Arc<dyn Provider>) -> Self {
         self.fallback = Some(fallback);
+        self
+    }
+
+    pub fn with_brain(mut self, brain: Arc<brain_runtime::NativeBrain>) -> Self {
+        self.brain = Some(brain);
+        self
+    }
+
+    pub fn with_hybrid_bridge(mut self, bridge: bridge::ChatBridge) -> Self {
+        self.hybrid_bridge = Some(bridge);
         self
     }
 
@@ -198,6 +213,41 @@ impl Transport {
         (turn, lease)
     }
 
+    pub(crate) async fn prepare_turn_context(
+        &self,
+        mut turn: Turn,
+    ) -> (Turn, Option<yuna_brain::persona::Persona>) {
+        if let Some(transcript) = &self.legacy_transcript {
+            let _ordered = match &self.transcript_writer {
+                Some(persistence) => Some(persistence.order.lock().await),
+                None => None,
+            };
+            legacy_context::load(transcript, &mut turn).await;
+        }
+        let persona = if let Some(brain) = self.brain.as_ref() {
+            let has_openers = self.sessions.has_recent_openers(&turn.session_id);
+            brain.prepare_turn(&mut turn, has_openers).await
+        } else {
+            None
+        };
+        (turn, persona)
+    }
+
+    pub(crate) fn finalize_reply(
+        &self,
+        session_id: &str,
+        raw_reply: &str,
+        persona: Option<&yuna_brain::persona::Persona>,
+    ) -> String {
+        let Some(brain) = &self.brain else {
+            return raw_reply.to_owned();
+        };
+        let (cleaned, opener) = brain.finalize_reply(raw_reply, persona);
+        self.sessions
+            .record_opener(session_id, opener, brain.config().style.avoid_repeats);
+        cleaned
+    }
+
     async fn finish_turn(
         &self,
         lease: &TurnLease,
@@ -239,13 +289,22 @@ impl Transport {
     }
 
     pub fn router(&self) -> Router {
-        Router::new()
+        let mut router = Router::new()
             .route("/api/health", get(health::liveness))
             .route("/api/ready", get(health::readiness))
             .route("/api/chat", post(chat))
             .route("/api/chat/stream", get(websocket::upgrade))
+            .route(
+                "/api/brain/mood",
+                get(brain_runtime::get_mood).post(brain_runtime::set_mood),
+            )
+            .route("/api/brain/runtime", get(brain_runtime::runtime_info))
             .layer(DefaultBodyLimit::max(MAX_INPUT_BYTES))
-            .with_state(self.clone())
+            .with_state(self.clone());
+        if let Some(bridge) = &self.hybrid_bridge {
+            router = router.merge(bridge.android_routes());
+        }
+        router
     }
 
     pub async fn serve(
@@ -460,6 +519,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
             _ = state.shutdown.cancelled() => Err(TurnFailure::Stopping),
             _ = lease.superseded() => Err(TurnFailure::Interrupted),
             result = timeout_at(deadline, async {
+                let (turn, persona) = state.prepare_turn_context(turn).await;
                 let mut reply = Reply::default();
                 let mut fragments = state.routed_stream(turn, deadline);
                 while let Some(fragment) = fragments.next().await {
@@ -468,6 +528,7 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
                         reply.provider = provider;
                     }
                 }
+                reply.text = state.finalize_reply(&session_id, &reply.text, persona.as_ref());
                 Ok(reply)
             }) => result.unwrap_or(Err(TurnFailure::Timeout)),
         };

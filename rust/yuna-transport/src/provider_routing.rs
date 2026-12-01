@@ -27,15 +27,8 @@ impl Transport {
         }
     }
 
-    pub(crate) fn routed_stream(&self, mut turn: Turn, deadline: Instant) -> RoutedStream<'_> {
+    pub(crate) fn routed_stream(&self, turn: Turn, deadline: Instant) -> RoutedStream<'_> {
         Box::pin(async_stream::stream! {
-            if let Some(transcript) = &self.legacy_transcript {
-                let _ordered = match &self.transcript_writer {
-                    Some(persistence) => Some(persistence.order.lock().await),
-                    None => None,
-                };
-                crate::legacy_context::load(transcript, &mut turn).await;
-            }
             let Some(fallback) = &self.fallback else {
                 let mut stream = self.provider.stream(turn);
                 while let Some(chunk) = stream.next().await {

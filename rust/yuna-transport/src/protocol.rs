@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -48,6 +50,7 @@ pub struct Turn {
     pub persona_version: String,
     pub context: Map<String, Value>,
     pub history: Vec<ChatExchange>,
+    pub system_prompt_override: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -171,6 +174,7 @@ impl ChatInput {
             persona_version,
             context: self.context,
             history: Vec::new(),
+            system_prompt_override: None,
         })
     }
 }

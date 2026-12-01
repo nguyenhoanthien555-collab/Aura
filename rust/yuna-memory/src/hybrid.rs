@@ -138,14 +138,12 @@ pub async fn search(
     }
     // Score vectors first and hydrate only ranked hits absent from the
     // lexical results. Both reads see the same SQLite snapshot.
-    let mut episodes = load_semantic_episodes(
-        &mut snapshot,
-        semantic
-            .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| !fused.contains_key(id)),
-    )
-    .await?;
+    let missing_ids: Vec<i64> = semantic
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| !fused.contains_key(id))
+        .collect();
+    let mut episodes = load_semantic_episodes(&mut snapshot, &missing_ids).await?;
     snapshot.commit().await?;
     for (index, (id, cosine)) in semantic.into_iter().enumerate() {
         let result = match fused.entry(id) {
@@ -177,17 +175,16 @@ pub async fn search(
 
 async fn load_semantic_episodes(
     db: &mut SqliteConnection,
-    ids: impl Iterator<Item = i64>,
+    ids: &[i64],
 ) -> Result<BTreeMap<i64, Episode>, sqlx::Error> {
-    let mut ids = ids.peekable();
-    if ids.peek().is_none() {
+    if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
     let mut query = QueryBuilder::<Sqlite>::new(format!(
         "SELECT {EPISODE_COLUMNS} FROM main.episodic_memories AS e WHERE e.id IN ("
     ));
     let mut parameters = query.separated(", ");
-    for id in ids {
+    for &id in ids {
         parameters.push_bind(id);
     }
     parameters.push_unseparated(")");

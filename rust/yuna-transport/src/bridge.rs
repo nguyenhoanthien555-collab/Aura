@@ -186,12 +186,14 @@ impl ChatBridge {
         self
     }
 
-    pub fn router(&self) -> Router {
-        let mut router = Router::new()
-            .route("/api/chat", post(rest))
-            .route("/api/chat/stream", get(websocket))
-            .route("/api/health", get(probe))
-            .route("/api/ready", get(probe));
+    pub fn upstream_port(&self) -> u16 {
+        self.port
+    }
+
+    /// All non-chat Android compatibility routes, mountable alongside the
+    /// native Rust chat/Brain/Memory router in hybrid mode.
+    pub fn android_routes(&self) -> Router {
+        let mut router = Router::new();
         if self.android_reads {
             for path in ANDROID_READ_PATHS {
                 router = router.route(path, get(android_read));
@@ -247,6 +249,16 @@ impl ChatBridge {
             }
         }
         router.with_state(self.clone())
+    }
+
+    pub fn router(&self) -> Router {
+        Router::new()
+            .route("/api/chat", post(rest))
+            .route("/api/chat/stream", get(websocket))
+            .route("/api/health", get(probe))
+            .route("/api/ready", get(probe))
+            .with_state(self.clone())
+            .merge(self.android_routes())
     }
 
     pub async fn serve(

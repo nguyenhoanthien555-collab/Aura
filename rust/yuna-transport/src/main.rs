@@ -1,12 +1,63 @@
 use std::{env, error::Error, io, net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::net::TcpListener;
+use yuna_brain::{
+    composer::BrainConfig,
+    mood::{Mood, parse_mood},
+    persona::parse_style,
+};
 use yuna_transport::{
-    AppConfig, Provider, Transport, bridge::ChatBridge, fixture::FixtureProvider,
-    local_provider::LocalProvider,
+    AppConfig, Provider, Transport, brain_runtime::NativeBrain, bridge::ChatBridge,
+    fixture::FixtureProvider, local_provider::LocalProvider,
 };
 
 type SharedProvider = Arc<dyn Provider>;
+
+struct BrainEnv {
+    enabled: bool,
+    config: BrainConfig,
+    initial_mood: Mood,
+    memory_db: Option<PathBuf>,
+}
+
+struct BridgeOptions {
+    port: u16,
+    android_reads: bool,
+    android_notifications: bool,
+    android_sync_writes: bool,
+    android_memory_writes: bool,
+    android_settings_writes: bool,
+    android_screen: bool,
+    android_device: bool,
+}
+
+impl BridgeOptions {
+    fn build(&self) -> io::Result<ChatBridge> {
+        let mut bridge = ChatBridge::new(self.port)?;
+        if self.android_reads {
+            bridge = bridge.with_android_reads();
+        }
+        if self.android_notifications {
+            bridge = bridge.with_android_notifications();
+        }
+        if self.android_sync_writes {
+            bridge = bridge.with_android_sync_writes();
+        }
+        if self.android_memory_writes {
+            bridge = bridge.with_android_memory_writes();
+        }
+        if self.android_settings_writes {
+            bridge = bridge.with_android_settings_writes();
+        }
+        if self.android_screen {
+            bridge = bridge.with_android_screen();
+        }
+        if self.android_device {
+            bridge = bridge.with_android_device();
+        }
+        Ok(bridge)
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -19,26 +70,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let address = listener.local_addr()?;
     let bridge_port = optional_env("YUNA_TRANSPORT_UPSTREAM_PORT")?;
-    let bridge_android_reads =
-        bridge_option("YUNA_TRANSPORT_ANDROID_READS", bridge_port.is_some())?;
-    let bridge_android_notifications = bridge_option(
-        "YUNA_TRANSPORT_ANDROID_NOTIFICATIONS",
-        bridge_port.is_some(),
-    )?;
-    let bridge_android_sync_writes =
-        bridge_option("YUNA_TRANSPORT_ANDROID_SYNC_WRITES", bridge_port.is_some())?;
-    let bridge_android_memory_writes = bridge_option(
-        "YUNA_TRANSPORT_ANDROID_MEMORY_WRITES",
-        bridge_port.is_some(),
-    )?;
-    let bridge_android_settings_writes = bridge_option(
-        "YUNA_TRANSPORT_ANDROID_SETTINGS_WRITES",
-        bridge_port.is_some(),
-    )?;
-    let bridge_android_screen =
-        bridge_option("YUNA_TRANSPORT_ANDROID_SCREEN", bridge_port.is_some())?;
-    let bridge_android_device =
-        bridge_option("YUNA_TRANSPORT_ANDROID_DEVICE", bridge_port.is_some())?;
+    let hybrid = bool_env("YUNA_TRANSPORT_HYBRID", false)?;
+    if hybrid && bridge_port.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "YUNA_TRANSPORT_HYBRID requires YUNA_TRANSPORT_UPSTREAM_PORT",
+        )
+        .into());
+    }
+    let bridge_options = match &bridge_port {
+        Some(value) => Some(BridgeOptions {
+            port: value.parse::<u16>()?,
+            android_reads: bridge_option("YUNA_TRANSPORT_ANDROID_READS", true)?,
+            android_notifications: bridge_option("YUNA_TRANSPORT_ANDROID_NOTIFICATIONS", true)?,
+            android_sync_writes: bridge_option("YUNA_TRANSPORT_ANDROID_SYNC_WRITES", true)?,
+            android_memory_writes: bridge_option("YUNA_TRANSPORT_ANDROID_MEMORY_WRITES", true)?,
+            android_settings_writes: bridge_option("YUNA_TRANSPORT_ANDROID_SETTINGS_WRITES", true)?,
+            android_screen: bridge_option("YUNA_TRANSPORT_ANDROID_SCREEN", true)?,
+            android_device: bridge_option("YUNA_TRANSPORT_ANDROID_DEVICE", true)?,
+        }),
+        None => {
+            bridge_option("YUNA_TRANSPORT_ANDROID_READS", false)?;
+            bridge_option("YUNA_TRANSPORT_ANDROID_NOTIFICATIONS", false)?;
+            bridge_option("YUNA_TRANSPORT_ANDROID_SYNC_WRITES", false)?;
+            bridge_option("YUNA_TRANSPORT_ANDROID_MEMORY_WRITES", false)?;
+            bridge_option("YUNA_TRANSPORT_ANDROID_SETTINGS_WRITES", false)?;
+            bridge_option("YUNA_TRANSPORT_ANDROID_SCREEN", false)?;
+            bridge_option("YUNA_TRANSPORT_ANDROID_DEVICE", false)?;
+            None
+        }
+    };
     let groq_model = optional_env("YUNA_GROQ_MODEL")?;
     let groq_prompt = env::var_os("YUNA_GROQ_SYSTEM_PROMPT_FILE").map(PathBuf::from);
     let gemini_model = optional_env("YUNA_GEMINI_MODEL")?;
@@ -90,17 +151,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
-    let persona = match optional_env("YUNA_LOCAL_PROVIDER_PERSONA")?.as_deref() {
-        None | Some("0") => false,
-        Some("1") => true,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "YUNA_LOCAL_PROVIDER_PERSONA must be 0 or 1",
-            )
-            .into());
-        }
-    };
+    let persona = bool_env("YUNA_LOCAL_PROVIDER_PERSONA", false)?;
     let warm_prefix = match optional_env("YUNA_LOCAL_PROVIDER_WARM_PREFIX")?.as_deref() {
         None | Some("0") => false,
         Some("1") if system_prompt.is_some() && cache_prompt != Some(false) => true,
@@ -128,17 +179,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .into());
         }
     };
-    let vision = match optional_env("YUNA_LOCAL_PROVIDER_VISION")?.as_deref() {
-        None | Some("0") => false,
-        Some("1") => true,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "YUNA_LOCAL_PROVIDER_VISION must be 0 or 1",
-            )
-            .into());
-        }
-    };
+    let vision = bool_env("YUNA_LOCAL_PROVIDER_VISION", false)?;
     let legacy_transcript = env::var_os("YUNA_LOCAL_PROVIDER_LEGACY_MEMORY_DB").map(PathBuf::from);
     let write_transcript = match optional_env("YUNA_LOCAL_PROVIDER_WRITE_TRANSCRIPT")?.as_deref() {
         None | Some("0") => false,
@@ -151,17 +192,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .into());
         }
     };
-    let retain_history = match optional_env("YUNA_LOCAL_PROVIDER_HISTORY")?.as_deref() {
-        None | Some("0") => false,
-        Some("1") => true,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "YUNA_LOCAL_PROVIDER_HISTORY must be 0 or 1",
-            )
-            .into());
-        }
-    };
+    let retain_history = bool_env("YUNA_LOCAL_PROVIDER_HISTORY", false)?;
+    let brain_env = parse_brain_env(legacy_transcript.as_ref())?;
     let local_options = model_port.is_some()
         || persona
         || model.is_some()
@@ -173,60 +205,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
         || vision
         || legacy_transcript.is_some()
         || retain_history;
-    let modes = [
-        bridge_port.is_some(),
-        local_options,
-        groq_model.is_some(),
-        gemini_model.is_some(),
-    ];
-    if modes.into_iter().filter(|enabled| *enabled).count() > 1 {
+    let native_modes = [local_options, groq_model.is_some(), gemini_model.is_some()];
+    let active_native_count = native_modes.into_iter().filter(|enabled| *enabled).count();
+    if active_native_count > 1 || (!hybrid && bridge_port.is_some() && active_native_count > 0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "select one of FastAPI bridge, local inference, Groq, or Gemini",
+            "select one of FastAPI bridge, local inference, Groq, or Gemini (or set YUNA_TRANSPORT_HYBRID=1 with one native provider)",
         )
         .into());
     }
-    if let Some(value) = bridge_port {
-        let bridge = ChatBridge::new(value.parse::<u16>()?)?;
-        let bridge = if bridge_android_reads {
-            bridge.with_android_reads()
-        } else {
-            bridge
-        };
-        let bridge = if bridge_android_notifications {
-            bridge.with_android_notifications()
-        } else {
-            bridge
-        };
-        let bridge = if bridge_android_sync_writes {
-            bridge.with_android_sync_writes()
-        } else {
-            bridge
-        };
-        let bridge = if bridge_android_memory_writes {
-            bridge.with_android_memory_writes()
-        } else {
-            bridge
-        };
-        let bridge = if bridge_android_settings_writes {
-            bridge.with_android_settings_writes()
-        } else {
-            bridge
-        };
-        let bridge = if bridge_android_screen {
-            bridge.with_android_screen()
-        } else {
-            bridge
-        };
-        let bridge = if bridge_android_device {
-            bridge.with_android_device()
-        } else {
-            bridge
-        };
+    if let Some(opts) = &bridge_options
+        && !hybrid
+    {
+        let bridge = opts.build()?;
         tracing::info!(%address, mode = "fastapi", "chat transport listening");
         bridge.serve(listener, stop()).await?;
         return Ok(());
     }
+    let hybrid_bridge = match &bridge_options {
+        Some(opts) if hybrid => {
+            if opts.port == address.port() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "transport and hybrid upstream ports must differ",
+                )
+                .into());
+            }
+            Some(opts.build()?)
+        }
+        _ => None,
+    };
     let auth_token = match env::var("YUNA_TRANSPORT_TOKEN") {
         Ok(token) => (!token.is_empty()).then_some(token),
         Err(env::VarError::NotPresent) => None,
@@ -252,11 +260,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
             gemini_prompt,
             gemini_vision,
             gemini_fallback,
+            brain_env,
+            hybrid_bridge,
         )
         .await;
         #[cfg(not(feature = "cloud-gemini"))]
         {
-            let _ = (model, gemini_vision, gemini_fallback);
+            let _ = (
+                model,
+                gemini_vision,
+                gemini_fallback,
+                brain_env,
+                hybrid_bridge,
+            );
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Gemini requires the cloud-gemini build feature",
@@ -266,10 +282,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     if let Some(model) = groq_model {
         #[cfg(feature = "cloud-groq")]
-        return serve_groq(listener, config, model, groq_prompt).await;
+        return serve_groq(
+            listener,
+            config,
+            model,
+            groq_prompt,
+            brain_env,
+            hybrid_bridge,
+        )
+        .await;
         #[cfg(not(feature = "cloud-groq"))]
         {
-            let _ = model;
+            let _ = (model, brain_env, hybrid_bridge);
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Groq requires the cloud-groq build feature",
@@ -277,7 +301,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .into());
         }
     }
-    let (provider, fallback): (SharedProvider, Option<SharedProvider>) = match (model_port, model) {
+    let (provider, fallback, static_system): (
+        SharedProvider,
+        Option<SharedProvider>,
+        Option<Arc<str>>,
+    ) = match (model_port, model) {
         (None, None)
             if system_prompt.is_none()
                 && !persona
@@ -289,7 +317,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 && cache_prompt.is_none()
                 && fallback_model.is_none() =>
         {
-            (Arc::new(FixtureProvider), None)
+            (Arc::new(FixtureProvider), None, None)
         }
         (Some(value), Some(model)) => {
             let provider_port = value.parse::<u16>()?;
@@ -321,6 +349,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 Some(path) => provider.with_system_prompt_file(&path)?,
                 None => provider,
             };
+            let static_system = provider.system_prompt_snapshot();
             let fallback: Option<SharedProvider> = match (fallback_port, fallback_model) {
                 (None, None) => None,
                 (Some(value), Some(model)) => {
@@ -352,7 +381,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     _ => tracing::warn!("local prompt prefix warmup unavailable"),
                 }
             }
-            (Arc::new(provider), fallback)
+            (Arc::new(provider), fallback, static_system)
         }
         _ => {
             return Err(io::Error::new(
@@ -374,9 +403,95 @@ async fn main() -> Result<(), Box<dyn Error>> {
             transport.with_legacy_transcript(&path).await?
         };
     }
-    tracing::info!(%address, provider = provider_id, "chat transport listening");
+    transport = attach_brain_and_bridge(transport, brain_env, static_system, hybrid_bridge).await;
+    tracing::info!(
+        %address,
+        provider = provider_id,
+        hybrid = bridge_options.is_some(),
+        "chat transport listening"
+    );
     transport.serve(listener, stop()).await?;
     Ok(())
+}
+
+async fn attach_brain_and_bridge(
+    mut transport: Transport,
+    brain_env: BrainEnv,
+    static_system: Option<Arc<str>>,
+    hybrid_bridge: Option<ChatBridge>,
+) -> Transport {
+    if brain_env.enabled {
+        let mut brain = NativeBrain::new(brain_env.config, static_system, brain_env.initial_mood);
+        if let Some(db) = brain_env.memory_db {
+            brain = brain.with_memory_db(&db).await;
+        }
+        transport = transport.with_brain(Arc::new(brain));
+    }
+    if let Some(bridge) = hybrid_bridge {
+        transport = transport.with_hybrid_bridge(bridge);
+    }
+    transport
+}
+
+fn parse_brain_env(default_memory_db: Option<&PathBuf>) -> io::Result<BrainEnv> {
+    let enabled = bool_env("YUNA_BRAIN_ENABLED", false)?;
+    let mut config = BrainConfig::full_native();
+    if let Some(style) = optional_env("YUNA_BRAIN_PRONOUN_STYLE")?
+        && !style.trim().is_empty()
+    {
+        let parsed = parse_style(&style).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "YUNA_BRAIN_PRONOUN_STYLE must be one of tui_bro, cau_to, minh_ban, sparse",
+            )
+        })?;
+        config.persona.default_style = Some(parsed.to_owned());
+    }
+    if let Some(val) = optional_env("YUNA_BRAIN_BRAINROT_MAX")? {
+        let parsed = val.parse::<f64>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid YUNA_BRAIN_BRAINROT_MAX",
+            )
+        })?;
+        config.persona.brainrot_ceiling = Some(parsed.clamp(0.0, 1.0));
+    }
+    if let Some(val) = optional_env("YUNA_BRAIN_HUMOR_MAX")? {
+        let parsed = val.parse::<f64>().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid YUNA_BRAIN_HUMOR_MAX")
+        })?;
+        config.persona.humor_ceiling = Some(parsed.clamp(0.0, 1.0));
+    }
+    config.enable_time = bool_env("YUNA_BRAIN_TIME", true)?;
+    if let Some(tz) = optional_env("YUNA_BRAIN_TIMEZONE")? {
+        config.timezone_name = tz;
+    }
+    if let Some(offset) = optional_env("YUNA_BRAIN_UTC_OFFSET_MINUTES")? {
+        config.utc_offset_minutes = offset.parse::<i32>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid YUNA_BRAIN_UTC_OFFSET_MINUTES",
+            )
+        })?;
+    }
+    config.validate_replies = bool_env("YUNA_BRAIN_VALIDATE", true)?;
+    let initial_mood = optional_env("YUNA_BRAIN_MOOD")?
+        .map(|name| parse_mood(&name))
+        .unwrap_or(Mood::Neutral);
+    let memory_recall = bool_env("YUNA_BRAIN_MEMORY_RECALL", true)?;
+    let memory_db = if memory_recall {
+        env::var_os("YUNA_BRAIN_MEMORY_DB")
+            .map(PathBuf::from)
+            .or_else(|| default_memory_db.cloned())
+    } else {
+        None
+    };
+    Ok(BrainEnv {
+        enabled,
+        config,
+        initial_mood,
+        memory_db,
+    })
 }
 
 #[cfg(feature = "cloud-groq")]
@@ -385,6 +500,8 @@ async fn serve_groq(
     config: AppConfig,
     model: String,
     prompt: Option<PathBuf>,
+    brain_env: BrainEnv,
+    hybrid_bridge: Option<ChatBridge>,
 ) -> Result<(), Box<dyn Error>> {
     use yuna_transport::local_provider::GroqProvider;
 
@@ -402,15 +519,22 @@ async fn serve_groq(
         Some(path) => provider.with_system_prompt_file(&path)?,
         None => provider,
     };
+    let static_system = provider.system_prompt_snapshot();
     let address = listener.local_addr()?;
+    let transport = attach_brain_and_bridge(
+        Transport::new(config, Arc::new(provider)),
+        brain_env,
+        static_system,
+        hybrid_bridge,
+    )
+    .await;
     tracing::info!(%address, provider = "groq", "chat transport listening");
-    Transport::new(config, Arc::new(provider))
-        .serve(listener, stop())
-        .await?;
+    transport.serve(listener, stop()).await?;
     Ok(())
 }
 
 #[cfg(feature = "cloud-gemini")]
+#[allow(clippy::too_many_arguments)]
 async fn serve_gemini(
     listener: TcpListener,
     config: AppConfig,
@@ -418,6 +542,8 @@ async fn serve_gemini(
     prompt: Option<PathBuf>,
     vision: bool,
     fallback: Option<(u16, String)>,
+    brain_env: BrainEnv,
+    hybrid_bridge: Option<ChatBridge>,
 ) -> Result<(), Box<dyn Error>> {
     use yuna_transport::gemini_provider::GeminiProvider;
 
@@ -445,6 +571,7 @@ async fn serve_gemini(
         Some(path) => provider.with_system_prompt_file(path)?,
         None => provider,
     };
+    let static_system = provider.system_prompt_snapshot();
     let address = listener.local_addr()?;
     let fallback = if let Some((port, fallback_model)) = fallback {
         if port == address.port() {
@@ -462,9 +589,23 @@ async fn serve_gemini(
     if let Some(fallback) = fallback {
         transport = transport.with_fallback(Arc::new(fallback));
     }
+    let transport =
+        attach_brain_and_bridge(transport, brain_env, static_system, hybrid_bridge).await;
     tracing::info!(%address, provider = "gemini", "chat transport listening");
     transport.serve(listener, stop()).await?;
     Ok(())
+}
+
+fn bool_env(name: &str, default: bool) -> io::Result<bool> {
+    match optional_env(name)?.as_deref() {
+        None => Ok(default),
+        Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} must be 0 or 1"),
+        )),
+    }
 }
 
 fn gemini_option(name: &str, gemini_enabled: bool) -> io::Result<bool> {

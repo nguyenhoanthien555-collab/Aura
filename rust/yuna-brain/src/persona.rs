@@ -65,6 +65,35 @@ pub struct AddressPreference {
     pub forbidden: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PersonaConfig {
+    pub enabled: bool,
+    pub default_style: Option<String>,
+    pub brainrot_ceiling: Option<f64>,
+    pub humor_ceiling: Option<f64>,
+}
+
+impl Default for PersonaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_style: None,
+            brainrot_ceiling: None,
+            humor_ceiling: None,
+        }
+    }
+}
+
+pub fn parse_style(name: &str) -> Option<&'static str> {
+    match name.trim().to_lowercase().as_str() {
+        "tui_bro" => Some("tui_bro"),
+        "cau_to" => Some("cau_to"),
+        "minh_ban" => Some("minh_ban"),
+        "sparse" => Some("sparse"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Persona {
     pub identity: &'static str,
@@ -75,6 +104,37 @@ pub struct Persona {
     pub dials: Dials,
     pub address: AddressPreference,
     pub source: &'static str,
+}
+
+impl Persona {
+    pub fn self_word(&self) -> &str {
+        ASSETS
+            .self_words
+            .get(&self.pronoun_style)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn address_word(&self) -> &str {
+        if !self.address.preferred.is_empty() {
+            return &self.address.preferred;
+        }
+        let default_address = ASSETS
+            .address_words
+            .get(&self.pronoun_style)
+            .map(String::as_str)
+            .unwrap_or("");
+        if !default_address.is_empty()
+            && self
+                .address
+                .forbidden
+                .iter()
+                .any(|item| item == default_address)
+        {
+            return "";
+        }
+        default_address
+    }
 }
 
 /// Prepare the versioned rules before the listener accepts turns.
@@ -162,12 +222,35 @@ fn mode(text: &str) -> String {
 
 /// Derive per-turn state without retaining another session's conversation.
 pub fn resolve(history: &[Message], text: &str) -> Persona {
+    resolve_with_config(history, text, &PersonaConfig::default()).expect("default persona enabled")
+}
+
+fn clamp_level(value: Option<f64>, fallback: f64) -> f64 {
+    match value {
+        Some(v) if v.is_finite() => v.clamp(0.0, 1.0),
+        _ => fallback,
+    }
+}
+
+/// Derive per-turn persona honoring configured default pronoun style and dial ceilings.
+pub fn resolve_with_config(
+    history: &[Message],
+    text: &str,
+    config: &PersonaConfig,
+) -> Option<Persona> {
+    if !config.enabled {
+        return None;
+    }
     let mut address = AddressPreference::default();
     for message in history.iter().filter(|message| message.role == "user") {
         preference(&message.content, &mut address);
     }
     preference(text, &mut address);
     let user_tables = [&ASSETS.user_address[..], &ASSETS.user_self[..]];
+    let configured_style = config
+        .default_style
+        .as_deref()
+        .and_then(parse_style);
     let (pronoun_style, source) = if let Some(style) = style(text, &user_tables) {
         (style, "mirrored")
     } else if let Some(style) = history
@@ -184,20 +267,30 @@ pub fn resolve(history: &[Message], text: &str) -> Persona {
         .find_map(|m| style(&m.content, &user_tables))
     {
         (style, "history")
+    } else if let Some(style) = configured_style {
+        (style.to_owned(), "configured")
     } else {
         ("sparse".into(), "default")
     };
     let mode = mode(text);
-    Persona {
+    let mut dials = ASSETS.mode_dials[&mode].clone();
+    if config.brainrot_ceiling.is_some() || config.humor_ceiling.is_some() {
+        let casual = &ASSETS.mode_dials["casual"];
+        let brainrot_cap = clamp_level(config.brainrot_ceiling, casual.brainrot);
+        let humor_cap = clamp_level(config.humor_ceiling, casual.humor);
+        dials.brainrot = dials.brainrot.min(brainrot_cap);
+        dials.humor = dials.humor.min(humor_cap);
+    }
+    Some(Persona {
         identity: "aura",
         gender_expression: "female",
         register: "casual_gen_z",
-        dials: ASSETS.mode_dials[&mode].clone(),
+        dials,
         mode,
         pronoun_style,
         address,
         source,
-    }
+    })
 }
 
 pub fn render(state: &Persona) -> String {

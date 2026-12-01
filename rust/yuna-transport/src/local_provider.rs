@@ -63,6 +63,10 @@ impl LocalProvider {
         Ok(self)
     }
 
+    pub fn system_prompt_snapshot(&self) -> Option<Arc<str>> {
+        self.system_prompt.clone()
+    }
+
     #[cfg(feature = "cloud-gemini")]
     pub(crate) fn with_system_prompt(mut self, prompt: Option<Arc<str>>) -> Self {
         self.system_prompt = prompt;
@@ -538,7 +542,9 @@ impl Provider for LocalProvider {
         let client = self.client.clone();
         let base = self.base_url.clone();
         let model = self.model.clone();
-        let system_prompt = if self.persona {
+        let system_prompt = if let Some(composed) = turn.system_prompt_override.clone() {
+            Some(composed)
+        } else if self.persona {
             let history = turn
                 .history
                 .iter()
@@ -695,14 +701,21 @@ impl GroqProvider {
         Ok(self)
     }
 
+    pub fn system_prompt_snapshot(&self) -> Option<Arc<str>> {
+        self.system_prompt.clone()
+    }
+
     fn request(
         &self,
         turn: &Turn,
         endpoint: &str,
     ) -> Result<reqwest::RequestBuilder, ProviderFailure> {
         let content = user_content(&turn.text, &turn.context, false)?;
-        let mut request =
-            CompletionRequest::new(&self.model, self.system_prompt.as_deref(), &[], content);
+        let system = turn
+            .system_prompt_override
+            .as_deref()
+            .or(self.system_prompt.as_deref());
+        let mut request = CompletionRequest::new(&self.model, system, &[], content);
         request.limit = CompletionLimit::MaxCompletionTokens(MAX_TOKENS);
         Ok(self
             .client
@@ -766,6 +779,7 @@ mod tests {
                 user: "previous user text".into(),
                 assistant: "previous reply".into(),
             }],
+            system_prompt_override: None,
         }
     }
 

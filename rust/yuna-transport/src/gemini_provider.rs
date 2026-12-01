@@ -61,6 +61,10 @@ impl GeminiProvider {
         Ok(self)
     }
 
+    pub fn system_prompt_snapshot(&self) -> Option<Arc<str>> {
+        self.system_prompt.clone()
+    }
+
     pub fn local_fallback(
         &self,
         port: u16,
@@ -89,10 +93,14 @@ impl GeminiProvider {
             });
         }
         contents.push(input);
-        let system_instruction = self.system_prompt.as_deref().map(|text| Content {
-            role: None,
-            parts: vec![Part::Text { text }],
-        });
+        let system_instruction = turn
+            .system_prompt_override
+            .as_deref()
+            .or(self.system_prompt.as_deref())
+            .map(|text| Content {
+                role: None,
+                parts: vec![Part::Text { text }],
+            });
         Ok(self
             .client
             .post(self.endpoint.clone())
@@ -292,6 +300,7 @@ mod tests {
                 user: "Older question".into(),
                 assistant: "Older answer".into(),
             }],
+            system_prompt_override: None,
         }
     }
 

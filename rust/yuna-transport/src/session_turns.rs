@@ -15,6 +15,7 @@ pub(crate) const MAX_HISTORY_BYTES: usize = 16 * 1024;
 struct State {
     active: HashMap<String, Arc<CancellationToken>>,
     history: VecDeque<(String, VecDeque<ChatExchange>)>,
+    openers: HashMap<String, VecDeque<String>>,
 }
 
 pub(crate) struct SessionTurns {
@@ -57,6 +58,34 @@ impl SessionTurns {
             input: self.retain_history.then(|| input.to_owned()),
         };
         (lease, history)
+    }
+
+    pub fn has_recent_openers(&self, session: &str) -> bool {
+        let state = self.state.lock().expect("session registry mutex");
+        state
+            .openers
+            .get(session)
+            .is_some_and(|queue| !queue.is_empty())
+    }
+
+    pub fn record_opener(&self, session: &str, opener: String, max_openers: usize) {
+        if max_openers == 0 || opener.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().expect("session registry mutex");
+        if !state.openers.contains_key(session)
+            && state.openers.len() >= MAX_SESSIONS
+            && let Some(evict) = state.openers.keys().next().cloned()
+        {
+            state.openers.remove(&evict);
+        }
+        let queue = state.openers.entry(session.to_owned()).or_default();
+        if !queue.contains(&opener) {
+            while queue.len() >= max_openers {
+                queue.pop_front();
+            }
+            queue.push_back(opener);
+        }
     }
 }
 
