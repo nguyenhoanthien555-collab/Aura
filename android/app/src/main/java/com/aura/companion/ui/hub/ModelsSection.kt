@@ -27,9 +27,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.aura.companion.data.remote.ChatGPTWebViewBridge
 import com.aura.companion.data.remote.ProviderDto
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.ApiKeyField
+import com.aura.companion.ui.components.ChatGptWebLoginDialog
 import com.aura.companion.ui.components.ChoiceDialog
 import com.aura.companion.ui.components.NoticeCard
 import com.aura.companion.ui.components.ProviderCard
@@ -77,6 +79,10 @@ fun ModelsSection(
 
     var editingCustomModel by remember { mutableStateOf(false) }
 
+    var showWebLoginDialog by remember { mutableStateOf(false) }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+
     val server = state.server
 
     val llm = server.config.llm
@@ -109,10 +115,11 @@ fun ModelsSection(
         }
 
         // ------------------------------------------------------------------
-        // On-Device Intelligence (Standalone Local Brain)
+        // Standalone & On-Device Intelligence (Zero Server / Zero API Key)
         // ------------------------------------------------------------------
         val isOnDevice = state.device.isOnDevice
-        val context = androidx.compose.ui.platform.LocalContext.current
+        val isDirectWeb = state.device.isDirectWeb
+        val hasWebSession = ChatGPTWebViewBridge.hasSessionCookies() || state.device.chatgptSessionToken.isNotBlank()
         val scope = rememberCoroutineScope()
         var modelRefreshTick by remember { mutableIntStateOf(0) }
         var importingModel by remember { mutableStateOf(false) }
@@ -165,16 +172,32 @@ fun ModelsSection(
             }
         }
 
-        SettingsSection(title = "On-Device Brain (Local AI)") {
+        SettingsSection(title = "AI Độc lập (0 Server · 0 API Key)") {
 
             SelectRow(
                 title = "Chế độ AI",
-                value = if (isOnDevice) "⚡ On-Device" else "☁️ Cloud",
-                subtitle = if (isOnDevice) "Tự host độc lập với Aura-VL-2B (Liquid AI LFM3)" else "Kết nối tới server ngoài",
-                icon = AuraIcons.Bolt,
-                onClick = {
-                    viewModel.setIntelligenceMode(if (isOnDevice) "cloud" else "on_device")
+                value = when {
+                    isDirectWeb -> "Direct Web"
+                    isOnDevice -> "On-Device"
+                    else -> "Server Core"
                 },
+                subtitle = when {
+                    isDirectWeb -> "Chạy thẳng ChatGPT Web trên điện thoại — không cần Render, không key, không token"
+                    isOnDevice -> "Tự host offline bằng llama.cpp + file .gguf"
+                    else -> "Kết nối tới Rust/Python Core server"
+                },
+                icon = AuraIcons.Bolt,
+                onClick = { picking = Picker.IntelligenceMode },
+            )
+
+            RowDivider()
+
+            SelectRow(
+                title = "ChatGPT Web trực tiếp",
+                value = if (hasWebSession) "Đã có phiên" else "Mở Web",
+                subtitle = "Đăng nhập ChatGPT Free hoặc xác minh trực tiếp trong WebView để Yuna trả lời qua 4G/Wi-Fi",
+                icon = AuraIcons.ChatGPT,
+                onClick = { showWebLoginDialog = true },
             )
 
             RowDivider()
@@ -426,6 +449,28 @@ fun ModelsSection(
 
     when (picking) {
 
+        Picker.IntelligenceMode -> ChoiceDialog(
+            title = "Chọn chế độ AI",
+            options = listOf("direct_web", "on_device", "cloud"),
+            selected = state.device.intelligenceMode,
+            labels = { mode ->
+                when (mode) {
+                    "direct_web" -> "Direct Web (ChatGPT Free · 0 Server / 0 Key)"
+                    "on_device" -> "On-Device (Offline · llama.cpp .gguf)"
+                    else -> "Server Core (PC / Cloud URL + Token)"
+                }
+            },
+            onPick = { chosen ->
+                viewModel.setIntelligenceMode(chosen)
+                if (chosen == "direct_web") {
+                    ChatGPTWebViewBridge.initialize(context, state.device.chatgptSessionToken)
+                }
+                viewModel.refresh()
+                picking = null
+            },
+            onDismiss = { picking = null },
+        )
+
         Picker.Provider -> ChoiceDialog(
             title = "Primary provider",
             options = server.providers.filter { it.chat }.map { it.name },
@@ -528,9 +573,18 @@ fun ModelsSection(
             onDismiss = { keyFor = null },
         )
     }
+    if (showWebLoginDialog) {
+        ChatGptWebLoginDialog(
+            onDismiss = { showWebLoginDialog = false },
+            onCompleted = { extractedCookie ->
+                viewModel.saveDirectWebSession(extractedCookie)
+                showWebLoginDialog = false
+            },
+        )
+    }
 }
 
-private enum class Picker { Provider, Model, Fallback }
+private enum class Picker { IntelligenceMode, Provider, Model, Fallback }
 
 /**
  * One routing lane, as data.

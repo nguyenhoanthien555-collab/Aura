@@ -400,6 +400,7 @@ fun ErrorBanner(
     message: String,
     onDismiss: () -> Unit,
     onAction: (() -> Unit)? = null,
+    actionLabel: String? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
@@ -420,7 +421,7 @@ fun ErrorBanner(
 
             if (onAction != null) {
                 TextButton(onClick = onAction) {
-                    Text(stringResource(R.string.action_open_settings))
+                    Text(actionLabel ?: stringResource(R.string.action_open_settings))
                 }
             }
 

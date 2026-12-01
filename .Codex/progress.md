@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-02 00:37 — Standalone Direct ChatGPT WebView Mode (`0 Server / 0 API Key / 0 Token`)
+
+- **Core Standalone Direct Web Architecture**:
+  - Added `isDirectWeb` / `isStandalone` in `SettingsStore.kt` and initialized `ChatGPTWebViewBridge` cleanly in `AuraApplication.kt` when `direct_web` is active (even without pasted cookie).
+  - Created `DirectWebPromptBuilder.kt` for standalone Yuna persona + local civil time + recent non-failed turn formatting.
+  - Upgraded `ChatGPTWebViewBridge.kt` (`reloadPage()`, `hasSessionCookies()`, clean `NEEDS_WEB_LOGIN` prompt instead of DOM bypass attempts) and created `ChatGptWebLoginDialog.kt` (visible `https://chatgpt.com/` WebView with TopAppBar `Xong` button sharing Chromium cookies).
+  - Wired `direct_web` streaming (`callbackFlow` + `awaitClose`) and error handling cleanly across `AuraRepository.kt`, `ChatViewModel.kt`, `HubViewModel.kt`, `HubOverview.kt` (suppressing server-unreachable red banner in standalone mode), `HubScreen.kt`, `ModelsSection.kt` (3-way AI mode picker), `ChatComponents.kt`, and `ChatScreen.kt`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **590/590** pass across `59` suites (includes 6 new tests in `DirectWebModeTest.kt`).
+  - Rebuilt signed `app-standard-release.apk` & `app-standard-release.aab` (`BUILD SUCCESSFUL`), verified live `Direct Web • 0 Server` UI, 3-mode picker, `Đã kết nối · chatgpt-web · 0 server` Chat header, and `ChatGptWebLoginDialog` (`Xong` button) on `emulator-5554` (`0` `logcat` crashes; live `chatgpt.com` load gated on real phone Wi-Fi/4G because Orca emulator VM has `Active default network: none`).
+
 ## 2026-12-01 23:48 — Physical Phone (`IBCQMB4PTGNZJVTO` / OPPO `CPH2251`, Android 13) Release Install Verified
 
 - Installed signed `app-standard-release.apk` (`arm64-v8a` native libs included) onto physical phone `IBCQMB4PTGNZJVTO` (`CPH2251`, Android 13) with `Success`.

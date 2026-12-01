@@ -1,3 +1,7 @@
+## 2026-12-02 00:37 — Standalone Direct ChatGPT WebView Mode Added & Signed
+
+Android companion now supports **3 AI modes** in `AI & Mô hình`: **`Direct Web`** (`0` server, `0` Render, `0` API key, `0` Access Token — direct Chromium WebView against `chatgpt.com` with interactive visible sign-in sheet and Yuna persona prompt builder), **`On-Device`** (offline `llama.cpp`), and **`Server Core`**. **590/590** JVM unit tests pass, signed `app-standard-release.apk` / `app-standard-release.aab` rebuilt cleanly, and standalone Direct Web UI states verified live in Orca Emulator (`emulator-5554`). Live `chatgpt.com` round-trip awaits installation onto a real Wi-Fi/4G phone (`CPH2251`).
+
 ## 2026-12-01 23:48 — Physical OPPO `CPH2251` Phone Running Signed `StandardRelease` Build
 
 Physical Android 13 device `IBCQMB4PTGNZJVTO` (`CPH2251`, `arm64-v8a`) has signed `app-standard-release.apk` installed cleanly, `adb reverse tcp:8012 tcp:8012` active, and `com.aura.companion` verified live with `0` crashes.

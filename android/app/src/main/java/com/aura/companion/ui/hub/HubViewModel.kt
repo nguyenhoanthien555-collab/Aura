@@ -394,6 +394,20 @@ class HubViewModel(
      */
     fun refresh() {
 
+        if (settings.current.isStandalone) {
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            _state.update {
+                it.copy(
+                    loading = false,
+                    server = ServerState(),
+                    error = null,
+                    phoneTelemetry = phone,
+                    pingMs = 1L,
+                )
+            }
+            return
+        }
+
         if (!settings.current.isConfigured) {
             _state.update {
                 it.copy(loading = false, server = ServerState(), error = null)
@@ -941,6 +955,14 @@ class HubViewModel(
     fun setDynamicColour(enabled: Boolean) = settings.setDynamicColour(enabled)
 
     fun setIntelligenceMode(mode: String) = settings.setIntelligenceMode(mode)
+
+    fun saveDirectWebSession(extractedCookie: String?) {
+        if (!extractedCookie.isNullOrBlank()) {
+            settings.setChatgptSessionToken(extractedCookie)
+        }
+        settings.setIntelligenceMode("direct_web")
+        refresh()
+    }
 
     fun setAllowCloudFallback(enabled: Boolean) = settings.setAllowCloudFallback(enabled)
 

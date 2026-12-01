@@ -61,11 +61,11 @@ object ChatGPTWebViewBridge {
     @Volatile private var activeTurnId: String? = null
 
     /**
-     * Initializes the invisible WebView on the main thread and primes https://chatgpt.com.
+     * Initializes the WebView on the main thread and loads https://chatgpt.com.
+     * Supports both explicit session cookies and interactive visible WebView cookies.
      */
-    fun initialize(context: Context, sessionToken: String) {
-        if (sessionToken.isBlank()) return
-        currentSessionToken = sessionToken
+    fun initialize(context: Context, sessionToken: String = "") {
+        currentSessionToken = sessionToken.trim()
         applicationContext = context.applicationContext
 
         mainHandler.post {
@@ -76,7 +76,13 @@ object ChatGPTWebViewBridge {
                     setupWebView(wv)
                     webView = wv
                 }
-                syncCookies(sessionToken)
+                if (currentSessionToken.isNotBlank()) {
+                    syncCookies(currentSessionToken)
+                } else {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    webView?.let { cm.setAcceptThirdPartyCookies(it, true) }
+                }
                 if (!isPageLoaded) {
                     Log.i(TAG, "Loading initial URL: $CHATGPT_URL")
                     webView?.loadUrl(CHATGPT_URL)
@@ -88,6 +94,20 @@ object ChatGPTWebViewBridge {
             }
         }
     }
+
+    /** Refreshes the WebView after the user signs in or verifies in [ChatGptWebLoginDialog]. */
+    fun reloadPage() {
+        mainHandler.post {
+            isPageLoaded = false
+            CookieManager.getInstance().flush()
+            webView?.loadUrl(CHATGPT_URL)
+        }
+    }
+
+    fun hasSessionCookies(): Boolean = runCatching {
+        val raw = CookieManager.getInstance().getCookie(CHATGPT_URL).orEmpty()
+        raw.contains("next-auth.session-token") || raw.contains("oai-did") || currentSessionToken.isNotBlank()
+    }.getOrDefault(currentSessionToken.isNotBlank())
 
     private fun setupWebView(wv: WebView) {
         try {
@@ -237,14 +257,22 @@ object ChatGPTWebViewBridge {
 
         mainHandler.post {
             try {
-                if (webView == null || sessionToken != currentSessionToken) {
-                    currentSessionToken = sessionToken
-                    syncCookies(sessionToken)
-                    if (webView == null) {
-                        Log.e(TAG, "WebView is null during streamConversation")
-                        deferredResult.complete(Result.failure(IllegalStateException("WebView chưa được khởi tạo")))
-                        return@post
-                    }
+                val trimmedToken = sessionToken.trim()
+                if (webView == null && applicationContext != null) {
+                    val wv = WebView(applicationContext!!)
+                    setupWebView(wv)
+                    webView = wv
+                    if (trimmedToken.isNotBlank()) syncCookies(trimmedToken)
+                    wv.loadUrl(CHATGPT_URL)
+                    isInitialized = true
+                } else if (trimmedToken.isNotBlank() && trimmedToken != currentSessionToken) {
+                    currentSessionToken = trimmedToken
+                    syncCookies(trimmedToken)
+                }
+                if (webView == null) {
+                    Log.e(TAG, "WebView is null during streamConversation")
+                    deferredResult.complete(Result.failure(IllegalStateException("NEEDS_WEB_LOGIN:Chạm 'Mở ChatGPT Web' để khởi tạo phiên trực tiếp.")))
+                    return@post
                 }
 
                 activeTurnId = turnId
@@ -274,23 +302,27 @@ object ChatGPTWebViewBridge {
                         window.__auraIntervals = window.__auraIntervals || {};
                         let attempts = 0;
                         function checkAndSend() {
+                            const hasChallenge = Boolean(
+                                document.querySelector('#challenge-running, #challenge-stage, [name="cf-turnstile-response"]')
+                            );
                             const el = document.querySelector('#prompt-textarea');
                             if (!el) {
                                 attempts++;
-                                if (attempts > 60) {
-                                    window.AuraBridge.sendError($escapedTurnId, "Timeout waiting for #prompt-textarea in ChatGPT DOM");
+                                if (hasChallenge && attempts > 8) {
+                                    window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Trang yêu cầu xác minh hoặc đăng nhập. Hãy mở ChatGPT Web để hoàn tất.");
                                     return;
                                 }
-                                setTimeout(checkAndSend, 200);
+                                if (attempts > 45) {
+                                    window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Chưa sẵn sàng khung chat ChatGPT Web. Hãy mở ChatGPT Web để đăng nhập.");
+                                    return;
+                                }
+                                setTimeout(checkAndSend, 250);
                                 return;
                             }
 
-                            // Dismiss any modal dialogs
+                            // Dismiss informational popups only (never bypass auth or challenges)
                             try {
                                 document.querySelectorAll("button[aria-label='Close']").forEach(b => b.click());
-                                Array.from(document.querySelectorAll('button')).forEach(b => {
-                                    if ((b.innerText || '').includes('Stay logged out')) b.click();
-                                });
                             } catch (e) {}
 
                             const priorAssistantCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;

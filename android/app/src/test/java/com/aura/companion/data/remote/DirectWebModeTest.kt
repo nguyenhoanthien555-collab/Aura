@@ -1,0 +1,165 @@
+package com.aura.companion.data.remote
+
+import androidx.lifecycle.viewModelScope
+import com.aura.companion.data.AuraError
+import com.aura.companion.data.AuraRepository
+import com.aura.companion.data.AuraResult
+import com.aura.companion.data.chat.Author
+import com.aura.companion.data.chat.StoredMessage
+import com.aura.companion.data.settings.AuraSettings
+import com.aura.companion.data.settings.FakeSettings
+import com.aura.companion.ui.chat.ChatMessage
+import com.aura.companion.ui.chat.ChatViewModel
+import com.aura.companion.ui.chat.ConnectionState
+import com.aura.companion.ui.components.StatusTone
+import com.aura.companion.ui.components.extractSessionCookie
+import com.aura.companion.ui.hub.HubUiState
+import com.aura.companion.ui.hub.hubBanner
+import com.aura.companion.ui.hub.hubHeadline
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DirectWebModeTest {
+
+    private val createdViewModels = mutableListOf<ChatViewModel>()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+    }
+
+    @After
+    fun tearDown() = runBlocking {
+        createdViewModels.forEach { vm ->
+            vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+        }
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `direct_web mode is configured without server url or access token`() {
+        val direct = AuraSettings(serverUrl = "", authToken = "", intelligenceMode = "direct_web")
+        assertTrue(direct.isDirectWeb)
+        assertTrue(direct.isStandalone)
+        assertTrue(direct.isConfigured)
+        assertFalse(direct.isOnDevice)
+    }
+
+    @Test
+    fun `DirectWebPromptBuilder includes Yuna persona and trims failed history`() {
+        val history = listOf(
+            StoredMessage(id = "1", author = Author.USER, text = "Chào Yuna", timestamp = 1L),
+            StoredMessage(id = "2", author = Author.AURA, text = "Chào anh!", timestamp = 2L),
+            StoredMessage(id = "3", author = Author.USER, text = "Lỗi mạng", timestamp = 3L, failed = true),
+            StoredMessage(id = "4", author = Author.USER, text = "Hôm nay thế nào", timestamp = 4L),
+            StoredMessage(id = "5", author = Author.AURA, text = "Tớ ổn nè", timestamp = 5L),
+            StoredMessage(id = "6", author = Author.USER, text = "Kể chuyện đi", timestamp = 6L),
+        )
+        val prompt = DirectWebPromptBuilder.build("Nhắc anh 9h họp", history, nowMillis = 1_796_131_119_988L)
+        assertTrue(prompt.contains("YUNA PERSONA"))
+        assertTrue(prompt.contains("Nhắc anh 9h họp"))
+        assertFalse("Failed messages must not pollute prompt context", prompt.contains("Lỗi mạng"))
+        assertFalse("Oldest message beyond last 4 must be trimmed", prompt.contains("Chào Yuna"))
+        assertTrue(prompt.contains("Kể chuyện đi"))
+    }
+
+    @Test
+    fun `extractSessionCookie reads only next-auth session cookies`() {
+        val extracted = extractSessionCookie(
+            "cf_clearance=abc; __Secure-next-auth.session-token.0=part0; oai-did=123; __Secure-next-auth.session-token.1=part1"
+        )
+        assertEquals(
+            "__Secure-next-auth.session-token.0=part0; __Secure-next-auth.session-token.1=part1",
+            extracted,
+        )
+        assertNull(extractSessionCookie("cf_clearance=abc; oai-did=123"))
+    }
+
+    @Test
+    fun `repository streams and handles NEEDS_WEB_LOGIN in direct_web mode without HTTP server`() = runBlocking {
+        val settings = FakeSettings(serverUrl = "", authToken = "", intelligenceMode = "direct_web")
+        val okRepo = AuraRepository(
+            settings = settings,
+            directWebChat = { prompt, _, onChunk ->
+                assertTrue(prompt.contains("Xin chào"))
+                onChunk("Chào anh, ")
+                onChunk("em là Yuna!")
+                Result.success("Chào anh, em là Yuna!")
+            },
+        )
+
+        val events = okRepo.stream("Xin chào").toList()
+        assertTrue(events.first() is StreamEvent.Started)
+        val complete = events.last() as StreamEvent.Complete
+        assertEquals("chatgpt_web_direct", complete.provider)
+        assertEquals("Chào anh, em là Yuna!", complete.text)
+
+        val loginRequiredRepo = AuraRepository(
+            settings = settings,
+            directWebChat = { _, _, _ ->
+                Result.failure(IllegalStateException("NEEDS_WEB_LOGIN:Vui lòng mở ChatGPT Web để đăng nhập."))
+            },
+        )
+        val failResult = loginRequiredRepo.send("Xin chào") as AuraResult.Failed
+        assertTrue(failResult.error is AuraError.Unavailable)
+        assertEquals("Vui lòng mở ChatGPT Web để đăng nhập.", failResult.error.userMessage)
+    }
+
+    @Test
+    fun `ChatViewModel connects and sends via direct_web with zero server url or token`() = runBlocking {
+        val settings = FakeSettings(serverUrl = "", authToken = "", intelligenceMode = "direct_web")
+        val repo = AuraRepository(
+            settings = settings,
+            directWebChat = { _, _, onChunk ->
+                onChunk("Trả lời trực tiếp không cần Render.")
+                Result.success("Trả lời trực tiếp không cần Render.")
+            },
+        )
+        val vm = ChatViewModel(repository = repo, settings = settings, isOnline = { true })
+        createdViewModels += vm
+
+        val settledInit = withTimeout(5_000L) {
+            vm.state.first { it.connection is ConnectionState.Connected }
+        }
+        assertTrue(settledInit.connection is ConnectionState.Connected)
+        assertNull(settledInit.error)
+
+        vm.onDraftChanged("Thử direct web")
+        vm.send()
+
+        val replied = withTimeout(5_000L) {
+            vm.state.first { s ->
+                !s.isSending && s.messages.any { m -> m.author == ChatMessage.Author.AURA && !m.streaming }
+            }
+        }
+        val last = replied.messages.lastOrNull()
+        assertEquals(ChatMessage.Author.AURA, last?.author)
+        assertEquals("Trả lời trực tiếp không cần Render.", last?.text)
+        assertEquals("chatgpt_web_direct", (replied.connection as? ConnectionState.Connected)?.provider)
+    }
+
+    @Test
+    fun `hubHeadline shows Direct Web ready without server`() {
+        val directState = HubUiState(device = AuraSettings(serverUrl = "", authToken = "", intelligenceMode = "direct_web"))
+        val headline = hubHeadline(directState)
+        assertEquals("Direct Web", headline.title)
+        assertEquals(StatusTone.Good, headline.tone)
+        assertNull("Standalone Direct Web must not show an unreachable server banner", hubBanner(directState))
+    }
+}

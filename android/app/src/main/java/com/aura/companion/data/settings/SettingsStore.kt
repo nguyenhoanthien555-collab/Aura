@@ -370,7 +370,12 @@ data class AuraSettings(
 ) {
     val isOnDevice: Boolean get() = intelligenceMode == "on_device"
 
-    val isConfigured: Boolean get() = isOnDevice || serverUrl.isNotBlank()
+    val isDirectWeb: Boolean get() = intelligenceMode == "direct_web"
+
+    /** True when the phone can answer without any PC or Render server. */
+    val isStandalone: Boolean get() = isOnDevice || isDirectWeb
+
+    val isConfigured: Boolean get() = isStandalone || serverUrl.isNotBlank()
 
     val isSecure: Boolean get() = serverUrl.startsWith("https://")
 

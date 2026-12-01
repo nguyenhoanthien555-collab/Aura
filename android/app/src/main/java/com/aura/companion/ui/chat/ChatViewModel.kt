@@ -13,6 +13,7 @@ import com.aura.companion.data.AuraResult
 import com.aura.companion.data.chat.Transcript
 import com.aura.companion.data.local.DeviceTelemetryProbe
 import com.aura.companion.data.remote.ChatGPTWebClient
+import com.aura.companion.data.remote.ChatGPTWebViewBridge
 import com.aura.companion.data.remote.StreamEvent
 import com.aura.companion.data.settings.SettingsProvider
 import com.aura.companion.voice.AuraVoiceManager
@@ -154,7 +155,11 @@ class ChatViewModel(
         viewModelScope.launch {
             while (isActive) {
                 delay(20_000L)
-                if (settings.current.isConfigured && isOnline() && _state.value.connection is ConnectionState.Connected) {
+                if (!settings.current.isStandalone &&
+                    settings.current.isConfigured &&
+                    isOnline() &&
+                    _state.value.connection is ConnectionState.Connected
+                ) {
                     refreshTelemetry()
                 }
             }
@@ -287,6 +292,15 @@ class ChatViewModel(
         _state.update { it.copy(error = null) }
     }
 
+    fun activateDirectWeb(extractedCookie: String?) {
+        val writable = settings as? com.aura.companion.data.settings.DeviceSettings
+        if (!extractedCookie.isNullOrBlank()) {
+            writable?.setChatgptSessionToken(extractedCookie)
+        }
+        writable?.setIntelligenceMode("direct_web")
+        checkConnection()
+    }
+
     /**
      * Start a fresh conversation.
      *
@@ -330,7 +344,58 @@ class ChatViewModel(
      */
     fun checkConnection() {
 
-        if (!settings.current.isConfigured) {
+        val current = settings.current
+
+        if (current.isOnDevice) {
+            probe?.cancel()
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            val ready = repository.isLocalModelAvailable()
+            _state.update {
+                it.copy(
+                    connection = if (ready) {
+                        ConnectionState.Connected("on-device · Aura-VL-2B")
+                    } else {
+                        ConnectionState.Unavailable("Chưa nạp file .gguf")
+                    },
+                    phoneTelemetry = phone,
+                    pingMs = 1L,
+                    isInitialScanning = false,
+                    scanStatusText = "",
+                    error = if (it.messages.any { message -> message.failed }) it.error else null,
+                )
+            }
+            return
+        }
+
+        if (current.isDirectWeb) {
+            probe?.cancel()
+            context?.let { ChatGPTWebViewBridge.initialize(it, current.chatgptSessionToken) }
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            if (!isOnline()) {
+                _state.update {
+                    it.copy(
+                        connection = ConnectionState.Unavailable("Offline"),
+                        phoneTelemetry = phone,
+                        isInitialScanning = false,
+                        scanStatusText = "",
+                    )
+                }
+                return
+            }
+            _state.update {
+                it.copy(
+                    connection = ConnectionState.Connected("chatgpt-web · 0 server"),
+                    phoneTelemetry = phone,
+                    pingMs = 1L,
+                    isInitialScanning = false,
+                    scanStatusText = "",
+                    error = if (it.messages.any { message -> message.failed }) it.error else null,
+                )
+            }
+            return
+        }
+
+        if (!current.isConfigured) {
             _state.update {
                 it.copy(
                     connection = ConnectionState.Unavailable("Not configured"),
@@ -442,6 +507,13 @@ class ChatViewModel(
      * Poll telemetry in real-time to update Host PC and Phone hardware metrics.
      */
     fun refreshTelemetry() {
+        if (settings.current.isStandalone) {
+            context?.let { ctx ->
+                val phone = DeviceTelemetryProbe.sample(ctx, _state.value.pingMs)
+                _state.update { it.copy(phoneTelemetry = phone) }
+            }
+            return
+        }
         viewModelScope.launch {
             val start = System.currentTimeMillis()
             when (val telem = repository.telemetry()) {
@@ -519,7 +591,7 @@ class ChatViewModel(
             return
         }
 
-        if (!isOnline()) {
+        if (!settings.current.isOnDevice && !isOnline()) {
             _state.update {
                 it.copy(
                     error = AuraError.Offline,
@@ -667,6 +739,7 @@ class ChatViewModel(
      */
     private suspend fun wantsDeviceAction(text: String, outgoingId: String): Boolean? {
 
+        if (settings.current.isStandalone) return false
         if (!BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION || !AuraAccessibilityService.isEnabled()) return false
 
         // When using ChatGPT Web Phone Egress Tunnel, tool actions are executed inline during conversation streaming
@@ -860,9 +933,9 @@ class ChatViewModel(
 
         slowNotice.cancel()
 
-        // Nothing arrived and no reaction was processed: let the caller try the REST path only if not rate limited.
+        // Nothing arrived and no reaction was processed: let the caller try the REST path only for server-backed cloud mode.
         if (reply.isEmpty() && !reacted) {
-            if (failure is AuraError.RateLimited) {
+            if (failure is AuraError.RateLimited || (settings.current.isStandalone && failure != null)) {
                 _state.update { current ->
                     current.copy(
                         messages = current.messages.map {

@@ -110,6 +110,18 @@ fun hubHeadline(state: HubUiState): HubHeadline {
             tone = StatusTone.Bad,
         )
 
+        state.device.isDirectWeb -> HubHeadline(
+            title = "Direct Web",
+            detail = "Không cần Render / API key · chạy thẳng trên ChatGPT Web",
+            tone = StatusTone.Good,
+        )
+
+        state.device.isOnDevice -> HubHeadline(
+            title = "On-Device",
+            detail = "Chạy độc lập offline bằng llama.cpp trên máy",
+            tone = StatusTone.Good,
+        )
+
         !state.device.isConfigured -> HubHeadline(
             title = "Not set up",
             detail = "Enter your server address to connect",
@@ -300,6 +312,8 @@ fun hubBanner(state: HubUiState): HubBanner? {
             text = settingsBanner(state.settingsAccess).orEmpty(),
             tone = state.settingsAccess.tone,
         )
+
+        state.device.isStandalone && server.reach == ServerReach.Unknown -> null
 
         !state.connected && !state.loading -> HubBanner(
             text = state.error

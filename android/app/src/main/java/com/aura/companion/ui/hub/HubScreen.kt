@@ -949,6 +949,8 @@ private fun CompanionLivingRoomHero(
     val statusTint = headline.tone.contentColour()
     val activeProvider = state.server.config.llm.provider
     val statusText = when {
+        state.device.isDirectWeb -> "Direct Web • 0 Server"
+        state.device.isOnDevice -> "On-Device • Offline"
         state.connected && activeProvider.isNotBlank() ->
             "Sẵn sàng • $activeProvider"
         state.connected -> "Đã kết nối với Yuna"

@@ -77,6 +77,7 @@ fun ChatScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
+    var showDirectWebDialog by remember { mutableStateOf(false) }
 
     // Follow the conversation as it grows - including a reply streaming in
     // token-by-token (keyed on the last message's length, not just the count) -
@@ -223,6 +224,21 @@ fun ChatScreen(
                             )
 
                             DropdownMenuItem(
+                                text = { Text("Mở ChatGPT Web") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.ChatGPT,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showDirectWebDialog = true
+                                },
+                            )
+
+                            DropdownMenuItem(
                                 text = { Text("Báo thức Yuna") },
                                 leadingIcon = {
                                     Icon(
@@ -269,10 +285,16 @@ fun ChatScreen(
 
             AnimatedVisibility(visible = state.error != null) {
                 state.error?.let { error ->
+                    val needsWebLogin = error.userMessage.contains("ChatGPT Web", ignoreCase = true)
                     ErrorBanner(
                         message = error.userMessage,
                         onDismiss = viewModel::dismissError,
-                        onAction = if (!state.isConfigured) onOpenSettings else null,
+                        onAction = when {
+                            needsWebLogin -> ({ showDirectWebDialog = true })
+                            !state.isConfigured -> onOpenSettings
+                            else -> null
+                        },
+                        actionLabel = if (needsWebLogin) "Mở ChatGPT Web" else null,
                     )
                 }
             }
@@ -407,5 +429,15 @@ fun ChatScreen(
                 onClearAttachment = viewModel::clearAttachment,
             )
         }
+    }
+
+    if (showDirectWebDialog) {
+        com.aura.companion.ui.components.ChatGptWebLoginDialog(
+            onDismiss = { showDirectWebDialog = false },
+            onCompleted = { extractedCookie ->
+                viewModel.activateDirectWeb(extractedCookie)
+                showDirectWebDialog = false
+            },
+        )
     }
 }

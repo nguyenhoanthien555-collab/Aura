@@ -21,6 +21,8 @@ import com.aura.companion.data.remote.NotificationDto
 import com.aura.companion.data.remote.NotificationAcknowledgementDto
 import com.aura.companion.data.remote.NotificationClaimDto
 import com.aura.companion.data.remote.AuraStreamClient
+import com.aura.companion.data.remote.ChatGPTWebViewBridge
+import com.aura.companion.data.remote.DirectWebPromptBuilder
 import com.aura.companion.data.remote.ProviderHealthDto
 import com.aura.companion.data.remote.ProviderTestRequestDto
 import com.aura.companion.data.remote.ProviderTestResponseDto
@@ -42,11 +44,15 @@ import com.aura.companion.data.remote.PurgeMemoryRequestDto
 import com.aura.companion.data.remote.RelationCreateRequestDto
 import com.aura.companion.data.remote.StreamEvent
 import com.aura.companion.data.chat.SessionStore
+import com.aura.companion.data.chat.TranscriptStore
 import com.aura.companion.data.local.LocalLlmManager
 import com.aura.companion.data.settings.SettingsProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
@@ -81,7 +87,16 @@ class AuraRepository(
     private val settings: SettingsProvider,
     private val session: SessionStore = SessionStore.None,
     private val localLlm: LocalLlmManager? = null,
+    private val directWebChat: suspend (
+        prompt: String,
+        sessionToken: String,
+        onChunk: (String) -> Unit,
+    ) -> Result<String> = { prompt, token, onChunk ->
+        ChatGPTWebViewBridge.streamConversation(prompt, token, "auto", onChunk)
+    },
 ) {
+
+    fun isLocalModelAvailable(): Boolean = localLlm?.isModelAvailable == true
 
     private val cached = AtomicReference<Pair<String, AuraApi>?>(null)
 
@@ -178,6 +193,9 @@ class AuraRepository(
     // ------------------------------------------------------------------
 
     suspend fun send(message: String, context: JsonObject = JsonObject(emptyMap())): AuraResult<ChatReply> {
+        if (settings.current.isDirectWeb) {
+            return sendDirectWeb(message)
+        }
         if (settings.current.isOnDevice && localLlm != null) {
             val result = localLlm.send(message, _sessionId.get(), context)
             if (result is AuraResult.Ok) {
@@ -210,6 +228,72 @@ class AuraRepository(
         }
     }
 
+    private suspend fun sendDirectWeb(message: String): AuraResult<ChatReply> {
+        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val prompt = DirectWebPromptBuilder.build(message, recent)
+        val sid = _sessionId.get()?.ifBlank { "direct-web-session" } ?: "direct-web-session"
+        val mid = "msg_${System.currentTimeMillis()}"
+        val res = directWebChat(prompt, settings.current.chatgptSessionToken) {}
+        return res.fold(
+            onSuccess = { reply ->
+                adopt(sid)
+                AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
+            },
+            onFailure = { err ->
+                AuraResult.Failed(AuraError.Unavailable(directWebErrorMessage(err)))
+            },
+        )
+    }
+
+    private fun streamDirectWeb(message: String): Flow<StreamEvent> = callbackFlow {
+        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val prompt = DirectWebPromptBuilder.build(message, recent)
+        val sid = _sessionId.get()?.ifBlank { "direct-web-session" } ?: "direct-web-session"
+        val mid = "msg_${System.currentTimeMillis()}"
+        trySend(StreamEvent.Started(sessionId = sid, messageId = mid))
+
+        val startNano = System.nanoTime()
+        var firstChunkSec: Double? = null
+        var chunkIdx = 0
+
+        val job = launch(Dispatchers.IO) {
+            val res = directWebChat(prompt, settings.current.chatgptSessionToken) { delta ->
+                if (firstChunkSec == null) {
+                    firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+                }
+                trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
+            }
+            res.fold(
+                onSuccess = { fullText ->
+                    val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
+                    adopt(sid)
+                    trySend(
+                        StreamEvent.Complete(
+                            sessionId = sid,
+                            messageId = mid,
+                            totalChunks = chunkIdx,
+                            elapsedSeconds = elapsed,
+                            firstChunkSeconds = firstChunkSec,
+                            text = fullText,
+                            provider = "chatgpt_web_direct",
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    trySend(StreamEvent.Failed(AuraError.Unavailable(directWebErrorMessage(err))))
+                },
+            )
+            close()
+        }
+        awaitClose { job.cancel() }
+    }
+
+    private fun directWebErrorMessage(err: Throwable?): String {
+        val raw = err?.message.orEmpty().trim()
+        if (raw.startsWith("NEEDS_WEB_LOGIN:")) return raw.removePrefix("NEEDS_WEB_LOGIN:").trim()
+        return raw.ifBlank { "Direct ChatGPT Web chưa sẵn sàng. Hãy mở ChatGPT Web để kiểm tra đăng nhập." }
+    }
+
     /**
      * The same turn as [send], delivered as it is generated.
      *
@@ -223,6 +307,9 @@ class AuraRepository(
         message: String,
         context: JsonObject = JsonObject(emptyMap()),
     ): Flow<StreamEvent> {
+        if (settings.current.isDirectWeb) {
+            return streamDirectWeb(message)
+        }
         if (settings.current.isOnDevice && localLlm != null) {
             return localLlm.stream(message, _sessionId.get(), context)
                 .onEach { event ->

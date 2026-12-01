@@ -1,4 +1,24 @@
-# Current Task: Physical OPPO Phone Install Verified (`IBCQMB4PTGNZJVTO` / `CPH2251`, 2026-12-01 23:48)
+# Current Task: Standalone Direct ChatGPT WebView Mode (`0 Server / 0 Key / 0 Token`) Implemented & Orca-Tested (2026-12-02 00:37)
+
+On 2026-12-01 23:53–2026-12-02 00:37, implemented Cách 2 (**Direct ChatGPT WebView** — zero Render server, zero API key, zero Access Token) in `D:\YUNA\android` and verified live on Orca Emulator (`emulator-5554`):
+
+- **Direct Web Mode (`SettingsStore.kt`, `DirectWebPromptBuilder.kt`, `ChatGPTWebViewBridge.kt`, `AuraApplication.kt`)**:
+  - Added `intelligenceMode = "direct_web"`, `isDirectWeb`, and `isStandalone` (`isOnDevice || isDirectWeb`), allowing `isConfigured = true` without server URL or auth token.
+  - Added `DirectWebPromptBuilder.kt` to wrap standalone prompts with Yuna's Vietnamese persona, local time context, and up to 4 settled conversation turns.
+  - Updated `ChatGPTWebViewBridge.kt` to work with persistent Chromium `CookieManager` cookies even when manual cookie string is empty, removed silent guest auto-click tricks, and surface `NEEDS_WEB_LOGIN:...` clearly when login or Cloudflare verification is needed.
+- **Visible Login WebView & Unified Standalone Routing (`ChatGptWebLoginDialog.kt`, `AuraRepository.kt`, `ChatViewModel.kt`, `HubViewModel.kt`, `HubOverview.kt`, `HubScreen.kt`, `ModelsSection.kt`, `ChatScreen.kt`)**:
+  - Created `ChatGptWebLoginDialog.kt` with a visible Chromium WebView (`https://chatgpt.com/`), TopAppBar `Xong` button, and shared `CookieManager` flush + session cookie extraction.
+  - Wired `Direct Web` streaming and single-shot paths into `AuraRepository`, bypassed server `/api/telemetry`/`/api/health` calls and suppressed false `"Could not reach Yuna"` banners in `ChatViewModel`, `HubViewModel`, and `HubOverview`.
+  - Upgraded `ModelsSection` with 3-way `Chế độ AI` selector (`Direct Web`, `On-Device`, `Server Core`) + `ChatGPT Web trực tiếp` launcher, and added `Mở ChatGPT Web` + contextual error action to `ChatScreen` / `ChatComponents`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **590/590** tests pass (`59` files, `0` failed, `0` skipped — including 6 new tests in `DirectWebModeTest.kt`).
+  - `:app:assembleStandardDebug`, `:app:assembleStandardRelease` & `:app:bundleStandardRelease` built & signed cleanly (`CN=Yuna Companion`).
+  - Orca Emulator (`emulator-5554`): visually verified 3-way picker, `● Direct Web • 0 Server` Hub with zero red error banner, `Đã kết nối · chatgpt-web · 0 server` Chat header, and `ChatGptWebLoginDialog` with accessible `Xong` TopAppBar action (`0` crashes in `logcat`; note Orca VM lacks an external Internet route so live `chatgpt.com` round-trip requires testing on a phone with Wi-Fi/4G).
+
+**Remaining operator-side verification**:
+- Re-install updated `app-standard-release.apk` onto `CPH2251` (`IBCQMB4PTGNZJVTO`) over USB, sign in once via `Mở ChatGPT Web`, and verify live `chatgpt.com` reply over real Wi-Fi/4G.
+
+---
 
 On 2026-12-01 23:46–23:48, installed and verified the signed Play-Protect-hardened Release build (`app-standard-release.apk`) directly on the owner's physical Android 13 `arm64-v8a` phone (`IBCQMB4PTGNZJVTO`, model `CPH2251`) alongside Orca Emulator (`emulator-5554`):
 
