@@ -63,7 +63,7 @@ class BackgroundWakeService : Service() {
         }
         val channel = "aura_offline_wake"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel, "Aura wake ngoại tuyến", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(channel, "Yuna wake ngoại tuyến", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 201, Intent(this, BackgroundWakeService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val open = PendingIntent.getActivity(this, 202, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -152,7 +152,7 @@ class BackgroundWakeService : Service() {
         if (command.isBlank()) { status.value = "Đã nghe tên gọi; đang chờ câu lệnh"; return }
         if (AuraVoiceManager.isExitPhrase(command)) { stopSelf(); return }
         if (!(application as AuraApplication).container.settings.current.isConfigured) {
-            status.value = "Đã nghe câu lệnh; cần cấu hình Core trong Aura"; return
+            status.value = "Đã nghe câu lệnh; cần cấu hình Core trong Yuna"; return
         }
         voice.stopSpeaking(); turn?.cancel()
         status.value = "Đã nhận câu lệnh; đang chờ Core"

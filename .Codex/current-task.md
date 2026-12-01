@@ -1,16 +1,19 @@
-# Current Task: Orca Android Emulator E2E Verified (2026-12-01 21:08)
+# Current Task: Mobile UI/UX Redesign & Full Yuna Branding Verified (2026-12-01 22:08)
 
-On 2026-12-01 20:11–21:08, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) completed both full Rust-first integration and live interactive verification in Orca's Android Mobile Emulator (`Yuna_API35`, API 35):
+On 2026-12-01 21:15–22:08, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) completed a full UI/UX Pro Max redesign of the Android mobile companion app (`android/app/src/main/`) AND synchronized all user-visible branding from `Aura` to **Yuna**, verified live in Orca Mobile Emulator (`Yuna_API35`) in both Light Mode and Dark Mode:
 
-- **Repo & Build Verified**:
-  - **111/111** Rust tests across 10 crates + `cloud-providers`, **216/216** Python regression tests (1 skip), **1,000/1,000** Python-oracle Brain/Persona matches, and **584/584** Android JVM unit tests (`:app:testDebugUnitTest`, 58 suites, 0 failed) pass.
-- **Live Stack & Orca Emulator Verified (`:8012` Hybrid Rust-First + `:8000` FastAPI + `:8088` Qwen3-4B `--reasoning off`)**:
-  - Fixed `HubScreen.kt` missing `ClaudeTerracottaTint` import, `AuraApplication.isOnline()` loopback bypass, and `MainActivity.kt` dock-tab connection re-probe.
-  - Verified live Android UI end-to-end: Connection Test (`Aura 0.1.0 answered, running local-openai.`), 2-turn live Vietnamese chat with Yuna identity + real UTC+7 civil time, Memory Hub tab, and `11 CORES` host telemetry card with 0 fatal `logcat` errors.
-  - Verified Rust `/api/brain/mood` (`happy` <-> `neutral`) and `/api/agent/tools/execute` (`system_information`, `workspace_list_dir`).
+- **Mobile Design System & UI Screens Upgraded (`54` Android files)**:
+  - Adaptive Light (**Warm Silk & Terracotta**: `#FAF8F4` bg, `#FFFFFF` cards, `#C24E2A` primary, `#1A1715` onSurface) and Dark (**Obsidian & Warm Ember**: `#121110` bg, `#1B1917` cards, `#E07A57` primary, `#F5F2EB` onSurface) palettes in `Color.kt`, `Theme.kt`, and `AuraSurfaces.kt`.
+  - Fixed Light Mode dark-on-dark `SettingsCard` contrast defect (`SettingsComponents.kt`), Light Mode invisible white telemetry `"AURA"` capsule bug (`AuraCyberCore.kt`), leftover violet tab pills (`MemorySection.kt`), and hardcoded dark-neon boxes (`AlarmSection.kt`).
+  - Redesigned `ChatScreen.kt`, `ChatComponents.kt`, `AuraCyberDock.kt`, and `HubScreen.kt` (removed fake static `11 CORES` / `GPT-5.6 LUNA` / `VAULT 14` / `Thought for 12 seconds` placeholders; added honest time-of-day greeting, live connection/provider status, and Vietnamese grouping).
+- **Yuna Branding Sync (`Aura` -> `Yuna` across user-visible copy)**:
+  - Updated `strings.xml`, `widget_aura_cyber_hud.xml`, `AuraCyberWidgetProvider.kt`, and 40+ Kotlin files across chat, hub, voice, alarms, notifications, sync, floating chat, and matching unit test assertions (preserving internal package `com.aura.companion`, Vosk `'Aura ơi'` acoustic wake-word matching, and `Aura-VL-2B-Q8_0.gguf` model filename).
+- **Verified Checks**:
+  - `:app:testDebugUnitTest :app:assembleDebug` -> `BUILD SUCCESSFUL` (**584/584** Android JVM unit tests across 58 suites pass; `0` failures, `0` errors, `0` skipped).
+  - Live Orca Emulator (`emulator-5554`, `Yuna_API35`) inspected in both Light and Dark Mode across Chat (`EmptyConversation`, live Qwen3-4B reply via `:8012` `yuna-transport.exe`), Action Drawer, Telemetry Sheet, Alarm, Memory, and Hub screens with `0` crashes in `logcat`.
 
-**Remaining operator-side gates**:
-- Optional Light Mode card contrast fix on Android `SettingsCard`, physical Android device test, live Warudo scene (port `39539`), physical mic/speaker duplex soak, live Gemini/Groq API test, and backed-up production traffic cutover.
+**Remaining operator-side hardware/cutover gates**:
+- Physical Android device test, live Warudo scene (port `39539`), physical mic/speaker duplex soak, credentialed live Gemini/Groq API test, and backed-up production traffic cutover.
 
 ---
 

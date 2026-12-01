@@ -59,7 +59,7 @@ data class ChatMessage(
      *
      * Kept on the message rather than in [ChatUiState] because the screen
      * needs to know *which* bubble is growing - and once streaming exists,
-     * "Aura is typing" and "this specific reply is incomplete" are no
+     * "Yuna is typing" and "this specific reply is incomplete" are no
      * longer the same fact.
      */
     val streaming: Boolean = false,

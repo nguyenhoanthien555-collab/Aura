@@ -66,7 +66,7 @@ fun ProactiveSection(
 
     HubSection(
         title = "Proactive",
-        subtitle = "When Aura speaks first",
+        subtitle = "When Yuna speaks first",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -76,7 +76,7 @@ fun ProactiveSection(
         SettingsSection(title = "Proactive messages") {
 
             ToggleRow(
-                title = "Let Aura start conversations",
+                title = "Let Yuna start conversations",
                 subtitle = "Reminders, follow-ups and greetings it decides to send",
                 icon = AuraIcons.Bolt,
                 checked = proactive.enabled,
@@ -123,7 +123,7 @@ fun ProactiveSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Aura has no background scheduler of its own. It gets the " +
+            text = "Yuna has no background scheduler of its own. It gets the " +
                 "chance to speak when this app checks in, which is roughly " +
                 "every fifteen minutes while notifications are on - so a " +
                 "proactive message can arrive late, and none arrive at all " +
@@ -148,7 +148,7 @@ fun ProactiveSection(
 
         SettingsSection(
             title = "Frequency",
-            subtitle = "Limits Aura will not exceed",
+            subtitle = "Limits Yuna will not exceed",
         ) {
 
             SliderRow(
@@ -184,7 +184,7 @@ fun ProactiveSection(
             SelectRow(
                 title = "Quiet hours",
                 value = proactive.quietHours.describe(),
-                subtitle = "Aura stays silent during these",
+                subtitle = "Yuna stays silent during these",
                 icon = AuraIcons.Moon,
                 enabled = proactive.enabled,
                 lockedReason = state.lockedReason("proactive.quiet_hours"),
@@ -198,7 +198,7 @@ fun ProactiveSection(
 
         SettingsSection(
             title = "Repetition",
-            subtitle = "How hard Aura tries not to repeat itself",
+            subtitle = "How hard Yuna tries not to repeat itself",
         ) {
 
             SliderRow(
@@ -224,7 +224,7 @@ fun ProactiveSection(
                 title = "Look back over",
                 value = proactive.duplicateWindowSeconds.toFloat(),
                 range = 60f..604_800f,
-                subtitle = "How far back Aura checks before repeating itself",
+                subtitle = "How far back Yuna checks before repeating itself",
                 enabled = proactive.enabled,
                 lockedReason = state.lockedReason("proactive.duplicate_window_seconds"),
                 onCommit = {
@@ -244,7 +244,7 @@ fun ProactiveSection(
         // ------------------------------------------------------------------
         SettingsSection(
             title = "Proactive Categories & Insights",
-            subtitle = "Active context and background triggers evaluated by Aura",
+            subtitle = "Active context and background triggers evaluated by Yuna",
         ) {
             StatusRow(
                 title = "Evening Recap (Tổng kết ngày)",
@@ -275,7 +275,7 @@ fun ProactiveSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Unprompted Insights: Aura continuously synthesizes daily progress and " +
+            text = "Unprompted Insights: Yuna continuously synthesizes daily progress and " +
                 "wellbeing status. When high-priority insights or reminders are ready, " +
                 "they appear as interactive notifications with a quick 'Chat' action.",
             tone = StatusTone.Neutral,
@@ -285,7 +285,7 @@ fun ProactiveSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "These limits are floors as well as settings: Aura cannot be " +
+            text = "These limits are floors as well as settings: Yuna cannot be " +
                 "configured to send more than 20 messages a day, or to check " +
                 "less than five minutes apart.",
             tone = StatusTone.Neutral,
@@ -297,7 +297,7 @@ fun ProactiveSection(
         DangerActionCard(
             title = "Revert proactive settings",
             description = "Put every setting on this screen back to the values " +
-                "the Aura deployment is configured with.",
+                "the Yuna deployment is configured with.",
             actionLabel = "Revert",
             confirmBody = "Frequency, quiet hours and repetition settings will " +
                 "go back to the server's own configuration.",

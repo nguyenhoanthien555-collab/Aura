@@ -88,7 +88,7 @@ fun GeneralSection(
             ToggleRow(
                 title = "Wallpaper colours",
                 subtitle = if (dynamicSupported) {
-                    "Match Aura's palette to your wallpaper"
+                    "Match Yuna's palette to your wallpaper"
                 } else {
                     "Needs Android 12 or newer"
                 },
@@ -110,12 +110,12 @@ fun GeneralSection(
 
         SettingsSection(
             title = "Abilities",
-            subtitle = "Applies to every device connected to this Aura",
+            subtitle = "Applies to every device connected to this Yuna",
         ) {
 
             ToggleRow(
                 title = "Tools",
-                subtitle = "Let Aura use its tools rather than only talking",
+                subtitle = "Let Yuna use its tools rather than only talking",
                 icon = AuraIcons.Build,
                 checked = state.server.config.tools.enabled,
                 pending = "tools.enabled" in state.pending,
@@ -130,11 +130,11 @@ fun GeneralSection(
             // running in UTC whose owner is not - is exactly the one that
             // cannot edit config.yaml. Blank means "the host's own zone".
             SelectRow(
-                title = "Aura's time zone",
+                title = "Yuna's time zone",
                 value = state.server.config.temporal.timezone.ifBlank {
                     "Host's own zone"
                 },
-                subtitle = "What \"today\" and quiet hours mean to Aura",
+                subtitle = "What \"today\" and quiet hours mean to Yuna",
                 icon = AuraIcons.Clock,
                 lockedReason = state.lockedReason("temporal.timezone"),
                 onClick = { editingTimezone = true },
@@ -145,7 +145,7 @@ fun GeneralSection(
             Spacer(Modifier.height(12.dp))
             NoticeCard(
                 text = "Something you changed is saved but not live yet. Restart " +
-                    "Aura where it is deployed to apply it.",
+                    "Yuna where it is deployed to apply it.",
                 tone = StatusTone.Warning,
                 icon = AuraIcons.Refresh,
             )
@@ -190,7 +190,7 @@ fun GeneralSection(
             RowDivider()
 
             StatusRow(
-                title = "Aura version",
+                title = "Yuna version",
                 value = state.server.config.app.version.ifBlank { "—" },
                 icon = AuraIcons.Build,
             )
@@ -222,15 +222,15 @@ fun GeneralSection(
         )
 
         DangerActionCard(
-            title = "Revert all Aura settings",
+            title = "Revert all Yuna settings",
             description = "Drop every setting this app has changed and go back to " +
-                "the configuration the Aura deployment itself ships with. Your " +
+                "the configuration the Yuna deployment itself ships with. Your " +
                 "connection, theme and memories are untouched.",
             actionLabel = "Revert all",
             confirmBody = "Every server setting changed from this app - provider, " +
                 "model, memory, proactive, vision, voice and awareness - goes " +
                 "back to the deployment's own configuration. Some changes need " +
-                "an Aura restart to take effect.",
+                "an Yuna restart to take effect.",
             enabled = state.settingsAvailable,
             busy = state.loading,
             onConfirm = { viewModel.resetSettings() },
@@ -263,10 +263,10 @@ fun GeneralSection(
 
     if (editingTimezone) {
         TextEntryDialog(
-            title = "Aura's time zone",
+            title = "Yuna's time zone",
             initial = state.server.config.temporal.timezone,
             label = "IANA zone name",
-            help = "For example Europe/Berlin. Left empty, Aura uses the time " +
+            help = "For example Europe/Berlin. Left empty, Yuna uses the time " +
                 "zone of the machine it runs on - which, in a container, is " +
                 "usually UTC.",
             onCommit = { viewModel.setText("temporal.timezone", it.trim()) },

@@ -25,7 +25,7 @@ fun SyncConnectionCard() {
                     notice = ""
                 } catch (_: RuntimeException) {
                     SyncFallbackWorker.schedule(context)
-                    notice = "Android đang giới hạn chạy nền; Aura sẽ đồng bộ định kỳ."
+                    notice = "Android đang giới hạn chạy nền; Yuna sẽ đồng bộ định kỳ."
                 }
             }
         }) { Text(if (running) "Dừng đồng bộ nền" else "Giữ kết nối với Core") }

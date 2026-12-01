@@ -111,7 +111,7 @@ fun DiagnosticsSection(
                 value = reach.atLeast(ServerReach.Authenticated).outcome(state.loading),
                 subtitle = when {
                     reach.atLeast(ServerReach.Authenticated) ->
-                        "Aura answered /api/health. Chat works from here."
+                        "Yuna answered /api/health. Chat works from here."
                     reach == ServerReach.Connected ->
                         state.error ?: "The server did not accept this token"
                     else -> "Not reached yet"
@@ -230,7 +230,7 @@ fun DiagnosticsSection(
             StatusRow(
                 title = "Uptime",
                 value = server.uptimeSeconds.uptimeLabel(),
-                subtitle = "Since the Aura process last started",
+                subtitle = "Since the Yuna process last started",
                 icon = AuraIcons.Clock,
             )
 

@@ -62,7 +62,7 @@ class ChatViewModel(
             isConfigured = settings.current.isConfigured,
             connection = ConnectionState.Unknown,
             isInitialScanning = settings.current.isConfigured,
-            scanStatusText = if (settings.current.isConfigured) "Aura đang kết nối & nhận diện hệ thống..." else "",
+            scanStatusText = if (settings.current.isConfigured) "Yuna đang kết nối & nhận diện hệ thống..." else "",
         )
     )
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -360,7 +360,7 @@ class ChatViewModel(
                 it.copy(
                     connection = ConnectionState.Connecting,
                     isInitialScanning = isFirstScan,
-                    scanStatusText = if (isFirstScan) "Aura đang kết nối & nhận diện hệ thống..." else it.scanStatusText,
+                    scanStatusText = if (isFirstScan) "Yuna đang kết nối & nhận diện hệ thống..." else it.scanStatusText,
                 )
             }
 
@@ -646,10 +646,10 @@ class ChatViewModel(
      */
     private fun screenNote(): String? = when {
         !settings.current.screenObservationEnabled ->
-            "Screen observation is switched off on this phone, so Aura " +
+            "Screen observation is switched off on this phone, so Yuna " +
                 "cannot read what is on screen beyond the foreground app."
         !settings.current.uploadScreenshots ->
-            "Screenshot upload is switched off on this phone, so Aura " +
+            "Screenshot upload is switched off on this phone, so Yuna " +
                 "cannot see the screen's pixels."
         else -> null
     }

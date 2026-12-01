@@ -581,7 +581,7 @@ class AuraRepository(
             // The converter threw: the server answered, and this build cannot
             // read what it said. Caught *before* the generic clause because a
             // SerializationException is a RuntimeException, so it used to land
-            // in `Unknown` - "something went wrong reaching Aura" - about a
+            // in `Unknown` - "something went wrong reaching Yuna" - about a
             // server that had been reached perfectly. Its message is dropped
             // rather than passed on: it quotes the JSON it choked on.
             AuraResult.Failed(AuraError.Incompatible("unreadable body"))
@@ -592,7 +592,7 @@ class AuraRepository(
     }
 
     /**
-     * Tell "Aura says no" apart from "Aura is not up yet".
+     * Tell "Yuna says no" apart from "Yuna is not up yet".
      *
      * Both arrive as 503. Aura itself only ever sends one - the screen
      * endpoints, when observation is switched off server-side - and it
@@ -612,7 +612,7 @@ class AuraRepository(
 
         return if (SCREEN_DISABLED in body) {
             AuraError.Unavailable(
-                "Screen observation is switched off on the Aura server."
+                "Screen observation is switched off on the Yuna server."
             )
         } else {
             AuraError.Waking

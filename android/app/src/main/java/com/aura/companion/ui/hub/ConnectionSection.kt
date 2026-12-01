@@ -70,14 +70,14 @@ fun ConnectionSection(
 
     HubSection(
         title = "Connection",
-        subtitle = "Where Aura lives and how this phone proves itself",
+        subtitle = "Where Yuna lives and how this phone proves itself",
         onBack = onBack,
     ) {
 
         SettingsSection(title = "Status") {
 
             StatusRow(
-                title = "Aura",
+                title = "Yuna",
                 value = when {
                     hub.connected -> "Connected"
                     state.serverUrl.isBlank() -> "Not set up"
@@ -144,7 +144,7 @@ fun ConnectionSection(
                     label = { Text("Server address") },
                     placeholder = { Text("https://aura.example.com") },
                     supportingText = {
-                        Text("The address your Aura is reachable at")
+                        Text("The address your Yuna is reachable at")
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
@@ -176,7 +176,7 @@ fun ConnectionSection(
                     onValueChange = viewModel::onTokenChanged,
                     label = { Text("Access token") },
                     supportingText = {
-                        Text("Set on the server. Without it, Aura will not answer.")
+                        Text("Set on the server. Without it, Yuna will not answer.")
                     },
                     singleLine = true,
                     // Masked until asked for. The token is the credential
@@ -233,7 +233,7 @@ fun ConnectionSection(
             Spacer(Modifier.height(12.dp))
             when (result) {
                 is TestResult.Success -> NoticeCard(
-                    text = "Aura ${result.version} answered, running " +
+                    text = "Yuna ${result.version} answered, running " +
                         "${result.provider}.",
                     tone = StatusTone.Good,
                 )

@@ -74,7 +74,7 @@ class ServerReachTest {
     }
 
     // ------------------------------------------------------------------
-    // Connected means "Aura answered", not "Aura is configurable"
+    // Connected means "Yuna answered", not "Yuna is configurable"
     // ------------------------------------------------------------------
 
     @Test
@@ -104,11 +104,11 @@ class ServerReachTest {
             settingsError = AuraError.NotSupported,
         )
 
-        // Not "Connect to Aura to change this" - the user is connected, and
+        // Not "Connect to Yuna to change this" - the user is connected, and
         // sending them to the connection screen would have them retype a
         // token that was accepted.
         assertEquals(
-            "This Aura server does not expose settings",
+            "This Yuna server does not expose settings",
             state.lockedReason("tools.enabled"),
         )
     }
@@ -163,7 +163,7 @@ class ServerReachTest {
 
         assertFalse(state.connected)
         assertEquals(
-            "Connect to Aura to change this",
+            "Connect to Yuna to change this",
             state.lockedReason("tools.enabled"),
         )
     }
@@ -217,7 +217,7 @@ class ServerReachTest {
 
         assertFalse(state.supports("voice.tts.volume"))
         assertEquals(
-            "This Aura server does not support this setting",
+            "This Yuna server does not support this setting",
             state.lockedReason("voice.tts.volume"),
         )
     }
@@ -241,7 +241,7 @@ class ServerReachTest {
     @Test
     fun `the closest reason wins when more than one applies`() {
 
-        // Unreachable *and* the path is unsupported. "Connect to Aura" is
+        // Unreachable *and* the path is unsupported. "Connect to Yuna" is
         // the actionable one; "does not support this setting" would be a
         // claim about a server we never reached.
         val state = state(
@@ -251,7 +251,7 @@ class ServerReachTest {
         )
 
         assertEquals(
-            "Connect to Aura to change this",
+            "Connect to Yuna to change this",
             state.lockedReason("voice.tts.volume"),
         )
     }

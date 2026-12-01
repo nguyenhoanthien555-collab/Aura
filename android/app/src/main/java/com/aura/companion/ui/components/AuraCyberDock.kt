@@ -83,8 +83,8 @@ fun AuraCyberDock(
                 .padding(horizontal = 14.dp, vertical = 6.dp)
                 .auraGlassBlur(
                     shape = shape,
-                    tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                    elevation = 6.dp,
+                    tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    elevation = 4.dp,
                 )
                 .clip(shape),
         ) {
@@ -140,12 +140,16 @@ private fun DockTabItem(
     val shape = RoundedCornerShape(20.dp)
 
     val contentColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
+        },
         label = "dockTabColor",
     )
 
     val backgroundAlpha by animateFloatAsState(
-        targetValue = if (selected) 0.16f else 0.0f,
+        targetValue = if (selected) 0.14f else 0.0f,
         label = "dockTabBgAlpha",
     )
 
@@ -198,18 +202,12 @@ private fun DockTabItem(
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        // Glowing indicator pill under selected tab
+        // Clean active indicator pill under selected tab
         Box(
             modifier = Modifier
-                .size(width = 16.dp, height = indicatorHeight)
+                .size(width = 18.dp, height = indicatorHeight)
                 .background(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                            MaterialTheme.colorScheme.tertiary,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                        )
-                    ),
+                    color = MaterialTheme.colorScheme.primary,
                     shape = CircleShape,
                 ),
         )

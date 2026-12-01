@@ -32,6 +32,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.text.font.FontWeight
+import com.aura.companion.ui.theme.auraBackgroundBrush
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -90,13 +93,18 @@ fun ChatScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 title = {
                     Column {
                         Text(
                             text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground,
                         )
                         ConnectionLabel(state.connection)
                     }
@@ -105,17 +113,39 @@ fun ChatScreen(
                     val context = androidx.compose.ui.platform.LocalContext.current
                     var menuExpanded by remember { mutableStateOf(false) }
 
-                    androidx.compose.material3.TextButton(onClick = {
-                        context.startActivity(android.content.Intent(context,
-                            com.aura.companion.voice.LiveDuplexCallActivity::class.java))
-                    }) { Text("Gọi Aura") }
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.75.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                        ),
+                        modifier = Modifier.padding(end = 2.dp),
+                        onClick = {
+                            context.startActivity(
+                                android.content.Intent(
+                                    context,
+                                    com.aura.companion.voice.LiveDuplexCallActivity::class.java,
+                                )
+                            )
+                        },
+                    ) {
+                        Text(
+                            text = "Gọi Yuna",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
 
                     // 1. Hands-Free (Walkie-talkie) Toggle
                     IconButton(onClick = viewModel::toggleHandsFreeMode) {
                         Icon(
                             imageVector = AuraIcons.Headset,
                             contentDescription = if (state.isHandsFreeMode) "Tắt chế độ rảnh tay" else "Bật chế độ rảnh tay",
-                            tint = if (state.isHandsFreeMode) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (state.isHandsFreeMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -124,7 +154,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = if (state.isTtsEnabled) AuraIcons.VolumeUp else AuraIcons.VolumeOff,
                             contentDescription = if (state.isTtsEnabled) "Tắt đọc giọng nói" else "Bật đọc giọng nói",
-                            tint = if (state.isTtsEnabled) Color(0xFF38BDF8) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (state.isTtsEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -176,7 +206,7 @@ fun ChatScreen(
                                             Uri.parse("package:${context.packageName}")
                                         ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                                         context.startActivity(intent)
-                                        Toast.makeText(context, "Vui lòng cấp quyền 'Hiển thị trên ứng dụng khác' cho Aura", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "Vui lòng cấp quyền 'Hiển thị trên ứng dụng khác' cho Yuna", Toast.LENGTH_LONG).show()
                                     } else {
                                         try {
                                             val intent = Intent(context, com.aura.companion.floating.FloatingChatService::class.java)
@@ -193,12 +223,12 @@ fun ChatScreen(
                             )
 
                             DropdownMenuItem(
-                                text = { Text("Báo thức Aura") },
+                                text = { Text("Báo thức Yuna") },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = AuraIcons.Alarm,
                                         contentDescription = null,
-                                        tint = Color(0xFFF59E0B),
+                                        tint = MaterialTheme.colorScheme.primary,
                                     )
                                 },
                                 onClick = {
@@ -232,6 +262,7 @@ fun ChatScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(auraBackgroundBrush())
                 .padding(padding)
                 .imePadding(),
         ) {
@@ -260,7 +291,7 @@ fun ChatScreen(
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     )
                     Text(
-                        text = state.scanStatusText.ifBlank { "Aura đang kết nối & nhận diện hệ thống..." },
+                        text = state.scanStatusText.ifBlank { "Yuna đang kết nối & nhận diện hệ thống..." },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -279,23 +310,23 @@ fun ChatScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                         .background(
-                            color = Color(0x2200E5FF),
-                            shape = RoundedCornerShape(8.dp)
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp)
                         )
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
                         imageVector = AuraIcons.Headset,
                         contentDescription = null,
-                        tint = Color(0xFF00E5FF),
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (state.isListening) "Đang lắng nghe bạn nói..." else if (state.isSpeaking) "Aura đang trả lời..." else "Chế độ rảnh tay (Hands-Free) sẵn sàng",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF00E5FF),
+                        text = if (state.isListening) "Đang lắng nghe bạn nói..." else if (state.isSpeaking) "Yuna đang trả lời..." else "Chế độ rảnh tay sẵn sàng",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f),
                     )
                     Text(

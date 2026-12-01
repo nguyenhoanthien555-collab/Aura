@@ -27,7 +27,7 @@ fun AuraSection(
     onBack: () -> Unit,
 ) {
     HubSection(
-        title = "Aura",
+        title = "Yuna",
         subtitle = "Status and connection",
         onBack = onBack,
         onRefresh = onRefresh,
@@ -157,7 +157,7 @@ fun AuraSection(
         if (server.health.inFallback) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Aura is answering from ${server.health.active} because " +
+                text = "Yuna is answering from ${server.health.active} because " +
                     "${server.health.chain.firstOrNull() ?: "the primary provider"} " +
                     "is not available. Check its API key under AI & Models.",
                 tone = StatusTone.Warning,
@@ -172,7 +172,7 @@ fun AuraSection(
         if (server.restartRequired) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Some saved settings need an Aura restart before they " +
+                text = "Some saved settings need an Yuna restart before they " +
                     "take effect. Restart it where it is deployed - the app " +
                     "cannot restart the server.",
                 tone = StatusTone.Warning,

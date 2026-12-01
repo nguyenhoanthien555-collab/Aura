@@ -13,7 +13,7 @@ import com.aura.companion.ui.components.StatusTone
  * from the boolean alone. Once `GET /api/health` had returned 200, *every*
  * subsequent settings failure - a refused token, a rate limit, a 500 from the
  * settings service, a read timeout, a payload this build cannot parse - was
- * rendered as the single sentence "This Aura server does not expose settings".
+ * rendered as the single sentence "This Yuna server does not expose settings".
  *
  * On a free-tier host that is reachable with no server bug at all: health
  * succeeds, the very next request meets a cold-start gateway error, and the
@@ -63,8 +63,8 @@ enum class SettingsAccess(
     /** Asked, not answered yet. Honest for the window between the two calls. */
     Loading(
         label = "Loading",
-        reason = "Waiting for Aura's settings",
-        headline = "Chat works. Reading Aura's settings",
+        reason = "Waiting for Yuna's settings",
+        headline = "Chat works. Reading Yuna's settings",
         tone = StatusTone.Neutral,
         retryable = true,
     ),
@@ -72,7 +72,7 @@ enum class SettingsAccess(
     /** Never asked: no server address, or nothing answered. */
     NotConnected(
         label = "Not reached",
-        reason = "Connect to Aura to change this",
+        reason = "Connect to Yuna to change this",
         headline = "",
         tone = StatusTone.Neutral,
     ),
@@ -86,7 +86,7 @@ enum class SettingsAccess(
      */
     NotExposed(
         label = "Not on this server",
-        reason = "This Aura server does not expose settings",
+        reason = "This Yuna server does not expose settings",
         headline = "Chat works. Settings unavailable on this server.",
         tone = StatusTone.Warning,
     ),
@@ -94,15 +94,15 @@ enum class SettingsAccess(
     /** 401 on settings specifically, though health accepted the same token. */
     AuthRequired(
         label = "Token refused",
-        reason = "Aura refused this token for settings",
-        headline = "Chat works. Aura refused this token for settings.",
+        reason = "Yuna refused this token for settings",
+        headline = "Chat works. Yuna refused this token for settings.",
         tone = StatusTone.Bad,
     ),
 
     /** 403: the token is recognised and not permitted here. */
     Forbidden(
         label = "Not permitted",
-        reason = "This token is not allowed to read Aura's settings",
+        reason = "This token is not allowed to read Yuna's settings",
         headline = "Chat works. This token may not read settings.",
         tone = StatusTone.Bad,
     ),
@@ -110,15 +110,15 @@ enum class SettingsAccess(
     /** 422. Aura read the request and refused it, in its own words. */
     Refused(
         label = "Refused",
-        reason = "Aura would not accept the settings request",
-        headline = "Chat works. Aura refused the settings request.",
+        reason = "Yuna would not accept the settings request",
+        headline = "Chat works. Yuna refused the settings request.",
         tone = StatusTone.Warning,
     ),
 
     /** 429. Nothing is broken; waiting is the whole fix. */
     RateLimited(
         label = "Rate limited",
-        reason = "Aura is receiving too many requests. Try again shortly",
+        reason = "Yuna is receiving too many requests. Try again shortly",
         headline = "Chat works. Settings are rate limited right now.",
         tone = StatusTone.Warning,
         retryable = true,
@@ -127,8 +127,8 @@ enum class SettingsAccess(
     /** 5xx from the settings service itself. The server, not the feature. */
     ServerError(
         label = "Server error",
-        reason = "Aura's settings service hit an error. Try again shortly",
-        headline = "Chat works. Aura's settings service is failing.",
+        reason = "Yuna's settings service hit an error. Try again shortly",
+        headline = "Chat works. Yuna's settings service is failing.",
         tone = StatusTone.Bad,
         retryable = true,
     ),
@@ -136,8 +136,8 @@ enum class SettingsAccess(
     /** A gateway error or a 503 with no Aura behind it yet. */
     Waking(
         label = "Starting up",
-        reason = "Aura is still starting up. Try again in a moment",
-        headline = "Chat works. Aura is still starting up.",
+        reason = "Yuna is still starting up. Try again in a moment",
+        headline = "Chat works. Yuna is still starting up.",
         tone = StatusTone.Neutral,
         retryable = true,
     ),
@@ -145,7 +145,7 @@ enum class SettingsAccess(
     /** The request itself did not complete: timeout, or no route. */
     Network(
         label = "No answer",
-        reason = "Aura's settings did not load over this connection",
+        reason = "Yuna's settings did not load over this connection",
         headline = "Chat works. Settings did not load over this connection.",
         tone = StatusTone.Warning,
         retryable = true,
@@ -160,9 +160,9 @@ enum class SettingsAccess(
      */
     Incompatible(
         label = "Incompatible",
-        reason = "This app could not read Aura's settings. " +
+        reason = "This app could not read Yuna's settings. " +
             "The app or the server may need updating",
-        headline = "Chat works. Aura's settings are in a form this app " +
+        headline = "Chat works. Yuna's settings are in a form this app " +
             "cannot read.",
         tone = StatusTone.Bad,
     ),
@@ -170,8 +170,8 @@ enum class SettingsAccess(
     /** Something failed and named no cause. Says exactly that, and no more. */
     Unexplained(
         label = "Unavailable",
-        reason = "Aura did not return its settings",
-        headline = "Chat works. Aura did not return its settings.",
+        reason = "Yuna did not return its settings",
+        headline = "Chat works. Yuna did not return its settings.",
         tone = StatusTone.Warning,
         retryable = true,
     );
@@ -198,7 +198,7 @@ fun settingsAccess(
     loaded -> SettingsAccess.Available
 
     // No failure recorded. Either nothing has been asked, or the failure that
-    // matters is the connection itself - and repeating "could not reach Aura"
+    // matters is the connection itself - and repeating "could not reach Yuna"
     // beside every row is noise the status line already carries.
     error == null ->
         if (connected) SettingsAccess.Loading else SettingsAccess.NotConnected
@@ -244,7 +244,7 @@ fun settingsBanner(access: SettingsAccess): String? = when (access) {
 
     else -> buildString {
         append(access.reason)
-        append(". The sections below are read-only until Aura's settings load.")
+        append(". The sections below are read-only until Yuna's settings load.")
         if (access.retryable) append(" Pull down to try again.")
         append(" Chat is unaffected.")
     }
@@ -266,7 +266,7 @@ fun settingsNotice(access: SettingsAccess): String? = when (access) {
     -> null
 
     SettingsAccess.NotExposed ->
-        "This Aura is running and answering chat, but its build does not " +
+        "This Yuna is running and answering chat, but its build does not " +
             "have the settings API this app uses. Update the deployment to " +
             "configure it from the phone. Nothing is wrong with the " +
             "connection or the token."

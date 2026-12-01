@@ -54,18 +54,15 @@ fun auraBackgroundBrush(): Brush {
 
     return Brush.verticalGradient(
         listOf(
-            scheme.primary.copy(alpha = 0.07f).compositeOn(scheme.background),
+            scheme.primary.copy(alpha = 0.045f).compositeOn(scheme.background),
             scheme.background,
-            scheme.secondary.copy(alpha = 0.04f).compositeOn(scheme.background),
+            scheme.surfaceContainerLow,
         )
     )
 }
 
 /**
- * The hero card behind Aura's name and status.
- *
- * Diagonal rather than vertical, because it sits under a two-line block of
- * text and a vertical gradient behind text reads as a banding artefact.
+ * The hero card behind Yuna's name and status.
  */
 @Composable
 fun auraHeroBrush(): Brush {
@@ -74,9 +71,9 @@ fun auraHeroBrush(): Brush {
 
     return Brush.linearGradient(
         listOf(
-            scheme.primary.copy(alpha = 0.18f),
-            scheme.primary.copy(alpha = 0.07f),
-            scheme.secondary.copy(alpha = 0.09f),
+            scheme.primary.copy(alpha = 0.14f),
+            scheme.primary.copy(alpha = 0.05f),
+            scheme.secondary.copy(alpha = 0.07f),
         )
     )
 }

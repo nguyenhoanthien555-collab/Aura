@@ -33,14 +33,14 @@ class ForegroundSyncService : Service() {
         if (!container.settings.current.isConfigured || !container.settings.current.syncEnabled) {
             stopSelf(); return START_NOT_STICKY
         }
-        val channel = NotificationChannel(CHANNEL, "Aura đồng bộ", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(CHANNEL, "Yuna đồng bộ", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, ForegroundSyncService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         startForeground(ID, NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Aura đang đồng bộ").setContentText("Giữ kết nối với Core đã cấu hình")
+            .setContentTitle("Yuna đang đồng bộ").setContentText("Giữ kết nối với Core đã cấu hình")
             .setContentIntent(open).setOngoing(true).addAction(0, "Dừng", stop).build())
         running.value = true
         if (!registered) {

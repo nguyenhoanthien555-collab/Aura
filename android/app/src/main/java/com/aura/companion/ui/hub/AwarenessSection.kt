@@ -59,7 +59,7 @@ fun AwarenessSection(
 
     HubSection(
         title = "Awareness",
-        subtitle = "What Aura can see of this phone",
+        subtitle = "What Yuna can see of this phone",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -77,7 +77,7 @@ fun AwarenessSection(
 
             ToggleRow(
                 title = "Screen observation",
-                subtitle = "Send what is on screen so Aura has context",
+                subtitle = "Send what is on screen so Yuna has context",
                 icon = AuraIcons.Vision,
                 checked = state.device.screenObservationEnabled,
                 onCheckedChange = viewModel::setScreenObservation,
@@ -103,7 +103,7 @@ fun AwarenessSection(
 
             ToggleRow(
                 title = "Device integration",
-                subtitle = "Allow Aura to run safe device queries (inventory, battery, network)",
+                subtitle = "Allow Yuna to run safe device queries (inventory, battery, network)",
                 icon = AuraIcons.DeviceMobile,
                 checked = state.device.deviceIntegrationEnabled,
                 onCheckedChange = viewModel::setDeviceIntegration,
@@ -118,16 +118,16 @@ fun AwarenessSection(
 
         SettingsSection(
             title = "Android permissions",
-            subtitle = "Granted by the system, not by Aura",
+            subtitle = "Granted by the system, not by Yuna",
         ) {
 
             SelectRow(
                 title = "Screen reading",
                 value = permissions.observerServiceEnabled.grantLabel(),
                 subtitle = if (permissions.observerServiceEnabled) {
-                    "Aura's observer service is enabled"
+                    "Yuna's observer service is enabled"
                 } else {
-                    "AURA setting is ON. Tap to grant Accessibility in Android settings."
+                    "YUNA setting is ON. Tap to grant Accessibility in Android settings."
                 },
                 icon = AuraIcons.DeviceMobile,
                 onClick = onOpenAccessibilitySettings,
@@ -139,7 +139,7 @@ fun AwarenessSection(
                 title = "Agent actions",
                 value = permissions.agentServiceEnabled.grantLabel(),
                 subtitle = if (permissions.agentServiceEnabled) {
-                    "Aura can tap and type on your behalf"
+                    "Yuna can tap and type on your behalf"
                 } else {
                     "Tap to grant Accessibility in Android settings."
                 },
@@ -153,7 +153,7 @@ fun AwarenessSection(
         ) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Screen observation is ON in AURA settings, but Android has not " +
+                text = "Screen observation is ON in YUNA settings, but Android has not " +
                     "granted the Accessibility permission yet, so nothing is being " +
                     "sent. Tap above to grant Accessibility in Android settings.",
                 tone = StatusTone.Warning,
@@ -166,12 +166,12 @@ fun AwarenessSection(
 
         SettingsSection(
             title = "On the server",
-            subtitle = "Applies to every device connected to this Aura",
+            subtitle = "Applies to every device connected to this Yuna",
         ) {
 
             ToggleRow(
                 title = "Accept screen context",
-                subtitle = "When off, Aura ignores screen updates from any device",
+                subtitle = "When off, Yuna ignores screen updates from any device",
                 icon = AuraIcons.Cloud,
                 checked = serverScreen.enabled,
                 pending = "server.screen.enabled" in state.pending,
@@ -189,7 +189,7 @@ fun AwarenessSection(
             // why this is a real slider and not a fake one.
             SliderRow(
                 title = "Minimum interval",
-                subtitle = "How long Aura waits before accepting another screen update",
+                subtitle = "How long Yuna waits before accepting another screen update",
                 value = serverScreen.minInterval.toFloat(),
                 range = 1f..60f,
                 steps = 58,
@@ -209,7 +209,7 @@ fun AwarenessSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Aura reads the screen only while the app that owns it is in " +
+            text = "Yuna reads the screen only while the app that owns it is in " +
                 "the foreground and observation is on. It is never recorded, and " +
                 "turning the switch off stops it immediately.",
             tone = StatusTone.Neutral,

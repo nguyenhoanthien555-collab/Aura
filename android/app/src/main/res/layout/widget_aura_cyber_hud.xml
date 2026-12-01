@@ -20,7 +20,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:letterSpacing="0.05"
-            android:text="◈ AURA CORE"
+            android:text="◈ YUNA CORE"
             android:textColor="#00E5FF"
             android:textSize="12sp"
             android:textStyle="bold" />

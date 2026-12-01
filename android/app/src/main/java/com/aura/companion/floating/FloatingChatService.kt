@@ -283,7 +283,7 @@ class FloatingChatService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         }
 
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Aura")
+            .setContentTitle("Yuna")
             .setContentText("Chat bubble is active")
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
@@ -373,7 +373,7 @@ fun MiniChatUI(viewModel: com.aura.companion.ui.chat.ChatViewModel, onClose: () 
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     androidx.compose.material3.Text(
-                        "AURA CYBER CHAT",
+                        "YUNA CYBER CHAT",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color(0xFF00E5FF)
                     )
@@ -430,7 +430,7 @@ fun FloatingBubbleUI(
     ) {
         Icon(
             imageVector = AuraIcons.ChatBubble,
-            contentDescription = "Aura",
+            contentDescription = "Yuna",
             tint = Color(0xFF00E5FF),
             modifier = Modifier.size(26.dp)
         )

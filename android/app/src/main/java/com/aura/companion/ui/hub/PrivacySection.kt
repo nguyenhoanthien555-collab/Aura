@@ -34,7 +34,7 @@ import com.aura.companion.ui.components.ToggleRow
  *
  * WHAT IS DELIBERATELY MISSING
  * ----------------------------
- * There is no "delete everything Aura remembers" button, because there is
+ * There is no "delete everything Yuna remembers" button, because there is
  * no endpoint behind it. `DELETE /api/sessions/{id}` exists but, as
  * `server/session.py` says itself, a session is metadata only - the
  * conversation lives in `memory/`, so a button wired to it would report
@@ -55,7 +55,7 @@ fun PrivacySection(
 
     HubSection(
         title = "Privacy",
-        subtitle = "What leaves this phone, and what Aura keeps",
+        subtitle = "What leaves this phone, and what Yuna keeps",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -64,12 +64,12 @@ fun PrivacySection(
 
         SettingsSection(
             title = "What this phone sends",
-            subtitle = "Stored on the phone. Nothing here is sent to Aura.",
+            subtitle = "Stored on the phone. Nothing here is sent to Yuna.",
         ) {
 
             ToggleRow(
                 title = "Screen text",
-                subtitle = "What is on screen, as text, so Aura has context",
+                subtitle = "What is on screen, as text, so Yuna has context",
                 icon = AuraIcons.Vision,
                 checked = device.screenObservationEnabled,
                 onCheckedChange = viewModel::setScreenObservation,
@@ -96,11 +96,11 @@ fun PrivacySection(
             Spacer(Modifier.height(12.dp))
             NoticeCard(
                 text = if (device.uploadScreenshots) {
-                    "Aura receives both the text on your screen and the images " +
+                    "Yuna receives both the text on your screen and the images " +
                         "themselves, while the app you are using is in the " +
                         "foreground. Turning either switch off stops it at once."
                 } else {
-                    "Aura receives the text on your screen while the app you are " +
+                    "Yuna receives the text on your screen while the app you are " +
                         "using is in the foreground. No images are sent."
                 },
                 tone = StatusTone.Neutral,
@@ -109,7 +109,7 @@ fun PrivacySection(
 
         SettingsSection(
             title = "How it travels",
-            subtitle = "Between this phone and your Aura",
+            subtitle = "Between this phone and your Yuna",
         ) {
 
             StatusRow(
@@ -161,14 +161,14 @@ fun PrivacySection(
             StatusRow(
                 title = "Your conversation",
                 value = "Not stored here",
-                subtitle = "Messages live on the Aura server, not in this app",
+                subtitle = "Messages live on the Yuna server, not in this app",
                 icon = AuraIcons.ChatBubble,
             )
         }
 
         SettingsSection(
             title = "Kept on the server",
-            subtitle = "Where Aura runs, not on this phone",
+            subtitle = "Where Yuna runs, not on this phone",
         ) {
 
             StatusRow(
@@ -199,10 +199,10 @@ fun PrivacySection(
             RowDivider()
 
             StatusRow(
-                title = "What Aura remembers",
+                title = "What Yuna remembers",
                 value = if (server.config.memory.pipeline) "On" else "Off",
                 subtitle = "Conversations and what it has learned about you, " +
-                    "held where Aura is deployed",
+                    "held where Yuna is deployed",
                 icon = AuraIcons.Memory,
                 tone = if (server.config.memory.pipeline) {
                     StatusTone.Good
@@ -246,10 +246,10 @@ fun PrivacySection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Turning memory off stops Aura learning anything new, but it " +
-                "does not erase what it already has - no part of Aura exposes a " +
+            text = "Turning memory off stops Yuna learning anything new, but it " +
+                "does not erase what it already has - no part of Yuna exposes a " +
                 "way to do that over the network, so this app cannot offer one. " +
-                "It is deleted where Aura is deployed.",
+                "It is deleted where Yuna is deployed.",
             tone = StatusTone.Neutral,
         )
 

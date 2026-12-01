@@ -133,7 +133,7 @@ class NotificationWorker(
         )
 
         val remoteInput = androidx.core.app.RemoteInput.Builder(DirectReplyReceiver.KEY_TEXT_REPLY)
-            .setLabel("Trả lời Aura...")
+            .setLabel("Trả lời Yuna...")
             .build()
 
         val replyAction = NotificationCompat.Action.Builder(

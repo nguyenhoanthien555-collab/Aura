@@ -96,37 +96,33 @@ fun AuraCyberCoreCapsule(
     val isConnecting = state.connection is ConnectionState.Connecting || state.connection is ConnectionState.WakingUp
 
     val statusColor = when {
-        isConnected -> Color(0xFF10B981) // Cyber Emerald
-        isConnecting -> Color(0xFFF59E0B) // Cyber Amber
-        else -> Color(0xFFEF4444) // Cyber Red
+        isConnected -> MaterialTheme.colorScheme.tertiary
+        isConnecting -> Color(0xFFD97706)
+        else -> MaterialTheme.colorScheme.error
     }
 
-    val capsuleShape = RoundedCornerShape(16.dp)
-    val borderGradient = Brush.horizontalGradient(
-        colors = listOf(
-            Color(0xFF8B5CF6).copy(alpha = 0.35f), // Neon Violet
-            Color(0xFF06B6D4).copy(alpha = 0.35f), // Neon Cyan
-        )
-    )
+    val capsuleShape = RoundedCornerShape(20.dp)
 
-    Box(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 3.dp)
-            .clip(capsuleShape)
-            .border(0.75.dp, borderGradient, capsuleShape)
-            .auraGlassBlur(
-                shape = capsuleShape,
-                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.60f),
-            )
-            .clickable { showSheet = true }
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        shape = capsuleShape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant,
+        ),
+        tonalElevation = 1.dp,
+        onClick = { showSheet = true },
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            // Mini Pulsing Cyber Core
+            // Mini Pulsing Yuna Core
             Box(
                 modifier = Modifier
                     .size(24.dp)
@@ -140,24 +136,26 @@ fun AuraCyberCoreCapsule(
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF8B5CF6).copy(alpha = glowAlpha * 0.7f),
-                                    Color(0xFF06B6D4).copy(alpha = glowAlpha * 0.3f),
+                                    MaterialTheme.colorScheme.primary.copy(alpha = glowAlpha * 0.45f),
                                     Color.Transparent,
                                 )
                             )
                         )
                 )
                 Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = Color(0xFF1E1B4B).copy(alpha = 0.9f),
-                    border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFF8B5CF6).copy(alpha = 0.8f)),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = androidx.compose.foundation.BorderStroke(
+                        0.75.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                    ),
                     modifier = Modifier.size(18.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = AuraIcons.Brain,
-                            contentDescription = "Aura Core",
-                            tint = Color(0xFFC084FC),
+                            imageVector = AuraIcons.Spark,
+                            contentDescription = "Yuna Core",
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(11.dp),
                         )
                     }
@@ -166,16 +164,16 @@ fun AuraCyberCoreCapsule(
 
             Spacer(Modifier.width(8.dp))
 
-            // Brand & Status Dot
+            // Brand & Status Dot (adaptive high contrast in both Light and Dark)
             Text(
-                text = "AURA",
+                text = "YUNA",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.0.sp,
+                    letterSpacing = 1.1.sp,
                     fontSize = 11.sp,
                 ),
-                color = Color(0xFFE0E7FF),
+                color = MaterialTheme.colorScheme.onSurface,
             )
 
             Spacer(Modifier.width(6.dp))
@@ -187,7 +185,7 @@ fun AuraCyberCoreCapsule(
                     .background(statusColor)
             )
 
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(6.dp))
 
             when (val c = state.connection) {
                 is ConnectionState.Connected -> {
@@ -199,13 +197,7 @@ fun AuraCyberCoreCapsule(
                         provider.contains("claude", ignoreCase = true) -> AuraIcons.Claude
                         else -> AuraIcons.Brain
                     }
-                    val providerTint = when {
-                        provider.contains("chatgpt", ignoreCase = true) -> Color(0xFF10A37F)
-                        provider.contains("gemini", ignoreCase = true) -> Color(0xFF38BDF8)
-                        provider.contains("openrouter", ignoreCase = true) -> Color(0xFF818CF8)
-                        provider.contains("claude", ignoreCase = true) -> Color(0xFFD97706)
-                        else -> Color(0xFFC084FC)
-                    }
+                    val providerTint = MaterialTheme.colorScheme.primary
                     if (state.isSending) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -297,7 +289,7 @@ fun AuraCyberCoreCapsule(
             CyberMiniBadge(
                 icon = hostIcon,
                 text = hostLabel,
-                tint = Color(0xFF38BDF8),
+                tint = MaterialTheme.colorScheme.secondary,
             )
 
             Spacer(Modifier.width(5.dp))
@@ -307,7 +299,7 @@ fun AuraCyberCoreCapsule(
             CyberMiniBadge(
                 icon = AuraIcons.DeviceMobile,
                 text = phoneLabel,
-                tint = Color(0xFF34D399),
+                tint = MaterialTheme.colorScheme.tertiary,
             )
 
             Spacer(Modifier.width(4.dp))
@@ -384,7 +376,7 @@ fun DualDeviceTelemetrySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0F0E17),
+        containerColor = MaterialTheme.colorScheme.surface,
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -392,7 +384,7 @@ fun DualDeviceTelemetrySheet(
                     .width(40.dp)
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF475569))
+                    .background(MaterialTheme.colorScheme.outline)
             )
         },
     ) {
@@ -417,18 +409,18 @@ fun DualDeviceTelemetrySheet(
                     Icon(
                         imageVector = AuraIcons.MonitorHeart,
                         contentDescription = null,
-                        tint = Color(0xFF38BDF8),
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "TRẠNG THÁI HỆ THỐNG",
+                        text = "TRẠNG THÁI HỆ THỐNG YUNA",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             letterSpacing = 0.5.sp,
                         ),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                     )
                 }
@@ -436,11 +428,11 @@ fun DualDeviceTelemetrySheet(
                 Button(
                     onClick = onRefresh,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1E293B),
-                        contentColor = Color(0xFF38BDF8),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Icon(
                         imageVector = AuraIcons.Sync,
@@ -487,26 +479,23 @@ fun HostHardwareCard(
 
     val hostTitle = when {
         host != null && host.model.isNotBlank() && host.model != "Standard PC" -> host.model
-        isWindows -> "MÁY TÍNH LAPTOP (HOST)"
-        isLinux -> "MÁY CHỦ CLOUD (RENDER.COM)"
-        else -> "MÁY CHỦ AURA"
+        isWindows -> "MÁY TÍNH HOST (PC)"
+        isLinux -> "MÁY CHỦ CLOUD"
+        else -> "MÁY CHỦ YUNA"
     }
 
     val hostBadge = when {
         host != null && host.os.isNotBlank() -> host.os
         isWindows -> "Windows PC"
-        else -> "Render Cloud / Linux"
+        else -> "Cloud / Linux"
     }
 
-    val hostIcon = when {
-        isWindows -> AuraIcons.Laptop
-        else -> AuraIcons.Cloud
-    }
+    val hostIcon = if (isWindows) AuraIcons.Laptop else AuraIcons.Cloud
 
     Surface(
         shape = cardShape,
-        color = Color(0xFF131224),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.3f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -526,14 +515,14 @@ fun HostHardwareCard(
                     Icon(
                         imageVector = hostIcon,
                         contentDescription = null,
-                        tint = Color(0xFF38BDF8),
+                        tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = hostTitle,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -542,24 +531,27 @@ fun HostHardwareCard(
                 Spacer(Modifier.width(8.dp))
 
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF0369A1).copy(alpha = 0.25f),
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFF38BDF8)),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = androidx.compose.foundation.BorderStroke(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f),
+                    ),
                 ) {
                     Text(
                         text = hostBadge,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = Color(0xFF7DD3FC),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
             }
 
             if (host == null) {
                 Text(
-                    text = "Đang kết nối telemetry máy chủ Aura (Render Cloud / Host)...",
+                    text = "Đang kết nối telemetry máy chủ Yuna...",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 // CPU Gauge
@@ -567,7 +559,7 @@ fun HostHardwareCard(
                     label = "CPU (${if (host.cpuName.isNotBlank()) host.cpuName else "${host.cpuCores} cores"})",
                     value = "${host.cpuPercent.toInt()}%",
                     progress = (host.cpuPercent / 100.0).toFloat().coerceIn(0f, 1f),
-                    barColor = Color(0xFF38BDF8),
+                    barColor = MaterialTheme.colorScheme.secondary,
                 )
 
                 // RAM Gauge
@@ -577,7 +569,7 @@ fun HostHardwareCard(
                     label = "Bộ nhớ RAM ($ramUsed GB / $ramTotal GB)",
                     value = "${host.ramUsedPercent.toInt()}%",
                     progress = (host.ramUsedPercent / 100.0).toFloat().coerceIn(0f, 1f),
-                    barColor = Color(0xFFA855F7),
+                    barColor = MaterialTheme.colorScheme.primary,
                 )
 
                 // Storage Gauge
@@ -587,7 +579,7 @@ fun HostHardwareCard(
                     label = "Ổ đĩa lưu trữ ($storageUsedGb GB / $storageTotalGb GB)",
                     value = "${host.storageUsedPercent.toInt()}%",
                     progress = (host.storageUsedPercent / 100.0).toFloat().coerceIn(0f, 1f),
-                    barColor = Color(0xFF10B981),
+                    barColor = MaterialTheme.colorScheme.tertiary,
                 )
 
                 // GPUs or Cloud Compute
@@ -596,14 +588,14 @@ fun HostHardwareCard(
                         Icon(
                             imageVector = AuraIcons.Cpu,
                             contentDescription = null,
-                            tint = Color(0xFFF472B6),
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = host.gpus.joinToString(separator = ", "),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            color = Color(0xFFCBD5E1),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -613,14 +605,14 @@ fun HostHardwareCard(
                         Icon(
                             imageVector = AuraIcons.Cpu,
                             contentDescription = null,
-                            tint = Color(0xFF818CF8),
+                            tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Điện toán: Container Cloud vCPU",
+                            text = "Điện toán: Host / Container vCPU",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            color = Color(0xFFCBD5E1),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -632,14 +624,14 @@ fun HostHardwareCard(
                         Icon(
                             imageVector = AuraIcons.BatteryCharging,
                             contentDescription = null,
-                            tint = Color(0xFFFBBF24),
+                            tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = "Pin thiết bị: ${bat.percent.toInt()}% (${if (bat.powerPlugged) "Đang cắm nguồn" else "Đang dùng pin"})",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            color = Color(0xFFCBD5E1),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 } else {
@@ -647,14 +639,14 @@ fun HostHardwareCard(
                         Icon(
                             imageVector = AuraIcons.Bolt,
                             contentDescription = null,
-                            tint = Color(0xFF38BDF8),
+                            tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Nguồn điện: Datacenter Server (Hoạt động 24/7)",
+                            text = "Nguồn điện: Kết nối trực tiếp (24/7)",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            color = Color(0xFFCBD5E1),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -675,8 +667,8 @@ fun PhoneHardwareCard(
 
     Surface(
         shape = cardShape,
-        color = Color(0xFF131224),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.3f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -693,27 +685,30 @@ fun PhoneHardwareCard(
                     Icon(
                         imageVector = AuraIcons.DeviceMobile,
                         contentDescription = null,
-                        tint = Color(0xFF34D399),
+                        tint = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (phone != null) "${phone.manufacturer} ${phone.model}" else "ĐIỆN THOẠI ANDROID",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF065F46).copy(alpha = 0.25f),
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFF34D399)),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    border = androidx.compose.foundation.BorderStroke(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f),
+                    ),
                 ) {
                     Text(
-                        text = phone?.androidVersion ?: "Android 13",
+                        text = phone?.androidVersion ?: "Android",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = Color(0xFF6EE7B7),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -722,15 +717,15 @@ fun PhoneHardwareCard(
                 Text(
                     text = "Đang thu thập thông số điện thoại...",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 // Battery Gauge
                 MetricGaugeBar(
-                    label = "Mức pin điện thoại (${if (phone.isCharging) "Đang sạc nhanh ⚡" else "Đang sử dụng"})",
+                    label = "Mức pin điện thoại (${if (phone.isCharging) "Đang sạc ⚡" else "Đang sử dụng"})",
                     value = "${phone.batteryPercent}%",
                     progress = (phone.batteryPercent / 100f).coerceIn(0f, 1f),
-                    barColor = if (phone.batteryPercent > 20) Color(0xFF34D399) else Color(0xFFEF4444),
+                    barColor = if (phone.batteryPercent > 20) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
                 )
 
                 // Network & Ping Row
@@ -743,22 +738,22 @@ fun PhoneHardwareCard(
                         Icon(
                             imageVector = AuraIcons.WifiTethering,
                             contentDescription = null,
-                            tint = Color(0xFF38BDF8),
+                            tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = "Kết nối: ${phone.networkType}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFCBD5E1),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
                     // Ping badge
                     val pingColor = when {
-                        pingMs < 60 -> Color(0xFF34D399)
-                        pingMs < 200 -> Color(0xFFFBBF24)
-                        else -> Color(0xFFEF4444)
+                        pingMs < 150 -> MaterialTheme.colorScheme.tertiary
+                        pingMs < 600 -> Color(0xFFD97706)
+                        else -> MaterialTheme.colorScheme.error
                     }
                     Text(
                         text = "Độ trễ: ${pingMs}ms",
@@ -775,7 +770,7 @@ fun PhoneHardwareCard(
 }
 
 /**
- * Aura AI Engine and Knowledge Card.
+ * Yuna AI Engine and Knowledge Card.
  */
 @Composable
 fun AuraEngineCard(
@@ -786,8 +781,8 @@ fun AuraEngineCard(
 
     Surface(
         shape = cardShape,
-        color = Color(0xFF131224),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.3f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -798,30 +793,30 @@ fun AuraEngineCard(
                 Icon(
                     imageVector = AuraIcons.Spark,
                     contentDescription = null,
-                    tint = Color(0xFFA855F7),
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "AURA INTELLIGENCE & TRI THỨC",
+                    text = "YUNA BRAIN & TRI THỨC",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
 
             val provider = when (connection) {
                 is ConnectionState.Connected -> connection.provider
-                else -> "Cloud AI"
+                else -> "Offline / Local"
             }
             Text(
-                text = "Mô hình ngôn ngữ: $provider",
+                text = "Mô hình xử lý: $provider",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFCBD5E1),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "Bộ nhớ thực thể: Kết nối bền vững (Durable SQLite Graph)",
+                text = "Bộ nhớ thực thể: Rust Hybrid SQLx + FTS5",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFCBD5E1),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -845,7 +840,7 @@ fun MetricGaugeBar(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                color = Color(0xFF94A3B8),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 text = value,
@@ -863,7 +858,7 @@ fun MetricGaugeBar(
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp)),
             color = barColor,
-            trackColor = Color(0xFF1E293B),
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
         )
     }
 }

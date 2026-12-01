@@ -36,7 +36,7 @@ class AuraAlarmReceiver : BroadcastReceiver() {
 
             ACTION_TRIGGER -> {
                 val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: ""
-                val label = intent.getStringExtra(EXTRA_ALARM_LABEL) ?: "Báo thức Aura"
+                val label = intent.getStringExtra(EXTRA_ALARM_LABEL) ?: "Báo thức Yuna"
                 triggerAlarmWakeup(context, alarmId, label)
                 rescheduleRepeatingAlarm(store, scheduler, alarmId)
             }
@@ -102,7 +102,7 @@ class AuraAlarmReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("⏰ $label")
-            .setContentText("Aura đang gọi cậu thức dậy nè...")
+            .setContentText("Yuna đang gọi cậu thức dậy nè...")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -137,10 +137,10 @@ class AuraAlarmReceiver : BroadcastReceiver() {
             if (notificationManager.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "Aura Báo Thức",
+                    "Yuna Báo Thức",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Thông báo báo thức toàn màn hình chuẩn xác của Aura"
+                    description = "Thông báo báo thức toàn màn hình chuẩn xác của Yuna"
                     setSound(null, null) // Audio handled by AlarmAudioPlayer
                     enableVibration(true)
                     lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC

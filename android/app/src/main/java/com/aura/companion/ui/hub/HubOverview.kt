@@ -87,7 +87,7 @@ fun hubHeadline(state: HubUiState): HubHeadline {
         state.connected -> HubHeadline(
             title = "Connected",
             detail = if (provider.isBlank()) {
-                "Aura is ready"
+                "Yuna is ready"
             } else {
                 "$provider is answering"
             },
@@ -96,7 +96,7 @@ fun hubHeadline(state: HubUiState): HubHeadline {
 
         state.loading -> HubHeadline(
             title = "Connecting…",
-            detail = "Asking Aura how it is",
+            detail = "Asking Yuna how it is",
             tone = StatusTone.Neutral,
             busy = true,
         )
@@ -118,7 +118,7 @@ fun hubHeadline(state: HubUiState): HubHeadline {
 
         else -> HubHeadline(
             title = "Disconnected",
-            detail = state.error ?: "Could not reach Aura at that address",
+            detail = state.error ?: "Could not reach Yuna at that address",
             tone = StatusTone.Bad,
         )
     }
@@ -303,12 +303,12 @@ fun hubBanner(state: HubUiState): HubBanner? {
 
         !state.connected && !state.loading -> HubBanner(
             text = state.error
-                ?: "Could not reach Aura. Check the server address, or try again.",
+                ?: "Could not reach Yuna. Check the server address, or try again.",
             tone = StatusTone.Bad,
         )
 
         server.restartRequired -> HubBanner(
-            text = "Some changes are saved but need an Aura restart to take effect.",
+            text = "Some changes are saved but need an Yuna restart to take effect.",
             tone = StatusTone.Warning,
         )
 

@@ -1,3 +1,7 @@
+## 2026-12-01 22:08 — Android Mobile UI Redesigned & Branded as Yuna (Light + Dark Verified)
+
+Completed full UI/UX redesign of the Android mobile companion app (`54` modified files across `android/app/src/`) with adaptive **Warm Silk & Terracotta** (Light) / **Obsidian & Ember** (Dark) design tokens and synchronized all user-visible strings from `Aura` to **Yuna** (preserving `com.aura.companion` package, `'Aura ơi'` Vosk wake-word matching, and `Aura-VL-2B-Q8_0.gguf` model filename). Resolved Light Mode `SettingsCard` dark-on-dark contrast, `AuraCyberCore` white-on-light text, `MemorySection` violet pill holdovers, `AlarmSection` dark neon cards, and fake Hub stat placeholders. Verified **584/584** Android JVM tests (`58` suites) and live interactive Light + Dark UI in Orca Mobile Emulator (`Yuna_API35`) connected to `:8012` `yuna-transport.exe` + `Qwen3-4B`.
+
 ## 2026-12-01 21:08 — Live Orca Android Emulator E2E Verified (`Yuna_API35`)
 
 End-to-end Android -> Rust `yuna-transport` Hybrid (`:8012`) -> `yuna-brain` + `yuna-agent` + FastAPI (`:8000`) -> local `Qwen3-4B` (`:8088`, `--reasoning off`) verified live inside Orca Mobile Emulator (`Yuna_API35`). Rebuilt `app-debug.apk` from merged `HEAD` after fixing `HubScreen.kt` missing `ClaudeTerracottaTint` import, `AuraApplication.isOnline()` loopback connectivity, and `MainActivity.kt` tab connection refresh; **584/584** Android JVM tests pass.

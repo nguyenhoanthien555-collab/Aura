@@ -1,5 +1,19 @@
 # Progress
 
+## 2026-12-01 22:08 — Android Mobile UI/UX Redesign, Full Yuna Branding Sync & Dual-Theme Visual Verification
+
+- **Adaptive Warm Silk & Obsidian Theme (`Color.kt`, `Theme.kt`, `AuraSurfaces.kt`, `SettingsComponents.kt`, `AuraCyberDock.kt`)**:
+  - Replaced neon violet/slate dark-only styling with cohesive Light (**Warm Silk & Terracotta**: `#FAF8F4` canvas, `#FFFFFF` elevated surfaces, `#C24E2A` terracotta accent, `#1A1715` charcoal text) and Dark (**Obsidian & Ember**: `#121110` canvas, `#1B1917` elevated surfaces, `#E07A57` ember accent, `#F5F2EB` warm ivory text) palettes.
+  - Fixed the Light Mode `SettingsCard` contrast defect (`surface` + `1.dp` `outlineVariant`), `AuraCyberDock` pill contrast (`alpha = 0.96f` container, `0.88f` inactive tint), `MemorySection` hardcoded violet pills, and `AlarmSection` hardcoded dark neon cards/dialogs so all 4 bottom-dock tabs render consistently in Light and Dark Mode.
+- **Yuna Chat, Telemetry & Hub Screens (`ChatScreen.kt`, `ChatComponents.kt`, `AuraCyberCore.kt`, `HubScreen.kt`)**:
+  - Updated `AuraCyberCore` telemetry capsule (`YUNA` monogram in `onSurface` fixing invisible white-on-light text), `MessageBubble` (`primary`/`onPrimary` user pill + crisp bordered `YUNA` reply card), floating `RoundedCornerShape(26.dp)` composer, `AuraActionDrawer`, and `EmptyConversation`.
+  - Refactored `HubScreen.kt` to remove synthetic `11 CORES` / `GPT-5.6 LUNA` / `VAULT 14` / `Thought for 12 seconds` placeholders, replacing them with real `Calendar.HOUR_OF_DAY` greetings, live connection & LLM provider status pills, and Vietnamese section labels (`HUB_GROUPS`).
+- **Complete App Branding Synchronization (`Aura` -> `Yuna`)**:
+  - Updated `strings.xml` (`app_name=Yuna`, composer/connection/empty/accessibility/shortcut labels), `widget_aura_cyber_hud.xml` (`YUNA CORE`), and user-visible copy across 40+ Kotlin files (`alarm/*`, `data/*`, `floating/*`, `notifications/*`, `screen/*`, `service/*`, `sync/*`, `ui/*`, `voice/*`, `work/*`) plus corresponding assertions in `HubViewModelTest.kt`, `ServerReachTest.kt`, and `SettingsAccessTest.kt`, while preserving `com.aura.companion`, Vosk `'Aura ơi'` wake-word acoustic compatibility, and `Aura-VL-2B-Q8_0.gguf`.
+- **Verification**:
+  - `:app:testDebugUnitTest :app:assembleDebug`: `BUILD SUCCESSFUL` (`files=58 tests=584 failures=0 errors=0 skipped=0`).
+  - Live Orca Emulator (`emulator-5554`, `Yuna_API35`): inspected Light & Dark screenshots of Chat (`EmptyConversation`, live Qwen3-4B conversation via `:8012`), Action Drawer, Telemetry Sheet, Alarm, Memory, and Hub/Settings cards with `0` `FATAL EXCEPTION` entries in `logcat`.
+
 ## 2026-12-01 21:08 — Live End-to-End Verification in Orca Android Emulator (`Yuna_API35`) & Companion Fixes
 
 - **Full Live Stack Run**: Booted & attached `Yuna_API35` (Android 15, Pixel 7) inside Orca's Mobile Emulator (`emulator-5554`), wired via `adb reverse tcp:8012 tcp:8012` to Unified Rust-First Hybrid runtime (`yuna-transport.exe` 0.1.0 at `:8012`), bridging to isolated FastAPI `:8000` (`AURA_SERVER_AUTH_TOKEN`) and local `Qwen3-4B-Q4_K_M` (`llama-server.exe` `:8088` with `--reasoning off --no-ui`).

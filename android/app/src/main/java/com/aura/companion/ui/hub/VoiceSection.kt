@@ -60,7 +60,7 @@ fun VoiceSection(
 
     HubSection(
         title = "Voice",
-        subtitle = "Speaking and listening, on the Aura host",
+        subtitle = "Speaking and listening, on the Yuna host",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -68,7 +68,7 @@ fun VoiceSection(
         AnimatedNotice(text = state.notice?.text, tone = state.notice.tone())
 
         NoticeCard(
-            text = "Voice runs where Aura runs. If your Aura is deployed to a " +
+            text = "Voice runs where Yuna runs. If your Yuna is deployed to a " +
                 "server, turning these on will not make this phone speak or " +
                 "listen - there is no phone-side voice in this app.",
             tone = StatusTone.Neutral,
@@ -79,12 +79,12 @@ fun VoiceSection(
 
         SettingsSection(
             title = "Speech output",
-            subtitle = "Aura reading its replies aloud",
+            subtitle = "Yuna reading its replies aloud",
         ) {
 
             ToggleRow(
                 title = "Text to speech",
-                subtitle = "Needs a restart of Aura to change",
+                subtitle = "Needs a restart of Yuna to change",
                 icon = AuraIcons.VolumeUp,
                 checked = voice.tts.enabled,
                 pending = "voice.tts.enabled" in state.pending,
@@ -108,7 +108,7 @@ fun VoiceSection(
             SelectRow(
                 title = "Voice",
                 value = voice.tts.voice.ifBlank { "Engine default" },
-                subtitle = "Takes effect on the next reply Aura speaks",
+                subtitle = "Takes effect on the next reply Yuna speaks",
                 icon = AuraIcons.Voice,
                 lockedReason = state.lockedReason("voice.tts.voice"),
                 onClick = { editing = VoiceField.Name },
@@ -142,12 +142,12 @@ fun VoiceSection(
 
         SettingsSection(
             title = "Speech input",
-            subtitle = "Aura listening through the host's microphone",
+            subtitle = "Yuna listening through the host's microphone",
         ) {
 
             ToggleRow(
                 title = "Speech to text",
-                subtitle = "Needs a restart of Aura to change",
+                subtitle = "Needs a restart of Yuna to change",
                 icon = AuraIcons.Mic,
                 checked = voice.stt.enabled,
                 pending = "voice.stt.enabled" in state.pending,
@@ -160,7 +160,7 @@ fun VoiceSection(
             StatusRow(
                 title = "Engine",
                 value = voice.stt.provider.ifBlank { "—" },
-                subtitle = "Chosen where Aura is deployed",
+                subtitle = "Chosen where Yuna is deployed",
                 icon = AuraIcons.Voice,
                 tone = if (voice.stt.enabled) StatusTone.Good else StatusTone.Neutral,
             )
@@ -169,7 +169,7 @@ fun VoiceSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Aura falls back to a silent mock when a host has no speakers, " +
+            text = "Yuna falls back to a silent mock when a host has no speakers, " +
                 "no microphone or no model, so these can be on without " +
                 "anything breaking. The engine shown above is what it settled " +
                 "on at startup.",
@@ -191,7 +191,7 @@ fun VoiceSection(
             labels = { name ->
                 when (name) {
                     "auto" -> "Automatic - best available on the host"
-                    "edge" -> "Edge - Aura's own voice, needs a network call"
+                    "edge" -> "Edge - Yuna's own voice, needs a network call"
                     "sapi" -> "Windows SAPI"
                     "pyttsx3" -> "pyttsx3"
                     else -> "Silent mock"

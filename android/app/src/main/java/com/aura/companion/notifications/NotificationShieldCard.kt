@@ -45,7 +45,7 @@ fun NotificationShieldCard() {
             if (readoutRunning) context.stopService(Intent(context, MessageReadoutService::class.java))
             else if (!NotificationReplyBridge.allowed(context)) serviceError = "Bật quyền notification và chia sẻ nội dung trước."
             else runCatching { androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, MessageReadoutService::class.java)) }
-                .onFailure { serviceError = "Android chưa cho phép bắt đầu đọc tin. Thử lại khi Aura đang mở." }
+                .onFailure { serviceError = "Android chưa cho phép bắt đầu đọc tin. Thử lại khi Yuna đang mở." }
         }) { Text(if (readoutRunning) "Dừng đọc tin qua tai nghe" else "Bật đọc tin mới qua tai nghe") }
         Row {
             Switch(checked = readLocked, onCheckedChange = { readLocked = it

@@ -136,9 +136,10 @@ fun MemorySection(
             tabs.forEachIndexed { index, (label, icon) ->
                 val isSelected = memState.selectedTab == index
                 val pillShape = RoundedCornerShape(14.dp)
-                val tintColor = if (isSelected) Color(0xFF8B5CF6) else MaterialTheme.colorScheme.onSurfaceVariant
-                val bgColor = if (isSelected) Color(0xFF7C3AED).copy(alpha = 0.25f) else Color(0xFF1E1B4B).copy(alpha = 0.35f)
-                val borderColor = if (isSelected) Color(0xFF8B5CF6).copy(alpha = 0.8f) else Color(0xFF475569).copy(alpha = 0.3f)
+                val tintColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                val bgColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+                val borderColor = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+                val labelColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
 
                 Surface(
                     shape = pillShape,
@@ -162,7 +163,7 @@ fun MemorySection(
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             ),
-                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = labelColor,
                             maxLines = 1,
                         )
                     }
@@ -255,7 +256,7 @@ fun MemorySection(
         AlertDialog(
             onDismissRequest = { factToDelete = null },
             title = { Text("Xác nhận quên thông tin?") },
-            text = { Text("Aura sẽ xóa fact '$key' khỏi bộ nhớ vĩnh viễn.") },
+            text = { Text("Yuna sẽ xóa fact '$key' khỏi bộ nhớ vĩnh viễn.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -334,7 +335,7 @@ fun MemorySection(
             text = {
                 Text(
                     "CẢNH BÁO: Toàn bộ thông tin cá nhân (Facts), Mạng thực thể (Entity Graph) và Ký ức hội thoại (Episodic) " +
-                        "trên máy chủ Aura sẽ bị xóa sạch hoàn toàn. Hành động này không thể hoàn tác!",
+                        "trên máy chủ Yuna sẽ bị xóa sạch hoàn toàn. Hành động này không thể hoàn tác!",
                 )
             },
             confirmButton = {
@@ -911,7 +912,7 @@ private fun SettingsTabContent(
         title = "Tẩy sạch toàn bộ ký ức (Purge All)",
         description = "Xóa vĩnh viễn toàn bộ Profile Facts, Mạng thực thể Knowledge Graph và Dòng thời gian Episodic trên máy chủ.",
         actionLabel = "Tẩy sạch ký ức",
-        confirmBody = "Hành động này sẽ xóa sạch toàn bộ ký ức mà Aura đã học hoặc ghi nhớ từ trước tới nay. Không thể phục hồi!",
+        confirmBody = "Hành động này sẽ xóa sạch toàn bộ ký ức mà Yuna đã học hoặc ghi nhớ từ trước tới nay. Không thể phục hồi!",
         enabled = true,
         busy = false,
         onConfirm = onPurgeAllClick,
@@ -1020,7 +1021,7 @@ private fun AddEntityDialog(onDismiss: () -> Unit, onConfirm: (name: String, typ
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Tên thực thể (vd: Aura Project)") },
+                    label = { Text("Tên thực thể (vd: Yuna Project)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1086,7 +1087,7 @@ private fun AddRelationDialog(
                 OutlinedTextField(
                     value = target,
                     onValueChange = { target = it },
-                    label = { Text("Đối tượng (Target, vd: Aura Assistant)") },
+                    label = { Text("Đối tượng (Target, vd: Yuna Assistant)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

@@ -117,7 +117,7 @@ data class HubUiState(
      * Whether Aura answered this app.
      *
      * Deliberately the health rung, not the settings rung: the question
-     * the status line answers is "is my Aura up", and it is, even when
+     * the status line answers is "is my Yuna up", and it is, even when
      * this build of the app knows about endpoints that deployment does
      * not. [settingsAccess] carries the narrower failure.
      */
@@ -164,7 +164,7 @@ data class HubUiState(
             if (path == "memory.semantic.enabled" && server.config.memory.semantic.enabled) {
                 "Active on server (configuration locked on this server build)"
             } else {
-                "This Aura server does not support this setting"
+                "This Yuna server does not support this setting"
             }
         }
         else -> null
@@ -656,7 +656,7 @@ class HubViewModel(
                             ),
                             notice = when {
                                 needsRestart -> Notice(
-                                    "Saved. Restart Aura for this to take effect.",
+                                    "Saved. Restart Yuna for this to take effect.",
                                     Notice.Kind.Warning,
                                 )
                                 !report.persistent -> Notice(

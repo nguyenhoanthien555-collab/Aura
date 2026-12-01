@@ -67,7 +67,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
             AuraTheme {
                 Column(Modifier.fillMaxSize().background(Color(0xFF030712)).padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
-                    Text("Cuộc gọi Aura", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                    Text("Cuộc gọi Yuna", style = MaterialTheme.typography.headlineMedium, color = Color.White)
                     Canvas(Modifier.size(220.dp)) {
                         val intensity = (rms / 20f).coerceIn(0f, 1f)
                         drawCircle(Color(0xFF8B5CF6).copy(alpha = .15f), radius = size.minDimension / 2)
@@ -134,7 +134,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
             }
             if (AuraVoiceManager.isExitPhrase(text)) { stopCall(); finish(); return@startListening }
             transcript = "Cậu: $text"
-            status = "Aura đang suy nghĩ…"
+            status = "Yuna đang suy nghĩ…"
             turn?.cancel()
             turn = lifecycleScope.launch {
                 var reply = ""
@@ -161,7 +161,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
                                 clearConsent()
                                 val final = event.text?.takeIf { it.isNotBlank() } ?: reply
                                 transcript += "\nAura: $final"
-                                status = "Aura đang nói — cậu có thể ngắt lời"
+                                status = "Yuna đang nói — cậu có thể ngắt lời"
                                 voice.speak(final); scheduleListen(300)
                             }
                             is StreamEvent.Failed -> {

@@ -117,30 +117,22 @@ fun SectionHeader(
         modifier = modifier.padding(start = 4.dp, top = 22.dp, bottom = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        // High-tech cyber indicator notch
         Box(
             modifier = Modifier
-                .padding(top = 3.dp, end = 10.dp)
-                .width(4.dp)
-                .height(if (subtitle != null) 32.dp else 16.dp)
-                .clip(CutCornerShape(2.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF00E5FF),
-                            Color(0xFF8B5CF6),
-                        )
-                    )
-                ),
+                .padding(top = 4.dp, end = 10.dp)
+                .width(3.dp)
+                .height(if (subtitle != null) 32.dp else 15.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
         )
         Column {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.3.sp,
                 ),
-                color = Color(0xFF38BDF8),
+                color = MaterialTheme.colorScheme.primary,
             )
 
             if (subtitle != null) {
@@ -148,7 +140,7 @@ fun SectionHeader(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -156,35 +148,26 @@ fun SectionHeader(
 }
 
 /**
- * High-tech Sci-Fi Cyber Deck Surface.
- *
- * Replaces generic rounded cards with precision cut corners,
- * dual-color gradient hairline borders, and glassmorphic depth.
+ * Clean adaptive settings surface card (supports both Warm Silk Light and Obsidian Dark).
  */
 @Composable
 fun SettingsCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val shape = CutCornerShape(topStart = 16.dp, bottomEnd = 16.dp, topEnd = 4.dp, bottomStart = 4.dp)
+    val shape = RoundedCornerShape(18.dp)
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .border(
-                1.dp,
-                Brush.horizontalGradient(
-                    listOf(
-                        Color(0xFF8B5CF6).copy(alpha = 0.35f),
-                        Color(0xFF06B6D4).copy(alpha = 0.35f),
-                    )
-                ),
-                shape,
-            )
-            .auraGlassBlur(shape, tint = Color(0xFF131224).copy(alpha = 0.85f)),
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant,
+        ),
+        tonalElevation = 1.dp,
     ) {
-        Column(modifier = Modifier.padding(vertical = 8.dp)) { content() }
+        Column(modifier = Modifier.padding(vertical = 6.dp)) { content() }
     }
 }
 
@@ -414,24 +397,25 @@ private fun SettingRowFrame(
     ) {
 
         if (icon != null) {
+            val iconBoxShape = RoundedCornerShape(10.dp)
             Box(
                 modifier = Modifier
                     .size(36.dp)
                     .background(
-                        Color(0xFF1E1B4B).copy(alpha = 0.5f),
-                        CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp),
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        iconBoxShape,
                     )
                     .border(
                         0.75.dp,
-                        Color(0xFF8B5CF6).copy(alpha = 0.35f),
-                        CutCornerShape(topStart = 8.dp, bottomEnd = 8.dp, topEnd = 2.dp, bottomStart = 2.dp),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                        iconBoxShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = Color(0xFF38BDF8),
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -442,7 +426,8 @@ private fun SettingRowFrame(
 
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
             )
 
             if (!subtitle.isNullOrBlank()) {
@@ -483,11 +468,14 @@ private fun SettingRowFrame(
 enum class StatusTone { Good, Warning, Bad, Neutral }
 
 @Composable
-fun StatusTone.contentColour(): Color = when (this) {
-    StatusTone.Good -> MaterialTheme.colorScheme.primary
-    StatusTone.Warning -> MaterialTheme.colorScheme.tertiary
-    StatusTone.Bad -> MaterialTheme.colorScheme.error
-    StatusTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
+fun StatusTone.contentColour(): Color {
+    val isDark = MaterialTheme.colorScheme.background.red < 0.5f
+    return when (this) {
+        StatusTone.Good -> MaterialTheme.colorScheme.tertiary
+        StatusTone.Warning -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+        StatusTone.Bad -> MaterialTheme.colorScheme.error
+        StatusTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
 }
 
 @Composable
@@ -502,9 +490,9 @@ fun StatusDot(tone: StatusTone, modifier: Modifier = Modifier, size: Dp = 8.dp) 
 @Composable
 fun Badge(text: String, tone: StatusTone = StatusTone.Neutral) {
     Surface(
-        shape = CutCornerShape(4.dp),
-        color = tone.contentColour().copy(alpha = 0.16f),
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, tone.contentColour().copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(8.dp),
+        color = tone.contentColour().copy(alpha = 0.14f),
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, tone.contentColour().copy(alpha = 0.35f)),
     ) {
         Text(
             text = text,
@@ -525,7 +513,7 @@ fun Badge(text: String, tone: StatusTone = StatusTone.Neutral) {
 /**
  * A short message about what just happened, or what is wrong.
  *
- * Used for the honest half of the Control Hub: "saved, restart Aura for
+ * Used for the honest half of the Control Hub: "saved, restart Yuna for
  * this to take effect", "this key will not survive a restart".
  */
 @Composable
@@ -535,14 +523,13 @@ fun NoticeCard(
     tone: StatusTone = StatusTone.Neutral,
     icon: ImageVector? = null,
 ) {
-    val shape = CutCornerShape(topStart = 12.dp, bottomEnd = 12.dp, topEnd = 3.dp, bottomStart = 3.dp)
+    val shape = RoundedCornerShape(14.dp)
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .border(0.75.dp, tone.contentColour().copy(alpha = 0.4f), shape)
-            .auraGlassBlur(shape, tint = tone.contentColour().copy(alpha = 0.15f)),
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = tone.contentColour().copy(alpha = 0.10f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, tone.contentColour().copy(alpha = 0.32f)),
     ) {
         Row(
             verticalAlignment = Alignment.Top,
@@ -559,7 +546,7 @@ fun NoticeCard(
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                 color = tone.contentColour(),
             )
         }

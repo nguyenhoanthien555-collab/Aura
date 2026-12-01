@@ -250,7 +250,7 @@ private fun keyStateText(
     keyless -> "No API key needed"
     !configured -> "No API key set"
     keySource == "environment" ->
-        "Key from the server's environment${maskSuffix(keyMasked)} - set where Aura is deployed"
+        "Key from the server's environment${maskSuffix(keyMasked)} - set where Yuna is deployed"
     keySource == "store" -> "Key saved on the server${maskSuffix(keyMasked)}"
     else -> "Key configured${maskSuffix(keyMasked)}"
 }
@@ -455,7 +455,7 @@ fun ApiKeyField(
             title = { Text("Delete $providerLabel key?") },
             text = {
                 Text(
-                    "Aura will stop using $providerLabel until a new key is " +
+                    "Yuna will stop using $providerLabel until a new key is " +
                         "saved. If it is the primary provider, replies will " +
                         "come from a fallback instead."
                 )

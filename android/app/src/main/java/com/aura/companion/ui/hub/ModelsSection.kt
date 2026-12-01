@@ -197,7 +197,7 @@ fun ModelsSection(
 
         SettingsSection(
             title = "Generation",
-            subtitle = "How Aura writes its replies",
+            subtitle = "How Yuna writes its replies",
         ) {
 
             SliderRow(
@@ -303,7 +303,7 @@ fun ModelsSection(
 
         SectionHeader(
             title = "Providers",
-            subtitle = "What each one supports in this build of Aura",
+            subtitle = "What each one supports in this build of Yuna",
         )
 
         if (server.providers.isEmpty()) {
@@ -317,7 +317,7 @@ fun ModelsSection(
                         ?: if (server.loaded) {
                             "No providers reported."
                         } else {
-                            "Connect to Aura to manage providers."
+                            "Connect to Yuna to manage providers."
                         },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -372,7 +372,7 @@ fun ModelsSection(
             labels = { name -> server.providers.labelFor(name) },
             onPick = viewModel::setPrimaryProvider,
             onDismiss = { picking = null },
-            emptyMessage = "Connect to Aura to see its providers.",
+            emptyMessage = "Connect to Yuna to see its providers.",
         )
 
         Picker.Model -> {
@@ -384,7 +384,7 @@ fun ModelsSection(
                     title = "Model",
                     initial = state.activeModel,
                     label = "Model name",
-                    help = "Aura does not carry a model list for " +
+                    help = "Yuna does not carry a model list for " +
                         "${primary?.label ?: "this provider"}. Enter the model " +
                         "name exactly as the provider spells it.",
                     onCommit = { viewModel.setModel(it, modelSetting) },
@@ -611,7 +611,7 @@ private fun ApiKeyDialog(
                             "Token được mã hóa an toàn trong Android Keystore và dùng để kết nối trực tiếp qua mạng 4G/Wi-Fi của điện thoại mà không bị Cloudflare chặn."
                     } else {
                         "Sent once, over the same encrypted connection as " +
-                            "everything else, and stored encrypted on the Aura " +
+                            "everything else, and stored encrypted on the Yuna " +
                             "server. It is never sent back to this app."
                     },
                     style = MaterialTheme.typography.bodySmall,
