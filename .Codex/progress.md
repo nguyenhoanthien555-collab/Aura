@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-01 20:11 — Main Repo `D:\YUNA` Checkpoint, Full Rust-First Merge & Direct Verification
+
+- Created safety branches `backup/pre-commit-9caf0eb` and `backup/owner-checkpoint-20261201` (`451cf2d`) after backing up 22 colliding untracked foundation files into `test_tmp/owner-foundation-backup-20261201` and excluding non-source artifacts (`artifacts/`, `marketintel.db*`, `android/app/.cxx/`, `.Codex/*.log`, runtime `data/`).
+- Merged `codex/rust-brain-persona` (`0ca03d5`) into `feature/phase-17-omni-voice-world-model` (`27a9a5a`), resolving all 6 conflicting files (`agent/task_runtime.py`, `AuraRepository.kt`, `brain/conversation.py`, `daemon/supervisor.py`, `server/runtime.py`, `tools/executor.py`) while preserving both owner features and Rust-first migration contracts.
+- Upgraded `D:\YUNA\.venv` to the 6 hardened Rust wheels from `yuna-windows-x64-0ca03d5.zip` (eliminating the legacy `sync-rs` cyclic-payload stack overflow).
+- Fixed missing `interactive_confirmation=True` in `server/routes/agent.py::get_task_runtime()` discovered by merged startup-recovery tests, and aligned `rust/yuna-brain` default anchor/style text (`Yuna (Aura)`) to match `D:\YUNA\brain/`.
+- Verified directly in `D:\YUNA`: **111/111** Rust tests (10 crates + `cloud-providers`), **216/216** Python regression tests on merged modules (1 skipped), **1,000/1,000** Python-oracle exact Brain/Persona matches, **4.11×** in-process Brain speedup (42.47 µs/turn), and rebuilt `D:\YUNA\target\release\yuna-transport.exe`.
+
 ## 2026-12-01 19:36 — Complete Rust-First Stack (Agent, Memory Consolidation, Autonomy Planner, Voice Duplex, Warudo Scene, Yuna Identity & Candidate ZIP)
 
 - Commit `0ca03d5` (`0ca03d5d687c011045c2b04add0f8982328fc814`) on `codex/rust-brain-persona` (`test_tmp/yuna-rust-brain-persona-pr`) completes Priorities 3–6 across all 10 Rust workspace crates:

@@ -233,8 +233,11 @@ impl BrainEngine {
                 .map(str::trim)
                 .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("aura"))
             {
-                joined = joined.replace("You are Aura", &format!("You are {name}"))
+                joined = joined
+                    .replace("You are Aura", &format!("You are {name}"))
+                    .replace("You are still Yuna (Aura)", &format!("You are still {name}"))
                     .replace("You are still Aura", &format!("You are still {name}"))
+                    .replace("Reply as Yuna (Aura)", &format!("Reply as {name}"))
                     .replace("Reply as Aura", &format!("Reply as {name}"));
             }
             Some(joined)

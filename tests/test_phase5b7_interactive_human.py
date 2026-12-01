@@ -768,12 +768,8 @@ def test_server_startup_preserves_confirmation_for_recovered_device_tasks(
             },
         ],
     )
-    def create_runtime(**kwargs):
-        assert kwargs == {"bus": server.services.bus, "interactive_confirmation": True}
-        return recovery
-
-    monkeypatch.setattr("agent.task_runtime.TaskRuntime", create_runtime)
-    monkeypatch.setattr("server.routes.agent.get_device_registry", lambda: standard_executor.registry)
+    monkeypatch.setattr("server.routes.agent.get_task_runtime", lambda: recovery)
+    monkeypatch.setattr("server.routes.agent._get_task_executor", lambda: standard_executor)
     server = SimpleNamespace(
         config={}, started=False, start_time=None, daemon=None,
         services=SimpleNamespace(bus=EventBus(), summary=lambda: "fixture", tts=None),

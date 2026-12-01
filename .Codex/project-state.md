@@ -1,3 +1,7 @@
+## 2026-12-01 20:11 — Main Repo `D:\YUNA` Unified with Full 10-Crate Rust-First Stack
+
+`D:\YUNA` (`feature/phase-17-omni-voice-world-model`) now contains BOTH the owner's unified architecture / desktop companion / 11-crate work (`451cf2d`, backed up at `backup/owner-checkpoint-20261201`) AND the full 10-crate Rust-first stack (`codex/rust-brain-persona @ 0ca03d5`, merged at `27a9a5a` + post-merge verification fixes). `D:\YUNA\.venv` is upgraded to the 6 hardened Rust wheels. Direct verification inside `D:\YUNA`: 111/111 Rust tests, 216/216 merged-module Python tests, 1,000/1,000 exact Python-oracle Brain/Persona matches, and verified release binary `D:\YUNA\target\release\yuna-transport.exe` runnable via `python -m scripts.run_yuna_rust --mode hybrid --enable-agent --identity Yuna`.
+
 ## 2026-12-01 19:36 — Full Rust-First Architecture Complete (Commit `0ca03d5`, 10 Workspace Crates)
 
 Commit `0ca03d5d687c011045c2b04add0f8982328fc814` on `codex/rust-brain-persona` (`test_tmp/yuna-rust-brain-persona-pr`) completes the full 10-crate Rust-first backend stack and packages `test_tmp/yuna-windows-x64-0ca03d5.zip` (SHA-256 `44e3fc7a4c214702da79f081796622c4c599cb8e03a9bf36818d816f0e1eb473`):

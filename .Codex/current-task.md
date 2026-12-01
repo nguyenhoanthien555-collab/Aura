@@ -1,3 +1,18 @@
+# Current Task: Unified main repo `D:\YUNA` integrated & verified (ready for hardware acceptance & production cutover)
+
+On 2026-12-01 20:11, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) safely checkpointed all clean owner source/test/doc work (`451cf2d`, backed up on `backup/pre-commit-9caf0eb` and `backup/owner-checkpoint-20261201`), merged the full 10-crate Rust-first stack (`codex/rust-brain-persona @ 0ca03d5`) at `27a9a5a`, upgraded `D:\YUNA\.venv` to the 6 hardened Rust wheels, fixed `interactive_confirmation=True` in `server/routes/agent.py::get_task_runtime()`, and aligned `rust/yuna-brain` default anchor/style wording (`Yuna (Aura)`) to match `D:\YUNA\brain/`.
+
+**Direct verification inside `D:\YUNA`**:
+- **111/111** Rust tests across all 10 crates + `cloud-providers` pass.
+- **216/216** Python regression tests across all merged subsystems pass (1 skipped).
+- **1,000/1,000** Python-oracle exact parity cases pass (272 full Brain + 728 persona; 1,000-turn in-process Brain benchmark: 174.37 ms Python vs 42.47 ms Rust = **4.11× speedup**).
+- Release binary `D:\YUNA\target\release\yuna-transport.exe` + `scripts/run_yuna_rust.py --mode hybrid --enable-agent --identity Yuna` verified directly from `D:\YUNA`.
+
+**Only remaining items require physical hardware / live credentials**:
+- Physical Android ADB run, live Warudo scene run (port 39539), physical mic/speaker duplex soak, credentialed live Gemini/Groq check, and backed-up production traffic cutover.
+
+---
+
 # Current Task: Hardware-gated live acceptance & final owner-branch merge (Rust-first implementation complete at 0ca03d5)
 
 `0ca03d5d687c011045c2b04add0f8982328fc814` on `codex/rust-brain-persona` (`test_tmp/yuna-rust-brain-persona-pr`) completes all code-level Rust-first roadmap items (Priorities 1–6) and packages verified Windows x64 candidate `test_tmp/yuna-windows-x64-0ca03d5.zip` (SHA-256 `44e3fc7a4c214702da79f081796622c4c599cb8e03a9bf36818d816f0e1eb473`):
