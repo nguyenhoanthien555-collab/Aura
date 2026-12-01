@@ -172,6 +172,17 @@ reports reply hashes and the tokenizer audit for comparison.
 
 ## Optional local model failover
 
+Set `YUNA_LOCAL_PROVIDER_PERSONA=1` to derive the per-turn persona with
+the existing default Python rules. It adds a PERSONA section after the
+configured static system text. Use `YUNA_LOCAL_PROVIDER_HISTORY=1` or the
+existing transcript reader for continuity across completed turns. Local
+fallback receives the same text and history. Each session resolves its
+own state. The option requires native local inference.
+
+Run `python -m scripts.verify_native_persona_turns target/release/yuna-transport.exe`
+to check complete Python payload parity across REST, WebSocket, two sessions,
+and local provider failover.
+
 Set both `YUNA_LOCAL_PROVIDER_FALLBACK_PORT` and
 `YUNA_LOCAL_PROVIDER_FALLBACK_MODEL` to select a second loopback model
 server. When enabled, the primary has half of the turn timeout to

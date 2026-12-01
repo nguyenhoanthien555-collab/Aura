@@ -315,3 +315,12 @@ universal newline conversion, missing assets and edits after startup.
 Gemini's local fallback retains the primary's loaded prompt snapshot.
 Dynamic persona, mood, context and tool behavior remain separate migration
 work. The repository prompt assets currently identify the companion as Aura.
+
+The optional native local persona path now derives the default pronoun style,
+address preferences and context mode from each turn and completed history.
+A 728-case seeded and curated Python comparison matched the full derived state
+and rendered paragraph, including Unicode and Python-specific whitespace.
+The Windows native model fixture passed 12 turns across REST, WebSocket,
+two independent sessions and primary/fallback providers with exact Python
+payloads. Runtime-configured pronoun defaults and dial ceilings remain open,
+as do mood integration and the reply consistency guard.

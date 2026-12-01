@@ -48,6 +48,10 @@ jobs:
           cargo clippy --locked -p yuna-transport --features cloud-providers --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -p yuna-transport --features cloud-providers
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked -p yuna-brain --example persona
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_native_persona target/debug/examples/persona.exe
       - name: Verify loopback transport contracts
         if: matrix.mode == 'native'
         run: |
@@ -122,6 +126,8 @@ jobs:
           python -m scripts.verify_rust_gemini_config target/release-candidate/yuna-transport.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m scripts.verify_native_personality_assets target/release-candidate/yuna-transport.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_native_persona_turns target/release-candidate/yuna-transport.exe
       - name: Upload the verified Windows release candidate
         if: matrix.mode == 'native'
         uses: actions/upload-artifact@v4

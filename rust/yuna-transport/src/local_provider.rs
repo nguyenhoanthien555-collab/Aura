@@ -25,6 +25,7 @@ pub struct LocalProvider {
     context_window: Option<u32>,
     direct_token_count: bool,
     system_prompt: Option<Arc<str>>,
+    persona: bool,
 }
 
 impl LocalProvider {
@@ -52,6 +53,7 @@ impl LocalProvider {
             context_window: None,
             direct_token_count: false,
             system_prompt: None,
+            persona: false,
         })
     }
 
@@ -75,7 +77,16 @@ impl LocalProvider {
         secondary.cache_prompt = self.cache_prompt;
         secondary.context_window = self.context_window;
         secondary.direct_token_count = self.direct_token_count;
+        secondary.persona = self.persona;
         Ok(secondary)
+    }
+
+    pub fn with_persona(mut self, enabled: bool) -> Self {
+        if enabled {
+            yuna_brain::persona::initialize();
+        }
+        self.persona = enabled;
+        self
     }
 
     pub fn with_vision(mut self, enabled: bool) -> Self {
@@ -527,7 +538,35 @@ impl Provider for LocalProvider {
         let client = self.client.clone();
         let base = self.base_url.clone();
         let model = self.model.clone();
-        let system_prompt = self.system_prompt.clone();
+        let system_prompt = if self.persona {
+            let history = turn
+                .history
+                .iter()
+                .flat_map(|exchange| {
+                    [
+                        yuna_brain::persona::Message {
+                            role: "user".into(),
+                            content: exchange.user.clone(),
+                        },
+                        yuna_brain::persona::Message {
+                            role: "assistant".into(),
+                            content: exchange.assistant.clone(),
+                        },
+                    ]
+                })
+                .collect::<Vec<_>>();
+            let state = yuna_brain::persona::resolve(&history, &turn.text);
+            let section = format!(
+                "===== PERSONA =====\n{}",
+                yuna_brain::persona::render(&state)
+            );
+            Some(Arc::from(match self.system_prompt.as_deref() {
+                Some(base) => format!("{base}\n\n{section}"),
+                None => section,
+            }))
+        } else {
+            self.system_prompt.clone()
+        };
         let vision = self.vision;
         let cache_prompt = self.cache_prompt;
         let context_window = self.context_window;

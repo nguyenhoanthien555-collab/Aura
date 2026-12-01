@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod persona;
+
 use std::{
     fs::File,
     io::{self, Read},

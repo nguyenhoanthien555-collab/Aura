@@ -90,6 +90,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let system_prompt = env::var_os("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE").map(PathBuf::from);
+    let persona = match optional_env("YUNA_LOCAL_PROVIDER_PERSONA")?.as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "YUNA_LOCAL_PROVIDER_PERSONA must be 0 or 1",
+            )
+            .into());
+        }
+    };
     let warm_prefix = match optional_env("YUNA_LOCAL_PROVIDER_WARM_PREFIX")?.as_deref() {
         None | Some("0") => false,
         Some("1") if system_prompt.is_some() && cache_prompt != Some(false) => true,
@@ -152,6 +163,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let local_options = model_port.is_some()
+        || persona
         || model.is_some()
         || fallback_port.is_some()
         || fallback_model.is_some()
@@ -268,6 +280,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let (provider, fallback): (SharedProvider, Option<SharedProvider>) = match (model_port, model) {
         (None, None)
             if system_prompt.is_none()
+                && !persona
                 && context_window.is_none()
                 && !retain_history
                 && !vision
@@ -288,6 +301,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .into());
             }
             let provider = LocalProvider::new(provider_port, model)?
+                .with_persona(persona)
                 .with_vision(vision)
                 .with_prompt_cache(if warm_prefix {
                     Some(true)
