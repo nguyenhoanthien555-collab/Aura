@@ -1,3 +1,19 @@
+# Current Task: Orca Android Emulator E2E Verified (2026-12-01 21:08)
+
+On 2026-12-01 20:11–21:08, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) completed both full Rust-first integration and live interactive verification in Orca's Android Mobile Emulator (`Yuna_API35`, API 35):
+
+- **Repo & Build Verified**:
+  - **111/111** Rust tests across 10 crates + `cloud-providers`, **216/216** Python regression tests (1 skip), **1,000/1,000** Python-oracle Brain/Persona matches, and **584/584** Android JVM unit tests (`:app:testDebugUnitTest`, 58 suites, 0 failed) pass.
+- **Live Stack & Orca Emulator Verified (`:8012` Hybrid Rust-First + `:8000` FastAPI + `:8088` Qwen3-4B `--reasoning off`)**:
+  - Fixed `HubScreen.kt` missing `ClaudeTerracottaTint` import, `AuraApplication.isOnline()` loopback bypass, and `MainActivity.kt` dock-tab connection re-probe.
+  - Verified live Android UI end-to-end: Connection Test (`Aura 0.1.0 answered, running local-openai.`), 2-turn live Vietnamese chat with Yuna identity + real UTC+7 civil time, Memory Hub tab, and `11 CORES` host telemetry card with 0 fatal `logcat` errors.
+  - Verified Rust `/api/brain/mood` (`happy` <-> `neutral`) and `/api/agent/tools/execute` (`system_information`, `workspace_list_dir`).
+
+**Remaining operator-side gates**:
+- Optional Light Mode card contrast fix on Android `SettingsCard`, physical Android device test, live Warudo scene (port `39539`), physical mic/speaker duplex soak, live Gemini/Groq API test, and backed-up production traffic cutover.
+
+---
+
 # Current Task: Unified main repo `D:\YUNA` integrated & verified (ready for hardware acceptance & production cutover)
 
 On 2026-12-01 20:11, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) safely checkpointed all clean owner source/test/doc work (`451cf2d`, backed up on `backup/pre-commit-9caf0eb` and `backup/owner-checkpoint-20261201`), merged the full 10-crate Rust-first stack (`codex/rust-brain-persona @ 0ca03d5`) at `27a9a5a`, upgraded `D:\YUNA\.venv` to the 6 hardened Rust wheels, fixed `interactive_confirmation=True` in `server/routes/agent.py::get_task_runtime()`, and aligned `rust/yuna-brain` default anchor/style wording (`Yuna (Aura)`) to match `D:\YUNA\brain/`.

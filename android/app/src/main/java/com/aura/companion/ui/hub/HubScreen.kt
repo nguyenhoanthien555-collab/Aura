@@ -79,6 +79,7 @@ import com.aura.companion.ui.theme.ClaudeSage
 import com.aura.companion.ui.theme.ClaudeSurface
 import com.aura.companion.ui.theme.ClaudeSurfaceAlt
 import com.aura.companion.ui.theme.ClaudeTerracotta
+import com.aura.companion.ui.theme.ClaudeTerracottaTint
 import com.aura.companion.ui.theme.ClaudeTextMuted
 import com.aura.companion.ui.theme.ClaudeTextPrimary
 import com.aura.companion.ui.theme.ClaudeTextSecondary

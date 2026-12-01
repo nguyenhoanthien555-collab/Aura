@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-01 21:08 — Live End-to-End Verification in Orca Android Emulator (`Yuna_API35`) & Companion Fixes
+
+- **Full Live Stack Run**: Booted & attached `Yuna_API35` (Android 15, Pixel 7) inside Orca's Mobile Emulator (`emulator-5554`), wired via `adb reverse tcp:8012 tcp:8012` to Unified Rust-First Hybrid runtime (`yuna-transport.exe` 0.1.0 at `:8012`), bridging to isolated FastAPI `:8000` (`AURA_SERVER_AUTH_TOKEN`) and local `Qwen3-4B-Q4_K_M` (`llama-server.exe` `:8088` with `--reasoning off --no-ui`).
+- **Real Bugs Caught & Fixed During Hands-On Emulator Verification**:
+  1. `android/app/src/main/java/com/aura/companion/ui/hub/HubScreen.kt`: added missing `import com.aura.companion.ui.theme.ClaudeTerracottaTint` that broke `:app:compileDebugKotlin`.
+  2. `android/app/src/main/java/com/aura/companion/AuraApplication.kt`: updated `isOnline()` so loopback server URLs (`127.0.0.1`, `localhost`, `::1`) return `true` without requiring `NET_CAPABILITY_VALIDATED` Internet (allowing ADB-reverse / offline local host connections to chat seamlessly even when Test Connection already succeeds).
+  3. `android/app/src/main/java/com/aura/companion/MainActivity.kt`: triggered `chatViewModel.checkConnection()` when switching back to `ChatScreen` via the bottom `AuraCyberDock` tab, matching `onBack`.
+- **Measured Live Evidence**:
+  - `:app:assembleDebug` + `:app:testDebugUnitTest`: **584/584** Android JVM tests across 58 suites pass (`0` failures, `0` errors, `0` skipped).
+  - Smoke API check (`:8012`): `/api/ready`, `/api/brain/runtime`, `/api/brain/mood` (`happy` <-> `neutral`), `/api/agent/tools` & `/api/agent/tools/execute` (`system_information`, `workspace_list_dir`), `/api/settings` (FastAPI Hybrid bridge), and `/api/chat` (`2.97s` real Vietnamese Qwen3-4B reply) all `200 OK`.
+  - Interactive Android app in Orca Mobile Emulator: Connection Test (`Aura 0.1.0 answered, running local-openai.`), live 2-turn Vietnamese chat with civil time & Yuna identity (`Tối nay là 21 giờ 05, cậu ơi. Tên tớ là Yuna, còn cậu thì là Hoàn Thiện.`), `Memory & Knowledge` tab, and `11 CORES` Telemetry (`Micro-Star ... CPU 70% • RAM 72%`, `Connected`, `Aura Core v0.2.0`), with `0` crashes in `logcat`.
+- **Remaining Hardware Gate / Visual Note**: Light Mode on `HubScreen` `SettingsCard` uses a dark slate container with dark `onSurface` text (contrast defect noticed during visual inspection; Dark Mode matches intended theme). Physical phone USB, live Warudo desktop scene, mic/speaker duplex soak, and live cloud keys remain operator-side checks.
+
 ## 2026-12-01 20:11 — Main Repo `D:\YUNA` Checkpoint, Full Rust-First Merge & Direct Verification
 
 - Created safety branches `backup/pre-commit-9caf0eb` and `backup/owner-checkpoint-20261201` (`451cf2d`) after backing up 22 colliding untracked foundation files into `test_tmp/owner-foundation-backup-20261201` and excluding non-source artifacts (`artifacts/`, `marketintel.db*`, `android/app/.cxx/`, `.Codex/*.log`, runtime `data/`).

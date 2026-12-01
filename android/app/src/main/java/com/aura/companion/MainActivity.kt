@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
 
                 val navigateTab: (String) -> Unit = { targetRoute ->
                     if (targetRoute == ROUTE_CHAT) {
+                        chatViewModel.checkConnection()
                         navController.popBackStack(ROUTE_CHAT, false)
                     } else {
                         navController.navigate(targetRoute) {

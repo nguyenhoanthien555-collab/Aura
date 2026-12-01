@@ -142,14 +142,26 @@ class AppContainer(application: Application) {
      * hanging. Any failure reading connectivity is treated as offline — the
      * safe default is the model that needs nothing.
      */
-    fun isOnline(): Boolean = try {
-        val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
-        val network = cm?.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    } catch (e: Exception) {
-        false
+    fun isOnline(): Boolean {
+        if (isLoopbackServerUrl(settings.current.serverUrl)) {
+            return true
+        }
+        return try {
+            val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+            val network = cm?.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun isLoopbackServerUrl(url: String): Boolean {
+        val raw = url.trim()
+        if (raw.isEmpty()) return false
+        val host = android.net.Uri.parse(raw).host?.lowercase() ?: return false
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
     val syncClient: SyncClient by lazy {
