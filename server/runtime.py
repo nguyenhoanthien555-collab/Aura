@@ -13,15 +13,17 @@ by every request. A request never constructs a provider.
 import os
 import time
 import threading
+from pathlib import Path
 from typing import Optional
 
 from core.config import load_config
 from core.logger import logger
+from core.paths import DATA_DIR
 from brain.agent_mode import is_intent_probe, read_intent
 from brain.response import Response
 from events.bus import EventBus
 from launcher.services import build_services
-from server.notifications import NotificationOutbox
+from server.notifications import build_notification_outbox
 
 
 def _materialize_config() -> dict:
@@ -123,7 +125,9 @@ class ServerRuntime:
         self.screen_source = None
         self.companion_engine = None
         self.daemon = None
-        self.notifications = NotificationOutbox()
+        self.notifications = build_notification_outbox(
+            (server_config.get("server") or {}).get("notification_outbox_db")
+        )
 
         # The bus is built here rather than inside `build_services` because
         # remote vision has to be constructed *before* the services that
@@ -278,6 +282,10 @@ class ServerRuntime:
         logger.info("%s server starting", name)
         logger.info(self.services.summary())
 
+        tts = getattr(self.services, "tts", None)
+        if getattr(tts, "streaming", False) is True:
+            tts.attach(self.services.bus)
+
         # Phase 5B: Startup Recovery for Durable Tasks
         task_runtime = None
         registry = None
@@ -308,7 +316,8 @@ class ServerRuntime:
         try:
             daemon_cfg = (self.config.get("server") or {}).get("daemon") or self.config.get("daemon") or {}
             if daemon_cfg.get("enabled", False):
-                from daemon.supervisor import AuraDaemon
+                from daemon.supervisor import AuraDaemon, build_proactive_schedule
+                from daemon.simulated_routine import build_simulated_routine
                 poll_interval = float(daemon_cfg.get("poll_interval", 1.0))
                 proactive_cfg = self.config.get("proactive") or {}
                 proactive_interval = float(proactive_cfg.get("check_interval_seconds", 60.0))
@@ -317,6 +326,18 @@ class ServerRuntime:
                 pruning_cfg = (self.config.get("server") or {}).get("pruning") or self.config.get("pruning") or {}
                 prune_interval = float(pruning_cfg.get("interval_seconds", 3600.0))
 
+                schedule_path = daemon_cfg.get("proactive_schedule_db")
+                proactive_schedule = (
+                    build_proactive_schedule(schedule_path, proactive_interval)
+                    if schedule_path else None
+                )
+                notification_path = getattr(self.notifications, "path", None)
+                atomic_delivery = (
+                    notification_path is not None
+                    and schedule_path
+                    and (DATA_DIR / Path(schedule_path).expanduser()).resolve() == notification_path
+                    and callable(getattr(proactive_schedule, "complete_send", None))
+                )
                 self.daemon = AuraDaemon(
                     task_runtime=task_runtime,
                     overnight_service=self.overnight_service,
@@ -327,6 +348,11 @@ class ServerRuntime:
                     offline=False,
                     poll_interval=poll_interval,
                     proactive_interval=proactive_interval,
+                    proactive_schedule=proactive_schedule,
+                    atomic_proactive_delivery=bool(atomic_delivery),
+                    simulated_routine=build_simulated_routine(
+                        daemon_cfg.get("simulated_routine_db"), self.config,
+                    ),
                     backup_interval=backup_interval,
                     prune_interval=prune_interval,
                 )
@@ -360,6 +386,10 @@ class ServerRuntime:
         # Plugins first
         if self.services.plugins is not None:
             self.services.plugins.shutdown()
+
+        tts = getattr(self.services, "tts", None)
+        if getattr(tts, "streaming", False) is True:
+            tts.detach()
 
         if self.services.stt is not None:
             self.services.stt.stop()
@@ -526,32 +556,18 @@ class ServerRuntime:
 
 
     def consider_proactive(self) -> dict | None:
-        """
-        Let the proactive engine consider speaking. Usually it won't.
-
-        Called from the notification poll, which is the only thing in this
-        deployment that runs on a schedule - and it is the *device's*
-        schedule, not the server's. The consequence is stated plainly in
-        `proactive/engine.py` and repeated here because it is the kind of
-        thing that gets forgotten: while nothing is polling, Aura cannot
-        consider speaking at all. A message that would have been sent at
-        03:00 to a phone that is not polling is never sent, not sent late.
-
-        Safe to call on every poll. Every call runs the full decision and
-        policy path, so a client polling every five seconds sees exactly
-        what a client polling every five minutes sees.
-
-        Returns the decision as a dict for the response, or None when
-        proactive messaging is not wired up at all. A failure here must
-        not fail the poll: a device collecting its notifications is doing
-        something useful even if the decision path is broken.
-        """
-
-        if self.services.proactive is None:
+        """Evaluate proactive policy on poll when the daemon is unavailable."""
+        engine = self.services.proactive
+        if engine is None:
             return None
-
+        if (
+            self.daemon is not None
+            and self.daemon.proactive_engine is engine
+            and (self.daemon.is_running or getattr(self.daemon, "atomic_proactive_delivery", False))
+        ):
+            return None
         try:
-            return self.services.proactive.tick().as_dict()
+            return engine.tick().as_dict()
         except Exception as error:
             logger.warning("Proactive tick failed: %s", error)
             return None

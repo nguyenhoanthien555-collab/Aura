@@ -426,15 +426,21 @@ class ChatViewModelTest {
     fun `nothing is sent while a reply is still arriving`() {
 
         streamRoute = {
-            streaming { socket ->
-                socket.send("""{"type":"chunk","chunk":"thinking","index":0}""")
-                // Deliberately never terminates within the test.
-            }
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    webSocket.send("""{"type":"chunk","chunk":"thinking","index":0}""")
+                    // Keep the stream open until the ViewModel is cancelled in teardown.
+                }
+            })
         }
 
         val viewModel = send(viewModel(), "first")
 
-        await(viewModel, "the first chunk") { it.messages.size >= 2 }
+        await(viewModel, "the first chunk") {
+            it.isSending && it.messages.any { message ->
+                message.author == ChatMessage.Author.AURA && message.text == "thinking"
+            }
+        }
 
         viewModel.onDraftChanged("second")
         viewModel.send()

@@ -516,6 +516,7 @@ class BrainRouter:
                     return None
 
             provider_class = getattr(import_module(module_path), class_name)
+            options = {"prompt_cache": config.get("custom_prompt_cache")} if name == "custom" else {}
 
             # An empty model means "use the class default", which is where
             # the per-provider default lives. Passing "" rather than the
@@ -531,6 +532,7 @@ class BrainRouter:
                 # provider added later needs a registry row and nothing
                 # here.
                 base_url=endpoint,
+                **options,
             )
 
         return None

@@ -21,6 +21,23 @@ from typing import Any, Dict, List, Optional
 from core.logger import logger
 
 
+def build_proactive_schedule(database_path: str, interval_seconds: float):
+    """Load the optional SQLx schedule for the existing proactive policy."""
+    try:
+        from pathlib import Path
+
+        from core.paths import DATA_DIR
+        from yuna_autonomy_rs import ProactiveSchedule
+
+        path = Path(database_path).expanduser()
+        cadence_ms = int(interval_seconds * 1000)
+        first_due_ms = int(time.time() * 1000) + cadence_ms
+        return ProactiveSchedule(DATA_DIR / path, first_due_ms, cadence_ms)
+    except (ImportError, OSError, TypeError, ValueError, RuntimeError, OverflowError) as error:
+        logger.warning("Rust proactive schedule unavailable (%s)", type(error).__name__)
+        return None
+
+
 class SubsystemHealth(str, Enum):
     HEALTHY = "HEALTHY"
     DEGRADED = "DEGRADED"
@@ -67,11 +84,17 @@ class AuraDaemon:
         prune_interval: float = 3600.0,
         prune_retention_limit: int = 5000,
         overnight_service: Optional[Any] = None,
+        proactive_schedule: Optional[Any] = None,
+        atomic_proactive_delivery: bool = False,
+        simulated_routine: Optional[Any] = None,
     ):
         self.offline = offline
         self.poll_interval = poll_interval
         self.proactive_engine = proactive_engine
         self.proactive_interval = proactive_interval
+        self.proactive_schedule = proactive_schedule
+        self.atomic_proactive_delivery = atomic_proactive_delivery
+        self.simulated_routine = simulated_routine
         self.notifications_outbox = notifications_outbox
         self._last_proactive_tick = 0.0
         self.backup_interval = backup_interval
@@ -140,8 +163,9 @@ class AuraDaemon:
         self._wake_event.set()
 
     def step_once(self) -> None:
-        """Executes a single supervisory step across task, proactive, backup, and pruning workers."""
+        """Execute a single step across the supervisory workers."""
         self._step_task_worker()
+        self._step_simulated_routine()
         self._step_proactive_worker()
         self._step_backup_worker()
         self._step_pruning_worker()
@@ -157,7 +181,8 @@ class AuraDaemon:
                 if self._stop_event.is_set():
                     break
 
-                # 2. Proactive Messaging Step
+                # 2. Local Routine and Proactive Messaging
+                self._step_simulated_routine()
                 self._step_proactive_worker()
                 if self._stop_event.is_set():
                     break
@@ -205,6 +230,13 @@ class AuraDaemon:
         except Exception as e:
             logger.debug("Task worker tick error: %s", e)
 
+    def _step_simulated_routine(self) -> None:
+        if self.simulated_routine is not None:
+            try:
+                self.simulated_routine.tick()
+            except (RuntimeError, ValueError) as error:
+                logger.debug("Simulated routine tick failed (%s)", type(error).__name__)
+
     def _step_proactive_worker(self) -> None:
         """Periodically evaluates proactive messaging triggers unprompted."""
         if not self.proactive_engine:
@@ -214,30 +246,87 @@ class AuraDaemon:
             if not getattr(policy.settings, "enabled", False):
                 return
         now = time.time()
-        if (now - self._last_proactive_tick) < self.proactive_interval:
-            return
-        self._last_proactive_tick = now
+        schedule = self.proactive_schedule
+        lease = None
         try:
-            decision = self.proactive_engine.tick()
-            if decision and getattr(decision, "send", False):
-                detail = getattr(decision, "detail", "") or str(decision)
-                logger.info("[AuraDaemon] Proactive message generated: %s", detail)
-                if self.notifications_outbox is not None:
-                    try:
-                        from server.notifications import PendingNotification
-                        self.notifications_outbox.add(
-                            PendingNotification(
-                                message=detail,
-                                reason=getattr(decision, "reason", "proactive"),
-                                priority=getattr(getattr(decision, "priority", None), "value", "normal"),
-                                source="proactive",
-                                confidence=1.0,
-                            )
-                        )
-                    except Exception as outbox_err:
-                        logger.debug("[AuraDaemon] Error enqueueing to outbox: %s", outbox_err)
-        except Exception as e:
-            logger.debug("Proactive worker tick error: %s", e)
+            if schedule is None:
+                if (now - self._last_proactive_tick) < self.proactive_interval:
+                    return
+                self._last_proactive_tick = now
+            else:
+                lease = schedule.claim(int(now * 1000))
+                if lease is None:
+                    return
+
+            try:
+                if lease is not None and self.atomic_proactive_delivery:
+                    decision = self._tick_scheduled(lease)
+                    if decision.send:
+                        logger.info("[AuraDaemon] Proactive notification committed")
+                        return
+                else:
+                    decision = self.proactive_engine.tick()
+                    if decision and getattr(decision, "send", False):
+                        self._deliver_proactive_decision(decision)
+                if lease is not None and not schedule.complete(lease, int(time.time() * 1000)):
+                    logger.warning("Proactive tick finished after its schedule lease")
+            except Exception:
+                if lease is not None:
+                    schedule.retry(lease, int(time.time() * 1000))
+                raise
+        except Exception as error:
+            logger.debug("Proactive worker tick error (%s)", type(error).__name__)
+
+    def _tick_scheduled(self, lease):
+        from core.temporal import parse_timestamp
+        from server.notifications import DEFAULT_MAX_AGE
+
+        schedule = self.proactive_schedule
+
+        def recover():
+            for text, category, message in schedule.recent_sends():
+                when = parse_timestamp(text)
+                if when is None:
+                    raise RuntimeError("Unreadable durable proactive send time")
+                yield when, category, message
+
+        def commit(decision, message, when):
+            fields = {
+                "sent_at": when.isoformat(),
+                "category": str(decision.category),
+                "message": message,
+                "reason": decision.reason,
+                "priority": decision.priority.value,
+                "ttl_ms": int(DEFAULT_MAX_AGE * 1000),
+            }
+            if not schedule.complete_send(lease, int(time.time() * 1000), fields):
+                raise RuntimeError("Proactive schedule lease is no longer current")
+
+        return self.proactive_engine.tick_scheduled(recover, commit)
+
+    def _deliver_proactive_decision(self, decision) -> None:
+        logger.info("[AuraDaemon] Proactive decision approved")
+        # A bus-backed engine publishes during tick. The explicit
+        # outbox is a fallback for engines without a bus.
+        if (
+            self.notifications_outbox is None
+            or getattr(self.proactive_engine, "events", None) is not None
+        ):
+            return
+        try:
+            from server.notifications import PendingNotification
+
+            self.notifications_outbox.add(
+                PendingNotification(
+                    message=getattr(decision, "detail", "") or str(decision),
+                    reason=getattr(decision, "reason", "proactive"),
+                    priority=getattr(getattr(decision, "priority", None), "value", "normal"),
+                    source="proactive",
+                    confidence=1.0,
+                )
+            )
+        except Exception as error:
+            logger.debug("Proactive outbox enqueue failed (%s)", type(error).__name__)
 
     def _step_backup_worker(self) -> None:
         """Periodically creates an atomic online backup of memory.db with integrity check."""
@@ -263,6 +352,13 @@ class AuraDaemon:
         if (now - self._last_prune_tick) < self.prune_interval:
             return
         self._last_prune_tick = now
+        from server.notifications import DurableNotificationOutbox
+
+        if isinstance(self.notifications_outbox, DurableNotificationOutbox):
+            try:
+                self.records_pruned += self.notifications_outbox.prune_expired()
+            except (RuntimeError, ValueError) as error:
+                logger.warning("Rust notification pruning failed (%s)", type(error).__name__)
         try:
             from memory.sqlite import db_lock
             with db_lock:

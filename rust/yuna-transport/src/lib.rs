@@ -1,0 +1,602 @@
+#![forbid(unsafe_code)]
+
+pub mod agent_routes;
+pub mod brain_runtime;
+pub mod bridge;
+pub mod fixture;
+#[cfg(feature = "cloud-gemini")]
+pub mod gemini_provider;
+mod health;
+mod legacy_context;
+pub mod local_provider;
+mod protocol;
+mod provider_routing;
+mod session_turns;
+mod websocket;
+
+use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{Stream, StreamExt};
+pub use protocol::{ChatExchange, Turn};
+use protocol::{ChatInput, MAX_INPUT_BYTES, MAX_REPLY_BYTES, new_id};
+use provider_routing::ProviderSlot;
+use serde_json::json;
+use session_turns::{SessionTurns, TurnLease};
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::TcpListener,
+    sync::Semaphore,
+    time::{Instant, timeout_at},
+};
+use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
+use yuna_memory::transcript::{LegacyTranscript, TranscriptWriter};
+
+const MAX_PROVIDER_ITEMS: usize = 8_192;
+
+async fn serve_routes(
+    listener: TcpListener,
+    router: Router,
+    stop: impl Future<Output = ()> + Send + 'static,
+    shutdown: &CancellationToken,
+    slots: &Semaphore,
+    capacity: u32,
+) -> io::Result<()> {
+    let signal = shutdown.clone();
+    let result = axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            stop.await;
+            signal.cancel();
+        })
+        .await;
+    shutdown.cancel();
+    // Upgraded sockets retain their permits until their tasks exit.
+    let _drained = slots.acquire_many(capacity).await;
+    result
+}
+
+pub type ChunkStream = Pin<Box<dyn Stream<Item = Result<String, ProviderFailure>> + Send>>;
+
+pub struct ProviderIdentity<'a> {
+    pub id: &'a str,
+    pub model: &'a str,
+}
+
+/// The transport polls one item at a time and drops the stream when the turn
+/// times out, the client disconnects or the server shuts down.
+pub trait Provider: Send + Sync + 'static {
+    fn identity(&self) -> ProviderIdentity<'_>;
+    fn stream(&self, turn: Turn) -> ChunkStream;
+
+    fn readiness(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(std::future::ready(true))
+    }
+
+    fn supports_vision(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ProviderFailure {
+    Unavailable,
+    Timeout,
+    Unsupported,
+    ContextLimit,
+    InvalidImage,
+    Blocked,
+}
+
+pub struct AppConfig {
+    pub auth_token: Option<String>,
+    pub retain_history: bool,
+    pub max_concurrent_turns: u32,
+    pub input_timeout: Duration,
+    pub turn_timeout: Duration,
+    pub write_timeout: Duration,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            auth_token: None,
+            retain_history: false,
+            max_concurrent_turns: 8,
+            input_timeout: Duration::from_secs(10),
+            turn_timeout: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(3),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Transport {
+    config: Arc<AppConfig>,
+    provider: Arc<dyn Provider>,
+    fallback: Option<Arc<dyn Provider>>,
+    legacy_transcript: Option<Arc<LegacyTranscript>>,
+    transcript_writer: Option<Arc<legacy_context::Persistence>>,
+    brain: Option<Arc<brain_runtime::NativeBrain>>,
+    agent: Option<Arc<yuna_agent::runtime::TaskRuntime>>,
+    hybrid_bridge: Option<bridge::ChatBridge>,
+    slots: Arc<Semaphore>,
+    probe_slots: Arc<Semaphore>,
+    started: Instant,
+    shutdown: CancellationToken,
+    sessions: Arc<SessionTurns>,
+}
+
+impl Transport {
+    pub fn new(config: AppConfig, provider: Arc<dyn Provider>) -> Self {
+        assert!(
+            config.max_concurrent_turns > 0,
+            "turn capacity must be positive"
+        );
+        Self {
+            slots: Arc::new(Semaphore::new(config.max_concurrent_turns as usize)),
+            probe_slots: Arc::new(Semaphore::new(2)),
+            started: Instant::now(),
+            sessions: Arc::new(SessionTurns::new(config.retain_history)),
+            config: Arc::new(config),
+            provider,
+            fallback: None,
+            legacy_transcript: None,
+            transcript_writer: None,
+            brain: None,
+            agent: None,
+            hybrid_bridge: None,
+            shutdown: CancellationToken::new(),
+        }
+    }
+
+    pub fn with_fallback(mut self, fallback: Arc<dyn Provider>) -> Self {
+        self.fallback = Some(fallback);
+        self
+    }
+
+    pub fn with_brain(mut self, brain: Arc<brain_runtime::NativeBrain>) -> Self {
+        self.brain = Some(brain);
+        self
+    }
+
+    pub fn with_agent(mut self, agent: Arc<yuna_agent::runtime::TaskRuntime>) -> Self {
+        self.agent = Some(agent);
+        self
+    }
+
+    pub fn with_hybrid_bridge(mut self, bridge: bridge::ChatBridge) -> Self {
+        self.hybrid_bridge = Some(bridge);
+        self
+    }
+
+    /// Bind legacy conversation context to authenticated local chat only.
+    pub async fn with_legacy_transcript(mut self, path: &std::path::Path) -> io::Result<Self> {
+        if self.transcript_writer.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the persisted transcript already supplies conversation history",
+            ));
+        }
+        if self.config.auth_token.as_ref().is_none_or(String::is_empty) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "legacy transcript requires transport authentication",
+            ));
+        }
+        let transcript = LegacyTranscript::open(path)
+            .await
+            .map_err(io::Error::other)?;
+        self.legacy_transcript = Some(Arc::new(transcript));
+        Ok(self)
+    }
+
+    pub async fn with_persisted_transcript(self, path: &std::path::Path) -> io::Result<Self> {
+        if self.config.retain_history {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "choose either SQLite transcript or in-memory history",
+            ));
+        }
+        let mut transport = self.with_legacy_transcript(path).await?;
+        let writer = TranscriptWriter::open(path)
+            .await
+            .map_err(io::Error::other)?;
+        transport.transcript_writer = Some(Arc::new(legacy_context::Persistence {
+            writer,
+            order: tokio::sync::Mutex::new(()),
+        }));
+        Ok(transport)
+    }
+
+    fn begin_turn(&self, mut turn: Turn) -> (Turn, TurnLease) {
+        let (lease, history) = self.sessions.start(&turn.session_id, &turn.text);
+        turn.history = history;
+        (turn, lease)
+    }
+
+    pub(crate) async fn prepare_turn_context(
+        &self,
+        mut turn: Turn,
+    ) -> (Turn, Option<yuna_brain::persona::Persona>) {
+        if let Some(transcript) = &self.legacy_transcript {
+            let _ordered = match &self.transcript_writer {
+                Some(persistence) => Some(persistence.order.lock().await),
+                None => None,
+            };
+            legacy_context::load(transcript, &mut turn).await;
+        }
+        let persona = if let Some(brain) = self.brain.as_ref() {
+            let has_openers = self.sessions.has_recent_openers(&turn.session_id);
+            brain.prepare_turn(&mut turn, has_openers).await
+        } else {
+            None
+        };
+        (turn, persona)
+    }
+
+    pub(crate) fn finalize_reply(
+        &self,
+        session_id: &str,
+        raw_reply: &str,
+        persona: Option<&yuna_brain::persona::Persona>,
+    ) -> String {
+        let Some(brain) = &self.brain else {
+            return raw_reply.to_owned();
+        };
+        let (cleaned, opener) = brain.finalize_reply(raw_reply, persona);
+        self.sessions
+            .record_opener(session_id, opener, brain.config().style.avoid_repeats);
+        cleaned
+    }
+
+    async fn finish_turn(
+        &self,
+        lease: &TurnLease,
+        session_id: &str,
+        input: Option<&str>,
+        reply: &str,
+        deadline: Instant,
+    ) -> Result<(), TurnFailure> {
+        let Some((persistence, input)) = self.transcript_writer.as_ref().zip(input) else {
+            return lease
+                .finish(reply)
+                .then_some(())
+                .ok_or(TurnFailure::Interrupted);
+        };
+        let _ordered = tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => return Err(TurnFailure::Stopping),
+            _ = lease.superseded() => return Err(TurnFailure::Interrupted),
+            guard = timeout_at(deadline, persistence.order.lock()) => {
+                guard.map_err(|_| TurnFailure::Storage)?
+            }
+        };
+        // Retiring the current lease is the acceptance boundary. Only an
+        // accepted turn may enter the single SQLite write operation.
+        if !lease.finish(reply) {
+            return Err(TurnFailure::Interrupted);
+        }
+        if !reply.trim().is_empty() {
+            persistence
+                .writer
+                .append_exchange(session_id, input, reply)
+                .await
+                .map_err(|_| {
+                    tracing::warn!("native transcript write failed");
+                    TurnFailure::Storage
+                })?;
+        }
+        Ok(())
+    }
+
+    pub fn router(&self) -> Router {
+        let mut router = Router::new()
+            .route("/api/health", get(health::liveness))
+            .route("/api/ready", get(health::readiness))
+            .route("/api/chat", post(chat))
+            .route("/api/chat/stream", get(websocket::upgrade))
+            .route(
+                "/api/brain/mood",
+                get(brain_runtime::get_mood).post(brain_runtime::set_mood),
+            )
+            .route("/api/brain/runtime", get(brain_runtime::runtime_info))
+            .route("/api/agent/tools", get(agent_routes::list_tools))
+            .route("/api/agent/tools/execute", post(agent_routes::execute_tool))
+            .route("/api/agent/tasks", post(agent_routes::create_task))
+            .route("/api/agent/tasks/{task_id}", get(agent_routes::get_task))
+            .route(
+                "/api/agent/tasks/{task_id}/approve",
+                post(agent_routes::approve_task_step),
+            )
+            .route(
+                "/api/agent/tasks/{task_id}/cancel",
+                post(agent_routes::cancel_task),
+            )
+            .layer(DefaultBodyLimit::max(MAX_INPUT_BYTES))
+            .with_state(self.clone());
+        if let Some(bridge) = &self.hybrid_bridge {
+            router = router.merge(bridge.android_routes());
+        }
+        router
+    }
+
+    pub async fn serve(
+        self,
+        listener: TcpListener,
+        stop: impl Future<Output = ()> + Send + 'static,
+    ) -> io::Result<()> {
+        serve_routes(
+            listener,
+            self.router(),
+            stop,
+            &self.shutdown,
+            &self.slots,
+            self.config.max_concurrent_turns,
+        )
+        .await
+    }
+
+    fn authenticate(
+        &self,
+        headers: &HeaderMap,
+        query_token: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let Some(expected) = self.config.auth_token.as_deref() else {
+            return Ok(());
+        };
+        let token = match headers.get(header::AUTHORIZATION) {
+            Some(value) => {
+                let text = value
+                    .to_str()
+                    .map_err(|_| "Invalid authorization header format")?;
+                let mut parts = text.split_whitespace();
+                let scheme = parts.next();
+                let token = parts.next();
+                if token.is_none() || parts.next().is_some() {
+                    return Err("Invalid authorization header format");
+                }
+                if !scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer")) {
+                    return Err("Invalid authentication scheme");
+                }
+                token
+            }
+            None => query_token,
+        };
+        match token {
+            Some(token) if bool::from(token.as_bytes().ct_eq(expected.as_bytes())) => Ok(()),
+            Some(_) => Err("Invalid token"),
+            None => Err("Missing authorization header"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Reply {
+    provider: ProviderSlot,
+    text: String,
+    chunks: usize,
+    items: usize,
+    first_chunk_seconds: Option<f64>,
+}
+
+impl Reply {
+    fn record(&mut self, fragment: &str, started: Instant) -> Result<Option<usize>, TurnFailure> {
+        self.items += 1;
+        if self.items > MAX_PROVIDER_ITEMS || fragment.len() > MAX_REPLY_BYTES - self.text.len() {
+            return Err(TurnFailure::OutputLimit);
+        }
+        if fragment.is_empty() {
+            return Ok(None);
+        }
+        self.first_chunk_seconds
+            .get_or_insert_with(|| started.elapsed().as_secs_f64());
+        let index = self.chunks;
+        self.chunks += 1;
+        self.text.push_str(fragment);
+        Ok(Some(index))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TurnFailure {
+    Timeout,
+    Provider,
+    OutputLimit,
+    Stopping,
+    Unsupported,
+    ContextLimit,
+    InvalidImage,
+    Interrupted,
+    Storage,
+    Blocked,
+}
+
+impl From<ProviderFailure> for TurnFailure {
+    fn from(error: ProviderFailure) -> Self {
+        match error {
+            ProviderFailure::Unavailable => Self::Provider,
+            ProviderFailure::Timeout => Self::Timeout,
+            ProviderFailure::Unsupported => Self::Unsupported,
+            ProviderFailure::ContextLimit => Self::ContextLimit,
+            ProviderFailure::InvalidImage => Self::InvalidImage,
+            ProviderFailure::Blocked => Self::Blocked,
+        }
+    }
+}
+
+impl TurnFailure {
+    fn response(self) -> (StatusCode, &'static str, &'static str) {
+        match self {
+            Self::Timeout => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "provider_timeout",
+                "The language model request timed out. Try again shortly.",
+            ),
+            Self::Provider | Self::Stopping => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "provider_unavailable",
+                "The language model is temporarily unavailable.",
+            ),
+            Self::Unsupported => (
+                StatusCode::NOT_IMPLEMENTED,
+                "capability_unavailable",
+                "This chat provider does not support the requested input.",
+            ),
+            Self::ContextLimit => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "context_length_exceeded",
+                "The input exceeds the model's context window.",
+            ),
+            Self::InvalidImage => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_image",
+                "Use a supported JPEG or PNG image within the upload limits.",
+            ),
+            Self::Blocked => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "content_blocked",
+                "The provider blocked this request or response.",
+            ),
+            Self::Interrupted => (
+                StatusCode::CONFLICT,
+                "turn_interrupted",
+                "A newer turn replaced this request.",
+            ),
+            Self::OutputLimit | Self::Storage => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "chat_failed",
+                "The request could not be completed.",
+            ),
+        }
+    }
+
+    fn rest(self, message_id: &str, started: Instant) -> Response {
+        let (status, error, message) = self.response();
+        (
+            status,
+            Json(json!({"detail": {
+                "error": error, "message": message,
+                "elapsed_seconds": started.elapsed().as_secs_f64(),
+                "message_id": message_id,
+            }})),
+        )
+            .into_response()
+    }
+}
+
+fn capacity_exhausted() -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, "1")],
+        Json(json!({"detail": {"error": "rate_limited", "message": "Chat transport is busy."}})),
+    )
+        .into_response()
+}
+
+async fn chat(State(state): State<Transport>, request: Request) -> Response {
+    if let Err(reason) = state.authenticate(request.headers(), None) {
+        return unauthorized(reason);
+    }
+    let Ok(_permit) = state.slots.try_acquire() else {
+        return capacity_exhausted();
+    };
+    let span = tracing::info_span!("chat", transport = "rest", trace_id = %new_id());
+    async {
+        let input = tokio::select! {
+            _ = state.shutdown.cancelled() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            result = timeout_at(Instant::now() + state.config.input_timeout, Json::<ChatInput>::from_request(request, &state)) => result,
+        };
+        let input = match input {
+            Ok(Ok(Json(input))) => input,
+            Ok(Err(error)) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            }
+            Ok(Err(_)) => return invalid_input("invalid_json"),
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        };
+        let turn = match input.rest() {
+            Ok(turn) => turn,
+            Err(error) => return invalid_input(error.code()),
+        };
+        let started = Instant::now();
+        let (turn, lease) = state.begin_turn(turn);
+        let message_id = turn.message_id.clone();
+        let session_id = turn.session_id.clone();
+        let request_id = turn.request_id.clone();
+        let conversation_id = turn.conversation_id.clone();
+        let persona_version = turn.persona_version.clone();
+        let saved_input = state.transcript_writer.is_some().then(|| turn.text.clone());
+        let deadline = started + state.config.turn_timeout;
+        let reply = tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => Err(TurnFailure::Stopping),
+            _ = lease.superseded() => Err(TurnFailure::Interrupted),
+            result = timeout_at(deadline, async {
+                let (turn, persona) = state.prepare_turn_context(turn).await;
+                let mut reply = Reply::default();
+                let mut fragments = state.routed_stream(turn, deadline);
+                while let Some(fragment) = fragments.next().await {
+                    let (provider, fragment) = fragment.map_err(TurnFailure::from)?;
+                    if reply.record(&fragment, started)?.is_some() {
+                        reply.provider = provider;
+                    }
+                }
+                reply.text = state.finalize_reply(&session_id, &reply.text, persona.as_ref());
+                Ok(reply)
+            }) => result.unwrap_or(Err(TurnFailure::Timeout)),
+        };
+        let reply = match reply {
+            Ok(reply) => state.finish_turn(&lease, &session_id, saved_input.as_deref(), &reply.text, deadline).await.map(|()| reply),
+            Err(failure) => Err(failure),
+        };
+        match reply {
+            Ok(reply) => {
+                let provider = state.provider_identity(reply.provider);
+                tracing::info!(
+                    chunks = reply.chunks,
+                    first_chunk_seconds = reply.first_chunk_seconds,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "chat complete",
+                );
+                Json(json!({
+                    "session_id": session_id, "reply": reply.text, "message_id": message_id,
+                    "request_id": request_id, "conversation_id": conversation_id,
+                    "status": "ok", "provider_id": provider.id, "model_id": provider.model,
+                    "source_verified": false, "transport_id": "LAN",
+                    "metadata": {
+                        "provider": provider.id, "persona_version": persona_version,
+                        "elapsed_seconds": started.elapsed().as_secs_f64(),
+                    }
+                })).into_response()
+            }
+            Err(failure) => {
+                tracing::info!(error = failure.response().1, "chat ended");
+                failure.rest(&message_id, started)
+            }
+        }
+    }.instrument(span).await
+}
+
+fn unauthorized(reason: &'static str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        Json(json!({"detail": reason})),
+    )
+        .into_response()
+}
+
+fn invalid_input(code: &'static str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"detail": [{"type": code}]})),
+    )
+        .into_response()
+}

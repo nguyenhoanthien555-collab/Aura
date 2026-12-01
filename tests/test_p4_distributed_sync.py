@@ -30,6 +30,7 @@ from core.sync.client import SyncNetworkException, SyncRelayClient, SyncTimeoutE
 from core.sync.conflict import ConflictManager
 from core.sync.engine import SyncEngine
 from core.sync.event_log import EventLog
+from core.sync import identity
 from core.sync.identity import NodeIdentityManager
 from core.sync.inbox import InboxProcessor
 from core.sync.models import (
@@ -72,15 +73,19 @@ def test_db():
 # 1. Node Identity Tests
 # ---------------------------------------------------------------------------
 
-def test_node_identity(test_db):
+def test_node_identity(test_db, monkeypatch, tmp_path):
     """Verifies stable, non-IP node identity."""
-    NodeIdentityManager.reset_for_tests()
+    monkeypatch.setattr(identity, "SessionLocal", test_db)
+    monkeypatch.setattr(identity, "init_sync_tables", lambda: None)
+    monkeypatch.setattr(NodeIdentityManager, "_identity_file", tmp_path / "node_identity.json")
+    monkeypatch.setattr(NodeIdentityManager, "_instance", None)
     node = NodeIdentityManager.get_local_node(node_type=SyncNodeType.LAPTOP.value)
     assert node.node_id.startswith("node_laptop_")
     assert node.node_type == SyncNodeType.LAPTOP.value
     assert len(node.installation_id) > 10
 
     # Ensure idempotency / stability on reload
+    NodeIdentityManager.reset_for_tests()
     node_again = NodeIdentityManager.get_local_node(node_type=SyncNodeType.LAPTOP.value)
     assert node.node_id == node_again.node_id
     assert node.installation_id == node_again.installation_id

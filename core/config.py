@@ -84,6 +84,7 @@ DEFAULT_CONFIG = {
         # which one is still empty.
         "custom_base_url": "",
         "custom_model": "",
+        "custom_prompt_cache": None,
 
         # Which provider answers which kind of question. Empty means
         # "whatever `provider` above says", which is the default and what

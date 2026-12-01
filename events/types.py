@@ -127,6 +127,8 @@ class ResponseEvent(Event):
 class StreamStartedEvent(Event):
     """Generation began. No text yet."""
 
+    stream_id: str = ""
+
 
 @dataclass(frozen=True)
 class StreamChunkEvent(Event):
@@ -140,6 +142,7 @@ class StreamChunkEvent(Event):
 
     text: str
     index: int = 0
+    stream_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -173,6 +176,7 @@ class StreamFinishedEvent(Event):
     # it would occasionally hand one client another client's reply. Empty
     # for callers that never had a session id.
     session_id: str = ""
+    stream_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,13 @@ class ListeningEvent(Event):
     """Microphone capture started or stopped."""
 
     active: bool = True
+
+
+@dataclass(frozen=True)
+class InputActivityStartedEvent(Event):
+    """Acoustic activity began during an explicitly opened capture."""
+
+    sample_offset: int
 
 
 @dataclass(frozen=True)
@@ -266,6 +277,7 @@ class CompanionNotificationEvent(Event):
     confidence: float = 0.0
     source: str = ""                  # app or window that prompted it
     device_id: str = ""
+    delivery_committed: bool = False
 
 
 # ----------------------------------------------------------------------

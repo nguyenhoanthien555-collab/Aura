@@ -87,6 +87,12 @@ def hash_payload(data) -> str:
         except Exception:
             pass
 
+    if _rust_sync is not None and hasattr(_rust_sync, "compute_payload_hash"):
+        try:
+            return "sha256:" + _rust_sync.compute_payload_hash(data, ensure_ascii=True)
+        except Exception:
+            pass
+
     canonical = json.dumps(
         data, sort_keys=True, separators=(",", ":"), default=str
     )

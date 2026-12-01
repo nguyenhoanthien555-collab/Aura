@@ -257,7 +257,13 @@ class ProactiveEngine:
         with self._tick_lock:
             return self._tick_locked()
 
-    def _tick_locked(self) -> ProactiveDecision:
+    def tick_scheduled(self, recover, commit) -> ProactiveDecision:
+        """Commit an approved send through the worker that owns the schedule."""
+        with self._tick_lock:
+            self.policy.recover_sends(recover())
+            return self._tick_locked(commit=commit)
+
+    def _tick_locked(self, commit=None) -> ProactiveDecision:
         """
         Consider speaking. Returns the decision either way.
 
@@ -286,9 +292,16 @@ class ProactiveEngine:
         if not allowed:
             return ProactiveDecision.silent(reason)
 
-        self._deliver(decision, message)
-
-        self.policy.note_sent(decision.category, message)
+        when = None
+        if commit is not None:
+            when = self.policy.clock()
+            commit(decision, message, when)
+        if when is None:
+            self._deliver(decision, message)
+            self.policy.note_sent(decision.category, message)
+        else:
+            self._deliver(decision, message, delivery_committed=True)
+            self.policy.note_sent(decision.category, message, when=when)
         self._rotation += 1
 
         return ProactiveDecision(
@@ -299,7 +312,7 @@ class ProactiveEngine:
             detail=message,
         )
 
-    def _deliver(self, decision: ProactiveDecision, message: str) -> None:
+    def _deliver(self, decision: ProactiveDecision, message: str, *, delivery_committed=False) -> None:
         """
         Hand the message to the existing notification transport.
 
@@ -317,6 +330,7 @@ class ProactiveEngine:
                 priority=decision.priority.value,
                 confidence=1.0,
                 source="proactive",
+                delivery_committed=delivery_committed,
             )
         )
 

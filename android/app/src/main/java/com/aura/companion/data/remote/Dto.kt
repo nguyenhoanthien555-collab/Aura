@@ -109,6 +109,7 @@ data class NotificationDto(
     val confidence: Double = 0.0,
     val source: String = "",
     @SerialName("created_at") val createdAt: Double = 0.0,
+    @SerialName("lease_token") val leaseToken: String? = null,
 )
 
 @Serializable
@@ -117,6 +118,19 @@ data class NotificationsResponseDto(
     val count: Int = 0,
     @SerialName("companion_enabled") val companionEnabled: Boolean = true,
 )
+
+@Serializable
+data class NotificationClaimDto(@SerialName("device_id") val deviceId: String)
+
+@Serializable
+data class NotificationAcknowledgementDto(
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("notification_id") val notificationId: String,
+    @SerialName("lease_token") val leaseToken: String,
+)
+
+@Serializable
+data class NotificationAcknowledgementResponseDto(val acknowledged: Boolean)
 
 // ---------------------------------------------------------------------------
 // Agent tool protocol - the structured migration's wire types.

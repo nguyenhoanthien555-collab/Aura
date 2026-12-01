@@ -1,0 +1,57 @@
+{
+  "rest": {
+    "request": {
+      "message": "Chào Yuna",
+      "session_id": "fixture-session",
+      "context": {
+        "message_id": "fixture-rest-message"
+      }
+    },
+    "response": {
+      "session_id": "fixture-session",
+      "message_id": "fixture-rest-message",
+      "reply": "Tớ nghe cậu đây 👋.",
+      "metadata": {
+        "provider": "fixture"
+      }
+    },
+    "empty_status": 422
+  },
+  "ws": {
+    "session_id": "fixture-session",
+    "request": {
+      "message": "  Chào Yuna  ",
+      "context": {},
+      "metadata": {}
+    },
+    "frames": [
+      {
+        "type": "started",
+        "session_id": "fixture-session"
+      },
+      {
+        "type": "chunk",
+        "session_id": "fixture-session",
+        "chunk": "Tớ nghe",
+        "index": 0
+      },
+      {
+        "type": "chunk",
+        "session_id": "fixture-session",
+        "chunk": " cậu đây 👋.",
+        "index": 1
+      },
+      {
+        "type": "complete",
+        "session_id": "fixture-session",
+        "text": "Tớ nghe cậu đây 👋.",
+        "total_chunks": 2
+      }
+    ],
+    "errors": [
+      "invalid_json",
+      "empty_message",
+      "message_too_long"
+    ]
+  }
+}

@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -898,7 +899,7 @@ task = rt.execute_compound_task(task.task_id, exc, interactive=True)
 assert task.status == TaskStatus.WAITING.value
 sys.exit(0)
 """
-    p1 = subprocess.run([python_exe, "-c", script_1], capture_output=True, text=True, cwd="D:/AURA", env=dict(os.environ))
+    p1 = subprocess.run([python_exe, "-c", script_1], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
     assert p1.returncode == 0, f"Process 1 failed: {p1.stderr}"
 
     script_2 = f"""
@@ -923,7 +924,7 @@ assert conf.status == "PENDING"
 assert conf.tool == "dangerous_wipe"
 sys.exit(0)
 """
-    p2 = subprocess.run([python_exe, "-c", script_2], capture_output=True, text=True, cwd="D:/AURA", env=dict(os.environ))
+    p2 = subprocess.run([python_exe, "-c", script_2], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
     assert p2.returncode == 0, f"Process 2 failed: {p2.stderr}"
 
 
@@ -948,7 +949,7 @@ rt.update_task_status(task.task_id, TaskStatus.WAITING.value, error="Waiting for
 clar = rt.create_clarification_request(task_id=task.task_id, goal="open app", questions=["Which app?"])
 sys.exit(0)
 """
-    p1 = subprocess.run([python_exe, "-c", script_1], capture_output=True, text=True, cwd="D:/AURA", env=dict(os.environ))
+    p1 = subprocess.run([python_exe, "-c", script_1], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
     assert p1.returncode == 0, f"Process 1 failed: {p1.stderr}"
 
     script_2 = f"""
@@ -972,7 +973,7 @@ assert clars[0].status == "PENDING"
 assert clars[0].questions == ["Which app?"]
 sys.exit(0)
 """
-    p2 = subprocess.run([python_exe, "-c", script_2], capture_output=True, text=True, cwd="D:/AURA", env=dict(os.environ))
+    p2 = subprocess.run([python_exe, "-c", script_2], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
     assert p2.returncode == 0, f"Process 2 failed: {p2.stderr}"
 
 
@@ -1025,7 +1026,7 @@ rt.update_step("st_0", StepStatus.COMPLETED.value, result={{"ok": True, "output"
 rt.update_task_status(task.task_id, TaskStatus.RUNNING.value, current_step_id="st_1")
 sys.exit(0)
 """
-    p1 = subprocess.run([python_exe, "-c", script_1], capture_output=True, text=True, cwd="D:/AURA", env=dict(os.environ))
+    p1 = subprocess.run([python_exe, "-c", script_1], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
     assert p1.returncode == 0, f"Process 1 failed: {p1.stderr}"
 
     script_2 = f"""
@@ -1068,7 +1069,7 @@ assert recovered_task.status == TaskStatus.COMPLETED.value
 assert len(call_records) == 1
 sys.exit(0)
 """
-    p2 = subprocess.run([python_exe, "-c", script_2], capture_output=True, text=True, cwd="D:/AURA", env=dict(os.environ))
+    p2 = subprocess.run([python_exe, "-c", script_2], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
     assert p2.returncode == 0, f"Process 2 failed: {p2.stderr}"
 
 
@@ -1115,8 +1116,8 @@ except Exception as e:
     sys.exit(1)
 """
 
-    p1 = subprocess.Popen([python_exe, "-c", proc_script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd="D:/AURA", env=dict(os.environ))
-    p2 = subprocess.Popen([python_exe, "-c", proc_script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd="D:/AURA", env=dict(os.environ))
+    p1 = subprocess.Popen([python_exe, "-c", proc_script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
+    p2 = subprocess.Popen([python_exe, "-c", proc_script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=Path(__file__).resolve().parents[1], env=dict(os.environ))
 
     out1, _ = p1.communicate()
     out2, _ = p2.communicate()

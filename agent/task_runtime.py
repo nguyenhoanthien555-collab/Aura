@@ -4261,6 +4261,7 @@ class TaskRuntime:
             elif existing_conf is not None:
                 # If a confirmation was already issued for this step, it must be validated/consumed
                 requires_confirmation = True
+            approved_fingerprint = None
 
             if requires_confirmation:
                 conf = None if renew_restart_confirmation else (
@@ -4352,8 +4353,9 @@ class TaskRuntime:
                             current_step_id=step.step_id,
                         )
                         return self.get_task(task_id)  # type: ignore
+                    approved_fingerprint = expected_fp
 
-                elif conf.status in ("CONSUMED", "INVALIDATED", "EXPIRED", "CANCELLED"):
+                else:
                     res_dict = {
                         "ok": False,
                         "status": ToolStatus.DENIED.value,
@@ -4403,7 +4405,13 @@ class TaskRuntime:
                 cancelled_during_dispatch = False
                 confirmation_token = None
                 try:
-                    if requires_confirmation:
+                    confirm_invocation = None
+                    if approved_fingerprint is not None:
+                        def confirm_invocation(tool, arguments):
+                            return compute_invocation_fingerprint(
+                                task_id, step.step_id, tool.name, arguments,
+                            ) == approved_fingerprint
+                    elif requires_confirmation:
                         confirmation_token = current_confirm_callback.set(
                             lambda tool, args: tool.name == step.tool and args == resolved_args
                         )
@@ -4424,6 +4432,10 @@ class TaskRuntime:
                                 return ToolResult(ok=False, tool=step.tool, status=ToolStatus.DENIED.value,
                                                   error_code="OVERNIGHT_ADMISSION_REVOKED",
                                                   error="Batch admission was revoked before dispatch")
+                            if confirm_invocation is not None:
+                                return executor.execute(
+                                    step.tool, resolved_args, invocation_confirmation=confirm_invocation,
+                                )
                             return executor.execute(step.tool, resolved_args)
                         finally:
                             if owner:

@@ -67,6 +67,16 @@ interface AuraApi {
         @Query("device_id") deviceId: String,
     ): Response<NotificationsResponseDto>
 
+    @POST("api/notifications/claim")
+    suspend fun claimNotifications(
+        @Body request: NotificationClaimDto,
+    ): Response<NotificationsResponseDto>
+
+    @POST("api/notifications/acknowledge")
+    suspend fun acknowledgeNotification(
+        @Body request: NotificationAcknowledgementDto,
+    ): Response<NotificationAcknowledgementResponseDto>
+
     // ------------------------------------------------------------------
     // Agent tool protocol (server/routes/agent.py, server/routes/device.py)
     // ------------------------------------------------------------------

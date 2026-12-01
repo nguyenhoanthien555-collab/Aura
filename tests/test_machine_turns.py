@@ -517,6 +517,25 @@ def test_streaming_a_conversational_turn_is_unchanged():
     assert StreamChunkEvent in bus.kinds()
     assert StreamFinishedEvent in bus.kinds()
     assert ResponseEvent in bus.kinds()
+    stream_events = [
+        event for event in bus.events
+        if isinstance(event, (StreamStartedEvent, StreamChunkEvent, StreamFinishedEvent))
+    ]
+    assert stream_events[0].stream_id
+    assert {event.stream_id for event in stream_events} == {stream_events[0].stream_id}
+
+
+def test_closing_conversational_generator_terminates_its_stream():
+    bus = FakeBus()
+    store = FakeStore()
+    stream = manager(llm=FakeLLM("hey"), store=store, bus=bus).chat_stream("hello")
+    assert next(stream) == "hey"
+    stream.close()
+    first = next(event for event in bus.events if isinstance(event, StreamStartedEvent))
+    terminal = next(event for event in bus.events if isinstance(event, StreamFinishedEvent))
+    assert terminal.stream_id == first.stream_id
+    assert not terminal.ok
+    assert store.saved == []
 
 
 # ----------------------------------------------------------------------
