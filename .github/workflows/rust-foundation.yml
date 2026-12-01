@@ -93,6 +93,7 @@ jobs:
         run: >
           python -m pytest -q tests/test_native_foundation.py tests/test_structured_chat_prompt.py
           tests/test_settings_fixture.py
+          tests/test_phase5c_agent_runtime.py
           tests/test_temporal.py tests/test_observations.py
           tests/test_p4_distributed_sync.py tests/test_phase2_android_sync.py
           tests/test_native_proactive_schedule.py
