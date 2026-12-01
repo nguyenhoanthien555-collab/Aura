@@ -1,4 +1,13 @@
-# Current Task: Play Protect Hardening, Dual Flavors & Release Signing Verified (2026-12-01 23:35)
+# Current Task: Physical OPPO Phone Install Verified (`IBCQMB4PTGNZJVTO` / `CPH2251`, 2026-12-01 23:48)
+
+On 2026-12-01 23:46–23:48, installed and verified the signed Play-Protect-hardened Release build (`app-standard-release.apk`) directly on the owner's physical Android 13 `arm64-v8a` phone (`IBCQMB4PTGNZJVTO`, model `CPH2251`) alongside Orca Emulator (`emulator-5554`):
+
+- Installed `D:\YUNA\android\app\build\outputs\apk\standard\release\app-standard-release.apk` (`Success`), mapped `adb -s IBCQMB4PTGNZJVTO reverse tcp:8012 tcp:8012`, launched `com.aura.companion/.MainActivity` cleanly (`0` `FATAL EXCEPTION` entries in `logcat`), and verified live Obsidian Dark Mode rendering on the physical phone (`Vision` Hub screen).
+
+**Remaining operator-side gates**:
+- Test live chat/voice/alarm directly on the physical phone (`http://127.0.0.1:8012` via USB ADB reverse or HTTPS tunnel), live Warudo scene (port `39539`), live Gemini/Groq API verification, and Google Play Console Internal Testing upload (`app-standard-release.aab`).
+
+---
 
 On 2026-12-01 22:25–23:35, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) completed full Play Protect / Android security hardening (`Part A`) and Release signing + Play Console distribution setup (`Part B`):
 

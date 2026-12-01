@@ -1,3 +1,7 @@
+## 2026-12-01 23:48 — Physical OPPO `CPH2251` Phone Running Signed `StandardRelease` Build
+
+Physical Android 13 device `IBCQMB4PTGNZJVTO` (`CPH2251`, `arm64-v8a`) has signed `app-standard-release.apk` installed cleanly, `adb reverse tcp:8012 tcp:8012` active, and `com.aura.companion` verified live with `0` crashes.
+
 ## 2026-12-01 23:35 — Android Play Protect Hardening, Dual Flavors & Release Signing Verified
 
 Android companion now separates `standard` (Play Protect / Google Play Store clean: zero `SEND_SMS`/`READ_SMS`, zero `MANAGE_EXTERNAL_STORAGE`, zero `USE_EXACT_ALARM`, zero `AccessibilityService`, non-exported alarm activity/receiver + dedicated `AlarmBootReceiver`, Intent SMS composer + SAF `.gguf` import) and `automation` (personal Accessibility tooling) product flavors, alongside `signingConfigs.release` backed by gitignored `android/keystore.properties` and local `android/yuna-release.jks`. Both flavors pass **584/584** JVM tests (`58` suites), R8-minified signed `app-standard-release.apk`, `app-standard-release.aab`, and `app-automation-release.apk` verify under `apksigner`, and `app-standard-release.apk` runs live on Orca Emulator (`Yuna_API35`) against `:8012` `yuna-transport.exe`.

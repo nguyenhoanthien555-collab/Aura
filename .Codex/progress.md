@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-01 23:48 — Physical Phone (`IBCQMB4PTGNZJVTO` / OPPO `CPH2251`, Android 13) Release Install Verified
+
+- Installed signed `app-standard-release.apk` (`arm64-v8a` native libs included) onto physical phone `IBCQMB4PTGNZJVTO` (`CPH2251`, Android 13) with `Success`.
+- Configured `adb -s IBCQMB4PTGNZJVTO reverse tcp:8012 tcp:8012` for live local Rust-first backend access over loopback (`http://127.0.0.1:8012`), launched `com.aura.companion/.MainActivity`, verified `0` `FATAL EXCEPTION` entries in `logcat`, and inspected live Dark Mode rendering on the device.
+
 ## 2026-12-01 23:35 — Play Protect Hardening, Dual Product Flavors (`standard`/`automation`) & Signed Release APK/AAB
 
 - **Permission & Component Lockdown (`AndroidManifest.xml`, `AlarmBootReceiver.kt`, `DeviceTaskDispatcher.kt`, `ModelsSection.kt`)**:
