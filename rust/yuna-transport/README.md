@@ -138,6 +138,15 @@ startup, up to 64 KiB, and sends each chat message in the user role. The
 benchmark accepts the equivalent `--native-system-prompt path/to/file.md`
 for standalone testing. This previews the role boundary for Brain migration.
 
+The same setting also accepts a directory containing `system.md` and
+`personality.md`. For the repository assets, set
+`YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE=prompts`. Native Brain composes
+these sections using the Python prompt format. The Gemini and Groq
+system-prompt settings accept the same directory form. Each provider keeps
+the loaded text for its lifetime, including local fallback.
+Run `python -m scripts.verify_native_personality_assets target/release/yuna-transport.exe`
+to compare the actual REST and WebSocket payloads with Python.
+
 Set `YUNA_LOCAL_PROVIDER_HISTORY=1` to retain native text exchanges in
 memory. Reuse the same session ID across REST and WebSocket. History has
 a limit of 64 recently completed sessions, with up to eight complete

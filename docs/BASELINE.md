@@ -307,3 +307,11 @@ After deriving that path from the test file, all 22 tests in the agent
 runtime module passed. The native-wheel recovery, Memory and Autonomy
 group passed 35 tests. The remaining broad baseline failures have
 not received a complete rerun after these fixture changes.
+
+Native Brain can now load the existing static system and personality
+assets directly from a prompt directory. Five Python-oracle cases passed
+through REST and WebSocket on a Windows release, including Unicode,
+universal newline conversion, missing assets and edits after startup.
+Gemini's local fallback retains the primary's loaded prompt snapshot.
+Dynamic persona, mood, context and tool behavior remain separate migration
+work. The repository prompt assets currently identify the companion as Aura.

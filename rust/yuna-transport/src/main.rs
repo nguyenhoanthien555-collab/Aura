@@ -432,8 +432,7 @@ async fn serve_gemini(
         None => provider,
     };
     let address = listener.local_addr()?;
-    let mut transport = Transport::new(config, Arc::new(provider));
-    if let Some((port, fallback_model)) = fallback {
+    let fallback = if let Some((port, fallback_model)) = fallback {
         if port == address.port() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -441,12 +440,13 @@ async fn serve_gemini(
             )
             .into());
         }
-        let local = LocalProvider::new(port, fallback_model)?.with_vision(vision);
-        let local = match prompt.as_deref() {
-            Some(path) => local.with_system_prompt_file(path)?,
-            None => local,
-        };
-        transport = transport.with_fallback(Arc::new(local));
+        Some(provider.local_fallback(port, fallback_model)?)
+    } else {
+        None
+    };
+    let mut transport = Transport::new(config, Arc::new(provider));
+    if let Some(fallback) = fallback {
+        transport = transport.with_fallback(Arc::new(fallback));
     }
     tracing::info!(%address, provider = "gemini", "chat transport listening");
     transport.serve(listener, stop()).await?;

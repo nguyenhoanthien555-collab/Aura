@@ -4,6 +4,7 @@ members = [
     "rust/sync-rs",
     "rust/temporal-rs",
     "rust/yuna-autonomy",
+    "rust/yuna-brain",
     "rust/yuna-memory",
     "rust/yuna-transport",
     "rust/yuna-voice",

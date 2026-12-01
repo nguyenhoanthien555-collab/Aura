@@ -1,10 +1,4 @@
-use std::{
-    fs::File,
-    io::{self, Read},
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, path::Path, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eventsource_stream::Eventsource;
@@ -17,7 +11,6 @@ use crate::{ChatExchange, ChunkStream, Provider, ProviderFailure, ProviderIdenti
 const MAX_SSE_BYTES: usize = 1024 * 1024;
 const MAX_TOKENS: u32 = 128;
 const MAX_ERROR_BYTES: usize = 4096;
-const MAX_SYSTEM_PROMPT_BYTES: u64 = 64 * 1024;
 const MAX_IMAGE_BYTES: usize = 720 * 1024;
 const MAX_IMAGE_PIXELS: usize = 8_000_000;
 
@@ -64,8 +57,14 @@ impl LocalProvider {
 
     /// Load trusted application text once, before accepting any user turns.
     pub fn with_system_prompt_file(mut self, path: &Path) -> io::Result<Self> {
-        self.system_prompt = Some(read_system_prompt(File::open(path)?)?);
+        self.system_prompt = Some(yuna_brain::load_system_prompt(path)?);
         Ok(self)
+    }
+
+    #[cfg(feature = "cloud-gemini")]
+    pub(crate) fn with_system_prompt(mut self, prompt: Option<Arc<str>>) -> Self {
+        self.system_prompt = prompt;
+        self
     }
 
     pub fn secondary(&self, port: u16, model: String) -> io::Result<Self> {
@@ -129,20 +128,6 @@ impl LocalProvider {
         self.direct_token_count = true;
         self
     }
-}
-
-pub(crate) fn read_system_prompt(source: impl Read) -> io::Result<Arc<str>> {
-    let mut text = String::new();
-    let bytes = source
-        .take(MAX_SYSTEM_PROMPT_BYTES + 1)
-        .read_to_string(&mut text)?;
-    if bytes as u64 > MAX_SYSTEM_PROMPT_BYTES || text.trim().is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid system prompt file size",
-        ));
-    }
-    Ok(text.into())
 }
 
 #[derive(Serialize)]
@@ -667,7 +652,7 @@ impl GroqProvider {
     }
 
     pub fn with_system_prompt_file(mut self, path: &Path) -> io::Result<Self> {
-        self.system_prompt = Some(read_system_prompt(File::open(path)?)?);
+        self.system_prompt = Some(yuna_brain::load_system_prompt(path)?);
         Ok(self)
     }
 
@@ -708,20 +693,6 @@ impl Provider for GroqProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn system_prompt_limits_apply_at_startup() {
-        assert_eq!(
-            &*read_system_prompt("Tớ là Yuna".as_bytes()).unwrap(),
-            "Tớ là Yuna"
-        );
-        assert!(read_system_prompt(" \r\n".as_bytes()).is_err());
-        assert!(read_system_prompt([0xff].as_slice()).is_err());
-        assert!(
-            read_system_prompt(vec![b'x'; MAX_SYSTEM_PROMPT_BYTES as usize + 1].as_slice())
-                .is_err()
-        );
-    }
 
     #[test]
     fn user_content_cannot_create_or_replace_the_system_message() {

@@ -3270,6 +3270,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuna-brain"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "yuna-memory"
 version = "0.1.0"
 dependencies = [
@@ -3303,6 +3310,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "yuna-brain",
  "yuna-memory",
 ]
 

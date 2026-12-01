@@ -1,4 +1,4 @@
-use std::{fs::File, io, path::Path, sync::Arc};
+use std::{io, path::Path, sync::Arc};
 
 use reqwest::{
     StatusCode, Url,
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::{
     ChunkStream, Provider, ProviderFailure, ProviderIdentity, Turn,
-    local_provider::{body_failure, cloud_client, inline_image, read_system_prompt, sse_events},
+    local_provider::{body_failure, cloud_client, inline_image, sse_events},
 };
 
 const BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models/";
@@ -57,8 +57,18 @@ impl GeminiProvider {
     }
 
     pub fn with_system_prompt_file(mut self, path: &Path) -> io::Result<Self> {
-        self.system_prompt = Some(read_system_prompt(File::open(path)?)?);
+        self.system_prompt = Some(yuna_brain::load_system_prompt(path)?);
         Ok(self)
+    }
+
+    pub fn local_fallback(
+        &self,
+        port: u16,
+        model: String,
+    ) -> io::Result<crate::local_provider::LocalProvider> {
+        Ok(crate::local_provider::LocalProvider::new(port, model)?
+            .with_vision(self.vision)
+            .with_system_prompt(self.system_prompt.clone()))
     }
 
     pub fn with_vision(mut self, vision: bool) -> Self {
@@ -314,6 +324,38 @@ mod tests {
         assert!(!format!("{request:?}").contains(KEY));
         assert!(GeminiProvider::new("../other".into(), KEY).is_err());
         assert!(GeminiProvider::new("fixture".into(), "header\ninvalid").is_err());
+    }
+
+    #[tokio::test]
+    async fn local_fallback_keeps_the_primary_personality_snapshot() {
+        let app = Router::new().route("/v1/chat/completions", post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["messages"][0], json!({
+                "role": "system", "content": "Original personality"
+            }));
+            ([(header::CONTENT_TYPE, "text/event-stream")],
+             "data: {\"choices\":[{\"delta\":{\"content\":\"matched\"}}]}\n\ndata: [DONE]\n\n")
+        }));
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut primary = GeminiProvider::new("fixture".into(), KEY)
+            .unwrap()
+            .with_vision(true);
+        primary.system_prompt = Some("Original personality".into());
+        let fallback = primary.local_fallback(port, "fixture".into()).unwrap();
+        primary.system_prompt = Some("Updated personality".into());
+        assert!(fallback.supports_vision());
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            fallback.stream(sample_turn()).collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.len(), 1);
+        assert!(matches!(&reply[0], Ok(text) if text == "matched"));
+        task.abort();
     }
 
     #[tokio::test]

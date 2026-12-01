@@ -120,6 +120,8 @@ jobs:
           python -m scripts.verify_rust_notification_bridge target/release-candidate/yuna-transport.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m scripts.verify_rust_gemini_config target/release-candidate/yuna-transport.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m scripts.verify_native_personality_assets target/release-candidate/yuna-transport.exe
       - name: Upload the verified Windows release candidate
         if: matrix.mode == 'native'
         uses: actions/upload-artifact@v4
