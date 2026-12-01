@@ -3,6 +3,7 @@ members = [
     "rust/streaming-rs",
     "rust/sync-rs",
     "rust/temporal-rs",
+    "rust/yuna-agent",
     "rust/yuna-autonomy",
     "rust/yuna-brain",
     "rust/yuna-memory",

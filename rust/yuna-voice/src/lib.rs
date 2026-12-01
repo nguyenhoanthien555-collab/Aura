@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod duplex;
 pub mod pcm;
 pub mod playback;
 

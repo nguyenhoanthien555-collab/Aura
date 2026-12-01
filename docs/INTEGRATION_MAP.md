@@ -34,10 +34,13 @@ python -m scripts.run_yuna_rust --mode native --port 8012 `
 | Response Style (`RESPONSE STYLE` + opener variety + corporate filler stripper) | **Rust (`yuna-brain::style`)** | Protects fenced & inline code blocks, per-session opener ring |
 | Persona Reply Validator (coarse pronouns, vocative/self guards, quotes, emoji collapse, address thinning) | **Rust (`yuna-brain::validator`)** | Runs after `style()` in exact Python order |
 | Current Time (`CURRENT TIME`) & Foreground App (`CURRENT APP`) | **Rust (`yuna-brain::composer`)** | Zero-dep civil clock + Android `context.app`/`screen_note` |
-| Episodic Memory Recall (`MEMORY`) & Transcript Read/Write | **Rust (`yuna-memory` SQLx)** | FTS5 + vector hybrid recall (<3 ms), atomic pair writes |
-| Android Settings, Providers, Sync, Memory Writes, Notifications, Screen Upload | **Python FastAPI (bridged via `YUNA_TRANSPORT_HYBRID=1`)** | 34 Android compatibility endpoints on same listener |
-| Agent & Tool Execution (`agent/runtime.py`, `agent/task_runtime.py`, `tools/executor.py`) | **Python FastAPI (bridged)** | Next major native port target (consent, approvals, verification, recovery) |
-| Autonomy Planner/Reflection, STT/TTS engines, Warudo live scene | **Python + Rust PyO3 wheels** | `yuna-autonomy`, `yuna-voice`, `yuna-world` wheels active |
+| Episodic Memory Recall (`MEMORY`), Transcript Read/Write, Consolidation & Decay | **Rust (`yuna-memory` SQLx)** | FTS5 + vector hybrid recall (<3 ms), atomic pair writes, `consolidation.rs` dedup/decay/prune |
+| Native Agent & Tool Execution (`/api/agent/tools*`, `/api/agent/tasks*`) | **Rust (`yuna-agent` + `yuna-transport`)** | 5-gate `ToolPolicy`, SHA-256 fingerprints, durable SQLite `TaskRuntime`, scoped one-use approvals, startup recovery (never auto-approves sensitive steps), postcondition verification, jailed builtins (`YUNA_AGENT_ENABLED=1`) |
+| Autonomy Outbox, Scheduler, Goal Continuity & Reflection | **Rust (`yuna-autonomy` SQLx)** | Durable outbox, leased scheduler, cooldown transactions, `planner.rs` goal checkpoints & reflection store |
+| Voice Capture, Playback, Continuous Duplex & Echo Suppression | **Rust (`yuna-voice`)** | CPAL/WASAPI, PCM16, MP3, `duplex.rs` reference-envelope echo gate & 40 ms barge-in (pending physical mic/speaker soak) |
+| World / Warudo Expressions & Lip-Sync Scene Controller | **Rust (`yuna-world`)** | `vmc.rs` + `warudo.rs` + `scene.rs` coordinated VMC OSC & iFacialMocap controller (pending live Warudo scene run) |
+| Identity Normalization (`Yuna`) | **Rust (`yuna-brain`)** | Opt-in `YUNA_BRAIN_IDENTITY=Yuna` (default preserves legacy `Aura` oracle parity) |
+| Android 34 Compatibility Endpoints (Settings, Providers, Sync, Memory Writes, Notifications, Screen Upload, Device Accessibility Poll) | **Python FastAPI (bridged via `YUNA_TRANSPORT_HYBRID=1`)** | Mounted seamlessly on the same Rust listener for zero-downtime cutover |
 
 ## 3. Overlap Audit: Migration Branch (`codex/rust-brain-persona`) vs Owner Dirty Tree (`D:\YUNA`)
 

@@ -181,3 +181,130 @@ async fn unified_native_brain_and_hybrid_android_bridge() {
     model_task.abort();
     upstream_task.abort();
 }
+
+#[tokio::test]
+async fn native_agent_routes_enforce_policy_scoped_approval_and_verification() {
+    use yuna_agent::{
+        builtins::register_default_tools,
+        executor::{ToolExecutor, ToolRegistry},
+        policy::ToolPolicy,
+        runtime::TaskRuntime,
+    };
+    use yuna_transport::fixture::FixtureProvider;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("agent_http.db");
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let mut reg = ToolRegistry::new();
+    register_default_tools(&mut reg, Some(ws.clone()), None);
+    let mut policy = ToolPolicy {
+        enabled: true,
+        ..ToolPolicy::default()
+    };
+    policy.allowed.insert("system_information".into());
+    policy.allowed.insert("workspace_write_note".into());
+    policy.allowed.insert("workspace_read_file".into());
+    let agent = Arc::new(
+        TaskRuntime::open(&db_path, Arc::new(ToolExecutor::new(reg, policy)))
+            .await
+            .unwrap(),
+    );
+    let router = Transport::new(
+        AppConfig {
+            auth_token: Some("agent-tok".into()),
+            ..AppConfig::default()
+        },
+        Arc::new(FixtureProvider),
+    )
+    .with_agent(agent)
+    .router();
+
+    // 1. List tools
+    let tools_resp = router
+        .clone()
+        .oneshot(
+            Request::get("/api/agent/tools")
+                .header(header::AUTHORIZATION, "Bearer agent-tok")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tools_resp.status(), StatusCode::OK);
+    let tools_json: Value =
+        serde_json::from_slice(&to_bytes(tools_resp.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(tools_json["count"], 3);
+
+    // 2. Direct path-traversal attempt fails closed
+    let bad_resp = router
+        .clone()
+        .oneshot(
+            Request::post("/api/agent/tools/execute")
+                .header(header::AUTHORIZATION, "Bearer agent-tok")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"tool": "workspace_read_file", "arguments": {"path": "../secret.txt"}})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Create durable task -> pauses for scoped approval on Sensitive write step
+    let create_resp = router
+        .clone()
+        .oneshot(
+            Request::post("/api/agent/tasks")
+                .header(header::AUTHORIZATION, "Bearer agent-tok")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "session_id": "s-agent",
+                        "goal": "write and verify note",
+                        "steps": [
+                            {"name": "sys", "tool": "system_information", "arguments": {}},
+                            {"name": "write", "tool": "workspace_write_note", "arguments": {"path": "ok.txt", "content": "rust-first"}, "depends_on": [0]},
+                            {"name": "read", "tool": "workspace_read_file", "arguments": {"path": "ok.txt"}, "depends_on": [1]}
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let paused: Value =
+        serde_json::from_slice(&to_bytes(create_resp.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(paused["status"], "PAUSED_CONFIRMATION");
+    let task_id = paused["task_id"].as_str().unwrap();
+    let appr = &paused["pending_approvals"][0];
+
+    // 4. Approve exact scoped invocation -> completes write + verified read
+    let approve_resp = router
+        .oneshot(
+            Request::post(format!("/api/agent/tasks/{task_id}/approve"))
+                .header(header::AUTHORIZATION, "Bearer agent-tok")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "step_id": appr["step_id"],
+                        "approval_id": appr["approval_id"],
+                        "fingerprint": appr["fingerprint"],
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(approve_resp.status(), StatusCode::OK);
+    let done: Value =
+        serde_json::from_slice(&to_bytes(approve_resp.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(done["status"], "COMPLETED");
+    assert_eq!(done["steps"][2]["output"]["content"], "rust-first");
+}

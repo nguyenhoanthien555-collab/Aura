@@ -20,6 +20,10 @@ pub struct BrainConfig {
     pub timezone_name: String,
     pub utc_offset_minutes: i32,
     pub validate_replies: bool,
+    /// Optional production identity normalization (e.g., Some("Yuna")).
+    /// None preserves legacy "Aura" prompt parity for existing oracle suites.
+    #[serde(default)]
+    pub identity_name: Option<String>,
 }
 
 impl BrainConfig {
@@ -40,6 +44,7 @@ impl BrainConfig {
             timezone_name: String::new(),
             utc_offset_minutes: 0,
             validate_replies: false,
+            identity_name: None,
         }
     }
 
@@ -53,6 +58,7 @@ impl BrainConfig {
             timezone_name: "local time".into(),
             utc_offset_minutes: 7 * 60,
             validate_replies: true,
+            identity_name: None,
         }
     }
 }
@@ -219,7 +225,19 @@ impl BrainEngine {
         let system_prompt = if sections.is_empty() {
             None
         } else {
-            Some(sections.join("\n\n"))
+            let mut joined = sections.join("\n\n");
+            if let Some(name) = self
+                .config
+                .identity_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("aura"))
+            {
+                joined = joined.replace("You are Aura", &format!("You are {name}"))
+                    .replace("You are still Aura", &format!("You are still {name}"))
+                    .replace("Reply as Aura", &format!("Reply as {name}"));
+            }
+            Some(joined)
         };
         PreparedTurn {
             system_prompt,

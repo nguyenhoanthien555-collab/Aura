@@ -18,6 +18,10 @@ struct BrainEnv {
     config: BrainConfig,
     initial_mood: Mood,
     memory_db: Option<PathBuf>,
+    agent_enabled: bool,
+    agent_db: Option<PathBuf>,
+    agent_workspace: Option<PathBuf>,
+    agent_allowed_tools: Vec<String>,
 }
 
 struct BridgeOptions {
@@ -403,7 +407,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             transport.with_legacy_transcript(&path).await?
         };
     }
-    transport = attach_brain_and_bridge(transport, brain_env, static_system, hybrid_bridge).await;
+    transport = attach_brain_and_bridge(transport, brain_env, static_system, hybrid_bridge).await?;
     tracing::info!(
         %address,
         provider = provider_id,
@@ -419,18 +423,55 @@ async fn attach_brain_and_bridge(
     brain_env: BrainEnv,
     static_system: Option<Arc<str>>,
     hybrid_bridge: Option<ChatBridge>,
-) -> Transport {
+) -> io::Result<Transport> {
+    let mut memory_reader = None;
     if brain_env.enabled {
         let mut brain = NativeBrain::new(brain_env.config, static_system, brain_env.initial_mood);
         if let Some(db) = brain_env.memory_db {
             brain = brain.with_memory_db(&db).await;
         }
+        memory_reader = brain.memory_reader();
         transport = transport.with_brain(Arc::new(brain));
+    }
+    if brain_env.agent_enabled {
+        let db_path = brain_env.agent_db.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "YUNA_AGENT_ENABLED=1 requires YUNA_AGENT_DB",
+            )
+        })?;
+        let mut registry = yuna_agent::executor::ToolRegistry::new();
+        yuna_agent::builtins::register_default_tools(
+            &mut registry,
+            brain_env.agent_workspace,
+            memory_reader,
+        );
+        let mut policy = yuna_agent::policy::ToolPolicy {
+            enabled: true,
+            ..yuna_agent::policy::ToolPolicy::default()
+        };
+        for tool in brain_env.agent_allowed_tools {
+            if tool == "*" {
+                policy.allow_all = true;
+            } else {
+                policy.allowed.insert(tool);
+            }
+        }
+        let executor = Arc::new(yuna_agent::executor::ToolExecutor::new(registry, policy));
+        let runtime = yuna_agent::runtime::TaskRuntime::open(&db_path, executor)
+            .await
+            .map_err(io::Error::other)?;
+        let recovered = runtime.recover_on_startup().await.unwrap_or_default();
+        tracing::info!(
+            recovered_tasks = recovered.len(),
+            "native Rust Agent runtime ready"
+        );
+        transport = transport.with_agent(Arc::new(runtime));
     }
     if let Some(bridge) = hybrid_bridge {
         transport = transport.with_hybrid_bridge(bridge);
     }
-    transport
+    Ok(transport)
 }
 
 fn parse_brain_env(default_memory_db: Option<&PathBuf>) -> io::Result<BrainEnv> {
@@ -475,6 +516,7 @@ fn parse_brain_env(default_memory_db: Option<&PathBuf>) -> io::Result<BrainEnv> 
         })?;
     }
     config.validate_replies = bool_env("YUNA_BRAIN_VALIDATE", true)?;
+    config.identity_name = optional_env("YUNA_BRAIN_IDENTITY")?.filter(|s| !s.trim().is_empty());
     let initial_mood = optional_env("YUNA_BRAIN_MOOD")?
         .map(|name| parse_mood(&name))
         .unwrap_or(Mood::Neutral);
@@ -486,11 +528,34 @@ fn parse_brain_env(default_memory_db: Option<&PathBuf>) -> io::Result<BrainEnv> 
     } else {
         None
     };
+    let agent_enabled = bool_env("YUNA_AGENT_ENABLED", false)?;
+    let agent_db = env::var_os("YUNA_AGENT_DB").map(PathBuf::from);
+    let agent_workspace = env::var_os("YUNA_AGENT_WORKSPACE").map(PathBuf::from);
+    let agent_allowed_tools = optional_env("YUNA_AGENT_ALLOWED_TOOLS")?
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            vec![
+                "system_information".into(),
+                "memory_search".into(),
+                "workspace_list_dir".into(),
+                "workspace_read_file".into(),
+            ]
+        });
     Ok(BrainEnv {
         enabled,
         config,
         initial_mood,
         memory_db,
+        agent_enabled,
+        agent_db,
+        agent_workspace,
+        agent_allowed_tools,
     })
 }
 
@@ -527,7 +592,7 @@ async fn serve_groq(
         static_system,
         hybrid_bridge,
     )
-    .await;
+    .await?;
     tracing::info!(%address, provider = "groq", "chat transport listening");
     transport.serve(listener, stop()).await?;
     Ok(())
@@ -590,7 +655,7 @@ async fn serve_gemini(
         transport = transport.with_fallback(Arc::new(fallback));
     }
     let transport =
-        attach_brain_and_bridge(transport, brain_env, static_system, hybrid_bridge).await;
+        attach_brain_and_bridge(transport, brain_env, static_system, hybrid_bridge).await?;
     tracing::info!(%address, provider = "gemini", "chat transport listening");
     transport.serve(listener, stop()).await?;
     Ok(())

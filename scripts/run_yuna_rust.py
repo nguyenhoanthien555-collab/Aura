@@ -104,6 +104,15 @@ def build_env(args: argparse.Namespace) -> dict[str, str]:
             env["YUNA_BRAIN_BRAINROT_MAX"] = str(args.brainrot_max)
         if args.humor_max is not None:
             env["YUNA_BRAIN_HUMOR_MAX"] = str(args.humor_max)
+        if args.identity:
+            env["YUNA_BRAIN_IDENTITY"] = args.identity
+        if args.enable_agent:
+            env["YUNA_AGENT_ENABLED"] = "1"
+            agent_db = args.agent_db or (REPO_ROOT / "data" / "yuna_agent.db")
+            env["YUNA_AGENT_DB"] = str(agent_db.resolve())
+            env["YUNA_AGENT_WORKSPACE"] = str((args.agent_workspace or REPO_ROOT).resolve())
+            if args.agent_allowed_tools:
+                env["YUNA_AGENT_ALLOWED_TOOLS"] = args.agent_allowed_tools
 
         if args.provider == "local":
             env["YUNA_LOCAL_PROVIDER_PORT"] = str(args.local_port)
@@ -158,6 +167,7 @@ def print_ownership_map(args: argparse.Namespace, binary: Path) -> None:
                 "GET /api/health & GET /api/ready",
                 "GET/POST /api/brain/mood & GET /api/brain/runtime",
                 "yuna-brain: static assets, configured persona, mood, time, current_app, consistency anchor, style/filler filter, persona validator",
+                "yuna-agent: 5-gate ToolPolicy, durable SQLite TaskRuntime, scoped one-use approvals, jailed builtins (/api/agent/tools*, /api/agent/tasks*)" if args.enable_agent else "yuna-agent disabled (pass --enable-agent to activate native Rust tools/tasks)",
                 "yuna-memory: SQLx transcript & FTS5/hybrid episodic recall" if args.memory_db else "in-memory bounded session history & opener variety",
             ]
             if args.mode != "bridge"
@@ -202,6 +212,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--utc-offset-minutes", type=int, default=420)
     parser.add_argument("--no-time", dest="enable_time", action="store_false")
     parser.add_argument("--no-validate", dest="validate_replies", action="store_false")
+    parser.add_argument("--identity", default="Yuna")
+    parser.add_argument("--enable-agent", action="store_true")
+    parser.add_argument("--agent-db", type=Path, default=None)
+    parser.add_argument("--agent-workspace", type=Path, default=None)
+    parser.add_argument("--agent-allowed-tools", default="")
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args()
 

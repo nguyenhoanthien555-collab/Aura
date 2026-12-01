@@ -1,3 +1,4 @@
+pub mod consolidation;
 pub mod episodes;
 pub mod hybrid;
 pub mod transcript;

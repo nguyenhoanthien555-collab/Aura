@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod agent_routes;
 pub mod brain_runtime;
 pub mod bridge;
 pub mod fixture;
@@ -123,6 +124,7 @@ pub struct Transport {
     legacy_transcript: Option<Arc<LegacyTranscript>>,
     transcript_writer: Option<Arc<legacy_context::Persistence>>,
     brain: Option<Arc<brain_runtime::NativeBrain>>,
+    agent: Option<Arc<yuna_agent::runtime::TaskRuntime>>,
     hybrid_bridge: Option<bridge::ChatBridge>,
     slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
@@ -148,6 +150,7 @@ impl Transport {
             legacy_transcript: None,
             transcript_writer: None,
             brain: None,
+            agent: None,
             hybrid_bridge: None,
             shutdown: CancellationToken::new(),
         }
@@ -160,6 +163,11 @@ impl Transport {
 
     pub fn with_brain(mut self, brain: Arc<brain_runtime::NativeBrain>) -> Self {
         self.brain = Some(brain);
+        self
+    }
+
+    pub fn with_agent(mut self, agent: Arc<yuna_agent::runtime::TaskRuntime>) -> Self {
+        self.agent = Some(agent);
         self
     }
 
@@ -299,6 +307,18 @@ impl Transport {
                 get(brain_runtime::get_mood).post(brain_runtime::set_mood),
             )
             .route("/api/brain/runtime", get(brain_runtime::runtime_info))
+            .route("/api/agent/tools", get(agent_routes::list_tools))
+            .route("/api/agent/tools/execute", post(agent_routes::execute_tool))
+            .route("/api/agent/tasks", post(agent_routes::create_task))
+            .route("/api/agent/tasks/{task_id}", get(agent_routes::get_task))
+            .route(
+                "/api/agent/tasks/{task_id}/approve",
+                post(agent_routes::approve_task_step),
+            )
+            .route(
+                "/api/agent/tasks/{task_id}/cancel",
+                post(agent_routes::cancel_task),
+            )
             .layer(DefaultBodyLimit::max(MAX_INPUT_BYTES))
             .with_state(self.clone());
         if let Some(bridge) = &self.hybrid_bridge {

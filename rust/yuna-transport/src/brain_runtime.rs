@@ -77,6 +77,10 @@ impl NativeBrain {
         self.memory.is_some()
     }
 
+    pub fn memory_reader(&self) -> Option<Arc<HybridReader>> {
+        self.memory.clone()
+    }
+
     pub fn config(&self) -> &BrainConfig {
         &self.engine.config
     }
@@ -227,6 +231,35 @@ pub(crate) async fn runtime_info(State(state): State<Transport>, headers: Header
         })
     });
     let bridged = state.hybrid_bridge.as_ref().map(|b| b.upstream_port());
+    let agent_tools: Vec<String> = state
+        .agent
+        .as_ref()
+        .map(|a| {
+            a.executor()
+                .allowed_specs()
+                .into_iter()
+                .map(|s| s.name)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut rust_routes = vec![
+        "/api/chat",
+        "/api/chat/stream",
+        "/api/health",
+        "/api/ready",
+        "/api/brain/mood",
+        "/api/brain/runtime",
+    ];
+    if state.agent.is_some() {
+        rust_routes.extend_from_slice(&[
+            "/api/agent/tools",
+            "/api/agent/tools/execute",
+            "/api/agent/tasks",
+            "/api/agent/tasks/{task_id}",
+            "/api/agent/tasks/{task_id}/approve",
+            "/api/agent/tasks/{task_id}/cancel",
+        ]);
+    }
     Json(json!({
         "runtime": if bridged.is_some() { "rust-hybrid" } else { "rust-native" },
         "provider": {"id": primary.id, "model": primary.model, "vision": state.provider.supports_vision()},
@@ -234,15 +267,12 @@ pub(crate) async fn runtime_info(State(state): State<Transport>, headers: Header
         "transcript_read": state.legacy_transcript.is_some(),
         "transcript_write": state.transcript_writer.is_some(),
         "brain": brain_info.unwrap_or_else(|| json!({"enabled": false})),
+        "agent": {
+            "enabled": state.agent.is_some(),
+            "allowed_tools": agent_tools,
+        },
         "ownership": {
-            "rust_native": [
-                "/api/chat",
-                "/api/chat/stream",
-                "/api/health",
-                "/api/ready",
-                "/api/brain/mood",
-                "/api/brain/runtime"
-            ],
+            "rust_native": rust_routes,
             "python_bridged_port": bridged,
         }
     }))
