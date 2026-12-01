@@ -18,8 +18,6 @@ class DeviceTaskDispatcherTest {
 
     private class FakeDeviceTaskHandler(
         var permissions: Set<String> = setOf(
-            android.Manifest.permission.SEND_SMS,
-            android.Manifest.permission.READ_SMS,
             android.Manifest.permission.READ_CALENDAR,
             android.Manifest.permission.WRITE_CALENDAR,
             android.Manifest.permission.READ_CONTACTS,
@@ -31,8 +29,8 @@ class DeviceTaskDispatcherTest {
         override suspend fun sendSms(recipient: String, message: String): Result<JsonObject> = Result.success(
             buildJsonObject {
                 put("recipient", recipient)
-                put("status", "sent")
-                put("parts", 1)
+                put("status", "composer_opened")
+                put("requires_user_send", true)
             }
         )
 
@@ -198,9 +196,9 @@ class DeviceTaskDispatcherTest {
         val fakeHandler = FakeDeviceTaskHandler(permissions = emptySet())
         val dispatcher = DeviceTaskDispatcher(fakeHandler)
 
-        val call = directive("android.send_sms", buildJsonObject {
-            put("recipient", "+123456")
-            put("message", "hello")
+        val call = directive("android.create_calendar_event", buildJsonObject {
+            put("title", "Standup")
+            put("start_time", "2026-10-02T10:00:00")
         })
 
         val report = dispatcher.execute(call)
@@ -209,8 +207,8 @@ class DeviceTaskDispatcherTest {
     }
 
     @Test
-    fun `send_sms executes successfully with verified postcondition`() = runBlocking {
-        val fakeHandler = FakeDeviceTaskHandler()
+    fun `send_sms opens system composer with verified postcondition without SMS permission`() = runBlocking {
+        val fakeHandler = FakeDeviceTaskHandler(permissions = emptySet())
         val dispatcher = DeviceTaskDispatcher(fakeHandler)
 
         val call = directive("android.send_sms", buildJsonObject {
@@ -220,7 +218,7 @@ class DeviceTaskDispatcherTest {
 
         val report = dispatcher.execute(call)
         assertTrue(report.ok)
-        assertEquals("sent", report.result?.get("status")?.jsonPrimitive?.contentOrNull)
+        assertEquals("composer_opened", report.result?.get("status")?.jsonPrimitive?.contentOrNull)
         assertNotNull(report.postcondition)
         assertEquals(true, report.postcondition?.get("verified")?.jsonPrimitive?.contentOrNull?.toBoolean())
         assertEquals("send_sms", report.observation?.kind)

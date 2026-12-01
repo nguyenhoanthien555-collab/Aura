@@ -80,23 +80,33 @@ The server generates a `session_id` on the first reply. The app echoes it on eve
 
 ## Building
 
-### Debug APK (for device testing)
+### Build variants (`standard` vs `automation`)
+
+The Android app defines two `distribution` product flavors so you can ship a Google Play Protect / Play Store–clean build without breaking power-user accessibility workflows:
+
+- **`standard`** (Play Protect / Play Store Internal & Public Ready):
+  - Removes `ScreenObservationService` and `AuraAccessibilityService` from the merged manifest (`app/src/standard/AndroidManifest.xml`), sets `BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION = false`.
+  - Omits `SEND_SMS`, `READ_SMS`, `MANAGE_EXTERNAL_STORAGE`, and `USE_EXACT_ALARM`; uses system Messages composer (`Intent.ACTION_SENDTO`) for SMS drafts and Storage Access Framework (`OpenDocument`) for local `.gguf` import.
+- **`automation`** (Personal device automation build):
+  - Keeps `ScreenObservationService` and `AuraAccessibilityService` enabled (`BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION = true`) while still omitting high-risk `SEND_SMS`/`READ_SMS`/`MANAGE_EXTERNAL_STORAGE` permissions.
 
 ```bash
 cd android
-./gradlew :app:assembleDebug
-```
+# Debug APK (permits local LAN HTTP cleartext)
+./gradlew :app:assembleStandardDebug :app:assembleAutomationDebug
 
-Output: `app/build/outputs/apk/debug/app-debug.apk`
+# Signed Release APKs + Play Store AAB (requires android/keystore.properties)
+./gradlew :app:assembleStandardRelease :app:bundleStandardRelease :app:assembleAutomationRelease
+```
 
 Install on a device:
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/standard/release/app-standard-release.apk
 ```
 
-### Release APK (not yet configured)
+### Release APK & AAB
 
-The `release` build type exists in `app/build.gradle.kts` but has no `signingConfig`. A release build requires a keystore that must **not** be committed. See the "Signing" section below.
+`release` builds enable R8 shrinking/obfuscation (`isMinifyEnabled = true`, `isShrinkResources = true`), enforce HTTPS-only network policy (`cleartextTrafficPermitted="false"` except loopback), and sign automatically when `android/keystore.properties` (or Gradle/env properties) is present. See "Signing & Play Protect distribution" below.
 
 ## Running the app
 
@@ -230,29 +240,31 @@ Tests cover (§21):
 
 > Instrumentation tests (Robolectric/AndroidJUnitRunner) for `SettingsStore` (Keystore), `ScreenObservationService` (accessibility), and `NotificationWorker` (WorkManager) are **not yet written** and are marked UNTESTED in the final report.
 
-## Signing (release)
+## Signing & Play Protect distribution
 
-Release builds require a keystore. The keystore **must not** be committed.
+Release builds require a consistent keystore. **Keystores (`*.jks`, `*.keystore`) and `android/keystore.properties` are gitignored and must NEVER be committed.**
 
-1. Generate a keystore (once):
+1. Generate a keystore (once, keep a secure offline backup):
    ```bash
-   keytool -genkeypair -v -keystore aura-release.keystore -alias aura \
+   keytool -genkeypair -v -keystore android/yuna-release.jks -alias yuna-release \
      -keyalg RSA -keysize 2048 -validity 10000
    ```
-2. Store the keystore path, alias, and passwords in a **local** `gradle.properties` (gitignored) or CI secrets:
+2. Copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) and fill in your passwords:
    ```properties
-   AURA_KEYSTORE_PATH=../aura-release.keystore
+   AURA_KEYSTORE_PATH=yuna-release.jks
    AURA_KEYSTORE_PASSWORD=***
-   AURA_KEY_ALIAS=aura
+   AURA_KEY_ALIAS=yuna-release
    AURA_KEY_PASSWORD=***
    ```
-3. In `app/build.gradle.kts`, add a `signingConfig` that reads these properties (only when all four are present).
-4. Build:
+   (Alternatively pass the same four keys in CI environment variables or Gradle properties.)
+3. Build signed release artifacts:
    ```bash
-   ./gradlew :app:assembleRelease
+   cd android
+   ./gradlew :app:assembleStandardRelease :app:bundleStandardRelease
    ```
-
-Until signing is configured, only the debug APK is available. **Do not claim release readiness from a debug build.**
+   - `app/build/outputs/apk/standard/release/app-standard-release.apk` — Play Protect–clean signed APK.
+   - `app/build/outputs/bundle/standard/release/app-standard-release.aab` — upload directly to **Google Play Console → Internal Testing** (Play App Signing eliminates sideload warnings and Android 13+ Restricted Settings blocks even for private personal use).
+   - If installing directly onto your own phone without Play Console, prefer `adb install` of the signed `standardRelease` (or `automationRelease`) APK with the same release key rather than downloading APKs via Chrome/File Manager.
 
 ## Troubleshooting
 

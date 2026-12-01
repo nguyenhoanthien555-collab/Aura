@@ -65,13 +65,29 @@
 }
 
 # ---------------------------------------------------------------------
-# Accessibility service
+# Manifest-declared services, receivers & alarm UI
 # ---------------------------------------------------------------------
-# Named in AndroidManifest.xml and instantiated by the system.
+# Named in AndroidManifest.xml and instantiated by the Android framework.
 
 -keep class com.aura.companion.screen.ScreenObservationService { *; }
+-keep class com.aura.companion.accessibility.AuraAccessibilityService { *; }
+-keep class com.aura.companion.notifications.AuraNotificationListener { *; }
+-keep class com.aura.companion.alarm.receiver.AuraAlarmReceiver { *; }
+-keep class com.aura.companion.alarm.receiver.AlarmBootReceiver { *; }
+-keep class com.aura.companion.alarm.ui.AuraAlarmActivity { *; }
 -keep class com.aura.companion.AuraApplication { *; }
 
 # Native Vosk/JNA entrypoints are reached through reflection and JNI.
 -keep class org.vosk.** { *; }
 -keep class com.sun.jna.** { *; }
+
+# JNA's desktop AWT helpers and Tink's compile-time errorprone annotations
+# are absent on Android runtime.
+-dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
+-dontwarn com.google.errorprone.annotations.CheckReturnValue
+-dontwarn com.google.errorprone.annotations.Immutable
+-dontwarn com.google.errorprone.annotations.RestrictedApi
+-dontwarn java.awt.Component
+-dontwarn java.awt.GraphicsEnvironment
+-dontwarn java.awt.HeadlessException
+-dontwarn java.awt.Window

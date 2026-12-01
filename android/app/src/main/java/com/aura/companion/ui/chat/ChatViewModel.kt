@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.aura.companion.BuildConfig
 import com.aura.companion.accessibility.AuraAccessibilityService
 import com.aura.companion.accessibility.IntentRouter
 import com.aura.companion.data.AuraError
@@ -666,7 +667,7 @@ class ChatViewModel(
      */
     private suspend fun wantsDeviceAction(text: String, outgoingId: String): Boolean? {
 
-        if (!AuraAccessibilityService.isEnabled()) return false
+        if (!BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION || !AuraAccessibilityService.isEnabled()) return false
 
         // When using ChatGPT Web Phone Egress Tunnel, tool actions are executed inline during conversation streaming
         if (settings.current.chatgptSessionToken.isNotBlank()) return false
@@ -700,9 +701,9 @@ class ChatViewModel(
      * falls through to the conversational path and the user gets an
      * answer instead of silence.
      */
-    private fun startAgentTask(text: String): Boolean =
-
-        AuraAccessibilityService.startAgentTask(text) { finalReply ->
+    private fun startAgentTask(text: String): Boolean {
+        if (!BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION) return false
+        return AuraAccessibilityService.startAgentTask(text) { finalReply ->
             _state.update { current ->
                 current.copy(
                     messages = current.messages + ChatMessage(
@@ -714,6 +715,7 @@ class ChatViewModel(
                 )
             }
         }
+    }
 
     /**
      * Stream the reply, returning false if the socket never delivered one.

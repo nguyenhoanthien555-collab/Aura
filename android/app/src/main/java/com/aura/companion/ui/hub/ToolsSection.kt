@@ -201,13 +201,13 @@ fun ToolsSection(
 
         SettingsSection(
             title = "Device Permissions",
-            subtitle = "Required for personal task tools (SMS, Calendar, Contacts)",
+            subtitle = "Required for personal task tools (Calendar, Contacts; SMS uses system composer)",
         ) {
             StatusRow(
                 title = "SMS",
-                value = if (permissions.smsPermitted) "Granted" else "Denied",
-                subtitle = if (permissions.smsPermitted) "Can send and read SMS messages" else "Permission not granted in Android settings",
-                tone = if (permissions.smsPermitted) StatusTone.Good else StatusTone.Neutral,
+                value = "Composer Intent",
+                subtitle = "Mở app Tin nhắn hệ thống để anh xác nhận gửi (không xin quyền SMS nhạy cảm)",
+                tone = StatusTone.Good,
             )
             RowDivider()
             StatusRow(

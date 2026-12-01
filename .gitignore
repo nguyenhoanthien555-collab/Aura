@@ -138,6 +138,12 @@ scratch_p4_prompt.txt
 # AutoClaw KDream data
 .autoclaw/
 
+# Android signing keystores & local secrets (never commit release keys)
+*.jks
+*.keystore
+android/keystore.properties
+!android/keystore.properties.example
+
 # Temporary artifacts
 system.tmp
 tiny.dat

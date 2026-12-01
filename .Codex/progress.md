@@ -1,5 +1,20 @@
 # Progress
 
+## 2026-12-01 23:35 — Play Protect Hardening, Dual Product Flavors (`standard`/`automation`) & Signed Release APK/AAB
+
+- **Permission & Component Lockdown (`AndroidManifest.xml`, `AlarmBootReceiver.kt`, `DeviceTaskDispatcher.kt`, `ModelsSection.kt`)**:
+  - Removed `SEND_SMS`, `READ_SMS`, `MANAGE_EXTERNAL_STORAGE`, and `USE_EXACT_ALARM` from `android/app/src/main/AndroidManifest.xml`.
+  - Replaced direct SMS permissions with system Messages composer dispatch (`Intent.ACTION_SENDTO`) in `DeviceTaskDispatcher.kt` (`status="composer_opened"`), updated `DevicePermissions.kt`, `DeviceCapabilityContext.kt`, `DeviceToolDispatcher.kt`, `ToolsSection.kt`, and `DeviceTaskDispatcherTest.kt`.
+  - Replaced all-files storage scanning with Storage Access Framework (`ActivityResultContracts.OpenDocument`) `.gguf` import into app-scoped storage in `ModelsSection.kt`.
+  - Set `android:exported="false"` on `AuraAlarmActivity` and `AuraAlarmReceiver`, splitting `BOOT_COMPLETED` into `AlarmBootReceiver.kt`.
+- **Gradle `standard` / `automation` Product Flavors & Release Signing (`build.gradle.kts`, `proguard-rules.pro`, `gradle.properties`, `docs/ANDROID.md`)**:
+  - Configured `distribution` flavor dimension: `standard` removes `ScreenObservationService` and `AuraAccessibilityService` via `android/app/src/standard/AndroidManifest.xml` (`tools:node="remove"`) and locks accessibility UI controls via `BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION = false` in `AwarenessSection.kt`, `PrivacySection.kt`, and `ChatViewModel.kt`; `automation` preserves personal Accessibility tooling.
+  - Added R8 `-dontwarn` / `-keep` rules for Tink (`errorprone`), Vosk/JNA (`java.awt.*`), and manifest classes (`AuraAccessibilityService`, `AuraNotificationListener`, alarm receivers/UI), bumped Kotlin/Gradle heap (`-Xmx2048m` / `-Xmx3072m`), added `signingConfigs.release` reading gitignored `android/keystore.properties`, and generated local persistent `android/yuna-release.jks` + `android/keystore.properties` (plus `android/keystore.properties.example`).
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **584/584** pass (`58` files, `0` failed, `0` skipped); `:app:testAutomationDebugUnitTest`: **584/584** pass (`58` files, `0` failed, `0` skipped).
+  - Signed Release artifacts built & verified with `apksigner verify --print-certs` (`CN=Yuna Companion`, SHA-256 `dae214756777482cbe04d57c969e34635751199e630edf9da39f63eada46e51b`): `app-standard-release.apk` (`61,113,459` B), `app-standard-release.aab` (`84,188,617` B), and `app-automation-release.apk` (`61,114,535` B).
+  - Live `app-standard-release.apk` tested on Orca Emulator (`Yuna_API35`) against `:8012` `yuna-transport.exe` + `Qwen3-4B` (`0` `FATAL EXCEPTION`s): inspected `AI & Models` (SAF), `Awareness` (`Standard mode`), `Agent & Tools` (`Composer Intent`), `Connection` (`Yuna 0.1.0 answered`), and live chat.
+
 ## 2026-12-01 22:08 — Android Mobile UI/UX Redesign, Full Yuna Branding Sync & Dual-Theme Visual Verification
 
 - **Adaptive Warm Silk & Obsidian Theme (`Color.kt`, `Theme.kt`, `AuraSurfaces.kt`, `SettingsComponents.kt`, `AuraCyberDock.kt`)**:

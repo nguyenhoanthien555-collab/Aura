@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        Standard Play-Protect-safe distribution flavor:
+        Removes system-wide Accessibility services so Play Protect and Play Store
+        automated scanners do not flag Yuna as screen-reading or auto-clicking malware.
+        Power-user UI automation remains available in the `automation` product flavor.
+    -->
+    <application tools:ignore="MissingApplicationIcon">
+        <service
+            android:name="com.aura.companion.screen.ScreenObservationService"
+            tools:node="remove" />
+        <service
+            android:name="com.aura.companion.accessibility.AuraAccessibilityService"
+            tools:node="remove" />
+    </application>
+
+</manifest>

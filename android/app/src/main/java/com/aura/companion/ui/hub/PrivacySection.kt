@@ -6,6 +6,7 @@ import com.aura.companion.ui.theme.AuraIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.aura.companion.BuildConfig
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.NavigationRow
 import com.aura.companion.ui.components.NoticeCard
@@ -62,6 +63,9 @@ fun PrivacySection(
 
         AnimatedNotice(text = state.notice?.text, tone = state.notice.tone())
 
+        val accessibilitySupported = BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION
+        val standardLockedReason = if (accessibilitySupported) null else "Đã tắt trong bản Standard (Play Protect)"
+
         SettingsSection(
             title = "What this phone sends",
             subtitle = "Stored on the phone. Nothing here is sent to Yuna.",
@@ -71,7 +75,9 @@ fun PrivacySection(
                 title = "Screen text",
                 subtitle = "What is on screen, as text, so Yuna has context",
                 icon = AuraIcons.Vision,
-                checked = device.screenObservationEnabled,
+                checked = accessibilitySupported && device.screenObservationEnabled,
+                enabled = accessibilitySupported,
+                lockedReason = standardLockedReason,
                 onCheckedChange = viewModel::setScreenObservation,
             )
 
@@ -81,9 +87,9 @@ fun PrivacySection(
                 title = "Screenshots",
                 subtitle = "The image itself, not just the text",
                 icon = AuraIcons.Camera,
-                checked = device.uploadScreenshots,
-                enabled = device.screenObservationEnabled,
-                lockedReason = if (device.screenObservationEnabled) {
+                checked = accessibilitySupported && device.uploadScreenshots,
+                enabled = accessibilitySupported && device.screenObservationEnabled,
+                lockedReason = standardLockedReason ?: if (device.screenObservationEnabled) {
                     null
                 } else {
                     "Screen text is off, so nothing is sent at all"

@@ -19,12 +19,11 @@ internal object DeviceCapabilityContextProbe {
         permissions["android.accessibility"] = accessibilityServiceConnected
         val messageAccess = com.aura.companion.notifications.NotificationReplyBridge.allowed(app)
         permissions["aura.permission.NOTIFICATION_ACCESS"] = messageAccess
+        permissions["aura.capability.SMS_COMPOSER"] = true
         val permissionNames = buildList {
             add(Manifest.permission.ACCESS_NETWORK_STATE)
             add(Manifest.permission.ACCESS_WIFI_STATE)
             add(Manifest.permission.READ_CONTACTS)
-            add(Manifest.permission.SEND_SMS)
-            add(Manifest.permission.READ_SMS)
             add(Manifest.permission.READ_CALENDAR)
             add(Manifest.permission.WRITE_CALENDAR)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

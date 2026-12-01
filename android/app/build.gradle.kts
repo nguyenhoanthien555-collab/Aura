@@ -1,9 +1,23 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(name: String): String? =
+    keystoreProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(name)?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.aura.companion"
@@ -48,6 +62,42 @@ android {
         }
     }
 
+    signingConfigs {
+        val storePath = signingProp("AURA_KEYSTORE_PATH")
+        val storePassword = signingProp("AURA_KEYSTORE_PASSWORD")
+        val keyAlias = signingProp("AURA_KEY_ALIAS")
+        val keyPassword = signingProp("AURA_KEY_PASSWORD")
+        val storeFileObj = storePath?.let { rootProject.file(it) }
+        if (storeFileObj != null && storeFileObj.isFile &&
+            storePassword != null && keyAlias != null && keyPassword != null
+        ) {
+            create("release") {
+                this.storeFile = storeFileObj
+                this.storePassword = storePassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("standard") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_ACCESSIBILITY_AUTOMATION", "false")
+            buildConfigField("String", "DISTRIBUTION_TIER", "\"standard\"")
+        }
+        create("automation") {
+            dimension = "distribution"
+            versionNameSuffix = "-automation"
+            buildConfigField("boolean", "ENABLE_ACCESSIBILITY_AUTOMATION", "true")
+            buildConfigField("String", "DISTRIBUTION_TIER", "\"automation\"")
+        }
+    }
+
     buildTypes {
         debug {
             // Cleartext is permitted in debug only, so a phone can reach
@@ -64,8 +114,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // No signingConfig. Release signing needs a keystore the
-            // repository must not contain; see docs/ANDROID.md.
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 
@@ -80,6 +129,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

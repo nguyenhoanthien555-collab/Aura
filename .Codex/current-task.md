@@ -1,19 +1,20 @@
-# Current Task: Mobile UI/UX Redesign & Full Yuna Branding Verified (2026-12-01 22:08)
+# Current Task: Play Protect Hardening, Dual Flavors & Release Signing Verified (2026-12-01 23:35)
 
-On 2026-12-01 21:15–22:08, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) completed a full UI/UX Pro Max redesign of the Android mobile companion app (`android/app/src/main/`) AND synchronized all user-visible branding from `Aura` to **Yuna**, verified live in Orca Mobile Emulator (`Yuna_API35`) in both Light Mode and Dark Mode:
+On 2026-12-01 22:25–23:35, `D:\YUNA` (`feature/phase-17-omni-voice-world-model`) completed full Play Protect / Android security hardening (`Part A`) and Release signing + Play Console distribution setup (`Part B`):
 
-- **Mobile Design System & UI Screens Upgraded (`54` Android files)**:
-  - Adaptive Light (**Warm Silk & Terracotta**: `#FAF8F4` bg, `#FFFFFF` cards, `#C24E2A` primary, `#1A1715` onSurface) and Dark (**Obsidian & Warm Ember**: `#121110` bg, `#1B1917` cards, `#E07A57` primary, `#F5F2EB` onSurface) palettes in `Color.kt`, `Theme.kt`, and `AuraSurfaces.kt`.
-  - Fixed Light Mode dark-on-dark `SettingsCard` contrast defect (`SettingsComponents.kt`), Light Mode invisible white telemetry `"AURA"` capsule bug (`AuraCyberCore.kt`), leftover violet tab pills (`MemorySection.kt`), and hardcoded dark-neon boxes (`AlarmSection.kt`).
-  - Redesigned `ChatScreen.kt`, `ChatComponents.kt`, `AuraCyberDock.kt`, and `HubScreen.kt` (removed fake static `11 CORES` / `GPT-5.6 LUNA` / `VAULT 14` / `Thought for 12 seconds` placeholders; added honest time-of-day greeting, live connection/provider status, and Vietnamese grouping).
-- **Yuna Branding Sync (`Aura` -> `Yuna` across user-visible copy)**:
-  - Updated `strings.xml`, `widget_aura_cyber_hud.xml`, `AuraCyberWidgetProvider.kt`, and 40+ Kotlin files across chat, hub, voice, alarms, notifications, sync, floating chat, and matching unit test assertions (preserving internal package `com.aura.companion`, Vosk `'Aura ơi'` acoustic wake-word matching, and `Aura-VL-2B-Q8_0.gguf` model filename).
-- **Verified Checks**:
-  - `:app:testDebugUnitTest :app:assembleDebug` -> `BUILD SUCCESSFUL` (**584/584** Android JVM unit tests across 58 suites pass; `0` failures, `0` errors, `0` skipped).
-  - Live Orca Emulator (`emulator-5554`, `Yuna_API35`) inspected in both Light and Dark Mode across Chat (`EmptyConversation`, live Qwen3-4B reply via `:8012` `yuna-transport.exe`), Action Drawer, Telemetry Sheet, Alarm, Memory, and Hub screens with `0` crashes in `logcat`.
+- **High-Risk Permissions & Exported Components Removed (`Part A`)**:
+  - Removed `SEND_SMS`, `READ_SMS`, `MANAGE_EXTERNAL_STORAGE`, and `USE_EXACT_ALARM` from `android/app/src/main/AndroidManifest.xml`.
+  - Switched `android.send_sms` in `DeviceTaskDispatcher.kt` to open the user's system Messages app (`Intent.ACTION_SENDTO`, `status="composer_opened"`) with zero SMS permissions, updated `DevicePermissions.kt` / `DeviceCapabilityContext.kt` / `DeviceToolDispatcher.kt` / `ToolsSection.kt`, and added Storage Access Framework (`ActivityResultContracts.OpenDocument`) `.gguf` import in `ModelsSection.kt`.
+  - Set `android:exported="false"` on `AuraAlarmActivity` and `AuraAlarmReceiver`, extracting a dedicated `AlarmBootReceiver` strictly for `BOOT_COMPLETED`.
+  - Added `distribution` product flavors (`standard` vs `automation`) in `android/app/build.gradle.kts`: `standard` removes `ScreenObservationService` and `AuraAccessibilityService` via `android/app/src/standard/AndroidManifest.xml` (`tools:node="remove"`) and locks Accessibility UI controls cleanly (`BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION = false`).
+- **Release Signing, R8 Optimization & Verification (`Part B`)**:
+  - Updated `.gitignore` for `*.jks`, `*.keystore`, `android/keystore.properties`, generated persistent gitignored local keystore `android/yuna-release.jks` + `android/keystore.properties` (plus tracked `android/keystore.properties.example`), updated `android/app/proguard-rules.pro` (`tink`/`errorprone`, `vosk`/`jna`, manifest classes), and bumped Kotlin/Gradle heap in `android/gradle.properties`.
+  - Verified `:app:testStandardDebugUnitTest` (**584/584**) and `:app:testAutomationDebugUnitTest` (**584/584**) pass (`0` failures, `0` errors, `0` skipped).
+  - Built & verified signatures via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae21475...`) for `app-standard-release.apk` (61,113,459 bytes), `app-standard-release.aab` (84,188,617 bytes), and `app-automation-release.apk` (61,114,535 bytes).
+  - Installed and tested the signed `app-standard-release.apk` live on Orca Emulator (`Yuna_API35`) against `:8012` `yuna-transport.exe` + `Qwen3-4B`: verified Awareness (`Standard mode`), Models (`Chọn .gguf` SAF), Tools (`Composer Intent`), Connection (`Yuna 0.1.0 answered, running local-openai.`), and live Vietnamese chat with `0` `FATAL EXCEPTION` entries in `logcat`.
 
 **Remaining operator-side hardware/cutover gates**:
-- Physical Android device test, live Warudo scene (port `39539`), physical mic/speaker duplex soak, credentialed live Gemini/Groq API test, and backed-up production traffic cutover.
+- Upload `app-standard-release.aab` to Google Play Console Internal Testing (or distribute signed release APK via `adb install`), physical Android device test, live Warudo scene (port `39539`), physical mic/speaker duplex soak, credentialed live Gemini/Groq test, and production cutover.
 
 ---
 

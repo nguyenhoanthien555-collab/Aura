@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.aura.companion.BuildConfig
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.NoticeCard
 import com.aura.companion.ui.components.RowDivider
@@ -57,6 +58,9 @@ fun AwarenessSection(
 
     val serverScreen = server.config.server.screen
 
+    val accessibilitySupported = BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION
+    val standardLockedReason = if (accessibilitySupported) null else "Đã tắt trong bản Standard (Play Protect)"
+
     HubSection(
         title = "Awareness",
         subtitle = "What Yuna can see of this phone",
@@ -65,6 +69,14 @@ fun AwarenessSection(
     ) {
 
         AnimatedNotice(text = state.notice?.text, tone = state.notice.tone())
+
+        if (!accessibilitySupported) {
+            NoticeCard(
+                text = "Bản Yuna Standard đã gỡ bỏ AccessibilityService để tránh cảnh báo Google Play Protect. Để dùng đọc/điều khiển màn hình, hãy build hoặc cài biến thể automation.",
+                tone = StatusTone.Neutral,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
 
         // ------------------------------------------------------------------
         // This device
@@ -79,7 +91,9 @@ fun AwarenessSection(
                 title = "Screen observation",
                 subtitle = "Send what is on screen so Yuna has context",
                 icon = AuraIcons.Vision,
-                checked = state.device.screenObservationEnabled,
+                checked = accessibilitySupported && state.device.screenObservationEnabled,
+                enabled = accessibilitySupported,
+                lockedReason = standardLockedReason,
                 onCheckedChange = viewModel::setScreenObservation,
             )
 
@@ -89,9 +103,9 @@ fun AwarenessSection(
                 title = "Send phone screen context",
                 subtitle = "Include phone screen images with text observations",
                 icon = AuraIcons.Camera,
-                checked = state.device.uploadScreenshots,
-                enabled = state.device.screenObservationEnabled,
-                lockedReason = if (state.device.screenObservationEnabled) {
+                checked = accessibilitySupported && state.device.uploadScreenshots,
+                enabled = accessibilitySupported && state.device.screenObservationEnabled,
+                lockedReason = standardLockedReason ?: if (state.device.screenObservationEnabled) {
                     null
                 } else {
                     "Turn on screen observation first"
@@ -123,13 +137,15 @@ fun AwarenessSection(
 
             SelectRow(
                 title = "Screen reading",
-                value = permissions.observerServiceEnabled.grantLabel(),
+                value = if (accessibilitySupported) permissions.observerServiceEnabled.grantLabel() else "Standard mode",
                 subtitle = if (permissions.observerServiceEnabled) {
                     "Yuna's observer service is enabled"
                 } else {
                     "YUNA setting is ON. Tap to grant Accessibility in Android settings."
                 },
                 icon = AuraIcons.DeviceMobile,
+                enabled = accessibilitySupported,
+                lockedReason = standardLockedReason,
                 onClick = onOpenAccessibilitySettings,
             )
 
@@ -137,18 +153,21 @@ fun AwarenessSection(
 
             SelectRow(
                 title = "Agent actions",
-                value = permissions.agentServiceEnabled.grantLabel(),
+                value = if (accessibilitySupported) permissions.agentServiceEnabled.grantLabel() else "Standard mode",
                 subtitle = if (permissions.agentServiceEnabled) {
                     "Yuna can tap and type on your behalf"
                 } else {
                     "Tap to grant Accessibility in Android settings."
                 },
                 icon = AuraIcons.Tap,
+                enabled = accessibilitySupported,
+                lockedReason = standardLockedReason,
                 onClick = onOpenAccessibilitySettings,
             )
         }
 
-        if (state.device.screenObservationEnabled &&
+        if (accessibilitySupported &&
+            state.device.screenObservationEnabled &&
             !permissions.observerServiceEnabled
         ) {
             Spacer(Modifier.height(12.dp))

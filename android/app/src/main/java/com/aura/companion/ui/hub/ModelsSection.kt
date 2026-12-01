@@ -1,5 +1,8 @@
 package com.aura.companion.ui.hub
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -14,11 +17,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.aura.companion.data.remote.ProviderDto
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.ApiKeyField
@@ -105,16 +113,57 @@ fun ModelsSection(
         // ------------------------------------------------------------------
         val isOnDevice = state.device.isOnDevice
         val context = androidx.compose.ui.platform.LocalContext.current
-        val extModelsDir = context.getExternalFilesDir("models")
-        val candidates = listOf(
-            java.io.File("/sdcard/Download/Aura-VL-2B/Aura-VL-2B-Q8_0.gguf"),
-            java.io.File("/storage/emulated/0/Download/Aura-VL-2B/Aura-VL-2B-Q8_0.gguf"),
-            extModelsDir?.resolve("Aura-VL-2B-Q8_0.gguf"),
-            java.io.File(context.filesDir, "models/Aura-VL-2B-Q8_0.gguf"),
-        )
-        val resolvedModel = candidates.filterNotNull().firstOrNull { it.exists() && it.length() > 0 }
+        val scope = rememberCoroutineScope()
+        var modelRefreshTick by remember { mutableIntStateOf(0) }
+        var importingModel by remember { mutableStateOf(false) }
+        var modelImportMessage by remember { mutableStateOf<String?>(null) }
+
+        val targetModelsDir = context.getExternalFilesDir("models")
+            ?: java.io.File(context.filesDir, "models")
+        val targetModelFile = java.io.File(targetModelsDir, "Aura-VL-2B-Q8_0.gguf")
+        val candidates = remember(modelRefreshTick, targetModelsDir.absolutePath) {
+            listOf(
+                targetModelFile,
+                java.io.File(context.filesDir, "models/Aura-VL-2B-Q8_0.gguf"),
+            )
+        }
+        val resolvedModel = candidates.firstOrNull { it.exists() && it.length() > 0 }
         val modelExists = resolvedModel != null
         val modelSizeMb = if (resolvedModel != null) resolvedModel.length() / (1024 * 1024) else 0L
+
+        val pickModelLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            importingModel = true
+            modelImportMessage = "Đang chép tệp mô hình vào vùng lưu trữ riêng của Yuna..."
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        targetModelsDir.mkdirs()
+                        val tempFile = java.io.File(targetModelsDir, "Aura-VL-2B-Q8_0.gguf.tmp")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            tempFile.outputStream().use { output ->
+                                input.copyTo(output, bufferSize = 64 * 1024)
+                            }
+                        } ?: error("Không mở được luồng đọc tệp đã chọn")
+                        if (targetModelFile.exists()) targetModelFile.delete()
+                        if (!tempFile.renameTo(targetModelFile)) {
+                            tempFile.copyTo(targetModelFile, overwrite = true)
+                            tempFile.delete()
+                        }
+                        targetModelFile.length() / (1024 * 1024)
+                    }
+                }
+                importingModel = false
+                result.onSuccess { mb ->
+                    modelImportMessage = "Đã nạp Aura-VL-2B-Q8_0.gguf ($mb MB) an toàn qua SAF."
+                    modelRefreshTick++
+                }.onFailure { err ->
+                    modelImportMessage = "Nạp tệp thất bại: ${err.message ?: "lỗi không xác định"}"
+                }
+            }
+        }
 
         SettingsSection(title = "On-Device Brain (Local AI)") {
 
@@ -142,10 +191,22 @@ fun ModelsSection(
 
             SelectRow(
                 title = "Mô hình On-Device",
-                value = if (modelExists) "Aura-VL-2B" else "Chưa có",
-                subtitle = if (modelExists) "${resolvedModel?.name} ($modelSizeMb MB) · LFM3 GGUF" else "Chưa tìm thấy Aura-VL-2B-Q8_0.gguf",
+                value = when {
+                    importingModel -> "Đang chép..."
+                    modelExists -> "Aura-VL-2B"
+                    else -> "Chọn .gguf"
+                },
+                subtitle = modelImportMessage ?: if (modelExists) {
+                    "${resolvedModel?.name} ($modelSizeMb MB) · Chạm để thay tệp qua SAF"
+                } else {
+                    "Chạm để chọn file Aura-VL-2B-Q8_0.gguf qua trình chọn tệp Android (SAF)"
+                },
                 icon = AuraIcons.Tune,
-                onClick = {},
+                onClick = {
+                    if (!importingModel) {
+                        pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                    }
+                },
             )
         }
 
