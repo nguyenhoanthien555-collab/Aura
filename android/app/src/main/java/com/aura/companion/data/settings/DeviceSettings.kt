@@ -40,4 +40,8 @@ interface DeviceSettings : SettingsProvider {
     fun setAllowCloudFallback(enabled: Boolean)
 
     fun setChatgptSessionToken(token: String)
+
+    fun setDirectOpenAiApiKey(apiKey: String)
+
+    fun setDirectOpenAiModel(model: String)
 }

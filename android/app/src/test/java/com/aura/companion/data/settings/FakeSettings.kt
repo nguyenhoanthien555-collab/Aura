@@ -38,6 +38,8 @@ class FakeSettings(
     deviceIntegrationEnabled: Boolean = true,
     intelligenceMode: String = "cloud",
     chatgptSessionToken: String = "",
+    directOpenAiApiKey: String = "",
+    directOpenAiModel: String = SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL,
 ) : DeviceSettings {
 
     private val _settings = MutableStateFlow(
@@ -52,6 +54,8 @@ class FakeSettings(
             deviceIntegrationEnabled = deviceIntegrationEnabled,
             intelligenceMode = intelligenceMode,
             chatgptSessionToken = chatgptSessionToken,
+            directOpenAiApiKey = directOpenAiApiKey,
+            directOpenAiModel = directOpenAiModel,
         )
     )
 
@@ -101,5 +105,15 @@ class FakeSettings(
 
     override fun setChatgptSessionToken(token: String) {
         current = current.copy(chatgptSessionToken = token)
+    }
+
+    override fun setDirectOpenAiApiKey(apiKey: String) {
+        current = current.copy(directOpenAiApiKey = apiKey.trim())
+    }
+
+    override fun setDirectOpenAiModel(model: String) {
+        current = current.copy(
+            directOpenAiModel = model.trim().ifBlank { SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL }
+        )
     }
 }

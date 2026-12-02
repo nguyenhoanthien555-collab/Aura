@@ -78,6 +78,7 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     var showDirectWebDialog by remember { mutableStateOf(false) }
+    var showDirectOpenAiDialog by remember { mutableStateOf(false) }
 
     // Follow the conversation as it grows - including a reply streaming in
     // token-by-token (keyed on the last message's length, not just the count) -
@@ -224,6 +225,21 @@ fun ChatScreen(
                             )
 
                             DropdownMenuItem(
+                                text = { Text("Nhập OpenAI API Key") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.Key,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showDirectOpenAiDialog = true
+                                },
+                            )
+
+                            DropdownMenuItem(
                                 text = { Text("Mở ChatGPT Web") },
                                 leadingIcon = {
                                     Icon(
@@ -285,16 +301,22 @@ fun ChatScreen(
 
             AnimatedVisibility(visible = state.error != null) {
                 state.error?.let { error ->
-                    val needsWebLogin = error.userMessage.contains("ChatGPT Web", ignoreCase = true)
+                    val needsOpenAiKey = error.userMessage.contains("OpenAI API", ignoreCase = true)
+                    val needsWebLogin = !needsOpenAiKey && error.userMessage.contains("ChatGPT Web", ignoreCase = true)
                     ErrorBanner(
                         message = error.userMessage,
                         onDismiss = viewModel::dismissError,
                         onAction = when {
+                            needsOpenAiKey -> ({ showDirectOpenAiDialog = true })
                             needsWebLogin -> ({ showDirectWebDialog = true })
                             !state.isConfigured -> onOpenSettings
                             else -> null
                         },
-                        actionLabel = if (needsWebLogin) "Mở ChatGPT Web" else null,
+                        actionLabel = when {
+                            needsOpenAiKey -> "Đổi API Key"
+                            needsWebLogin -> "Mở ChatGPT Web"
+                            else -> null
+                        },
                     )
                 }
             }
@@ -437,6 +459,18 @@ fun ChatScreen(
             onCompleted = { extractedCookie ->
                 viewModel.activateDirectWeb(extractedCookie)
                 showDirectWebDialog = false
+            },
+        )
+    }
+
+    if (showDirectOpenAiDialog) {
+        com.aura.companion.ui.components.DirectOpenAiKeyDialog(
+            initialKey = viewModel.currentDirectOpenAiKey(),
+            initialModel = viewModel.currentDirectOpenAiModel(),
+            onDismiss = { showDirectOpenAiDialog = false },
+            onSave = { apiKey, model ->
+                viewModel.activateDirectOpenAi(apiKey, model)
+                showDirectOpenAiDialog = false
             },
         )
     }

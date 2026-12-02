@@ -126,6 +126,18 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
                 editor.putString(KEY_TOKEN, DEFAULT_AUTH_TOKEN)
                 editor.putString(KEY_INTELLIGENCE_MODE, "cloud")
             }
+            if (currentVersion < 10) {
+                val seededKey = com.aura.companion.BuildConfig.DEFAULT_OPENAI_API_KEY.trim()
+                if (seededKey.isNotBlank()) {
+                    if (prefs.getString(KEY_DIRECT_OPENAI_API_KEY, "").isNullOrBlank()) {
+                        editor.putString(KEY_DIRECT_OPENAI_API_KEY, seededKey)
+                    }
+                    if (prefs.getString(KEY_DIRECT_OPENAI_MODEL, "").isNullOrBlank()) {
+                        editor.putString(KEY_DIRECT_OPENAI_MODEL, DEFAULT_DIRECT_OPENAI_MODEL)
+                    }
+                    editor.putString(KEY_INTELLIGENCE_MODE, "direct_openai")
+                }
+            }
             editor.putInt(KEY_VERSION, CURRENT_VERSION)
             editor.apply()
         }
@@ -145,6 +157,10 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         intelligenceMode = prefs.getString(KEY_INTELLIGENCE_MODE, "cloud") ?: "cloud",
         allowCloudFallback = prefs.getBoolean(KEY_ALLOW_CLOUD_FALLBACK, false),
         chatgptSessionToken = prefs.getString(KEY_CHATGPT_SESSION_TOKEN, "").takeIf { !it.isNullOrBlank() } ?: DEFAULT_CHATGPT_SESSION_TOKEN,
+        directOpenAiApiKey = prefs.getString(KEY_DIRECT_OPENAI_API_KEY, "")
+            ?: com.aura.companion.BuildConfig.DEFAULT_OPENAI_API_KEY.trim(),
+        directOpenAiModel = prefs.getString(KEY_DIRECT_OPENAI_MODEL, DEFAULT_DIRECT_OPENAI_MODEL)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_DIRECT_OPENAI_MODEL,
     )
 
     /**
@@ -255,23 +271,36 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         _settings.value = read()
     }
 
+    override fun setDirectOpenAiApiKey(apiKey: String) {
+        prefs.edit().putString(KEY_DIRECT_OPENAI_API_KEY, apiKey.trim()).apply()
+        _settings.value = read()
+    }
+
+    override fun setDirectOpenAiModel(model: String) {
+        val cleaned = model.trim().ifBlank { DEFAULT_DIRECT_OPENAI_MODEL }
+        prefs.edit().putString(KEY_DIRECT_OPENAI_MODEL, cleaned).apply()
+        _settings.value = read()
+    }
+
     fun clear() {
         prefs.edit()
             .remove("trusted_core_profiles").remove("trusted_core_id")
             .putString(KEY_URL, "")
             .remove(KEY_TOKEN)
             .remove(KEY_CHATGPT_SESSION_TOKEN)
+            .putString(KEY_DIRECT_OPENAI_API_KEY, "")
             .apply()
         _settings.value = read()
     }
 
     companion object {
         private const val TAG = "SettingsStore"
-        const val CURRENT_VERSION = 9
+        const val CURRENT_VERSION = 10
         const val DEFAULT_AUTH_TOKEN = ""
         private const val CREDENTIAL_RESET_VERSION = 7
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:8000/"
         private const val DEFAULT_CHATGPT_SESSION_TOKEN = ""
+        const val DEFAULT_DIRECT_OPENAI_MODEL = "gpt-5-nano"
         private const val FILE = "aura_secure_settings"
         private const val KEY_VERSION = "settings_version"
         private const val KEY_URL = "server_url"
@@ -288,6 +317,8 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         private const val KEY_INTELLIGENCE_MODE = "intelligence_mode"
         private const val KEY_ALLOW_CLOUD_FALLBACK = "allow_cloud_fallback"
         private const val KEY_CHATGPT_SESSION_TOKEN = "chatgpt_session_token"
+        private const val KEY_DIRECT_OPENAI_API_KEY = "direct_openai_api_key"
+        private const val KEY_DIRECT_OPENAI_MODEL = "direct_openai_model"
         private const val KEY_TOKEN_SEED = "token_seed_v4"
 
         /**
@@ -367,13 +398,17 @@ data class AuraSettings(
     val intelligenceMode: String = "cloud",
     val allowCloudFallback: Boolean = false,
     val chatgptSessionToken: String = "",
+    val directOpenAiApiKey: String = "",
+    val directOpenAiModel: String = SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL,
 ) {
     val isOnDevice: Boolean get() = intelligenceMode == "on_device"
 
     val isDirectWeb: Boolean get() = intelligenceMode == "direct_web"
 
+    val isDirectOpenAi: Boolean get() = intelligenceMode == "direct_openai"
+
     /** True when the phone can answer without any PC or Render server. */
-    val isStandalone: Boolean get() = isOnDevice || isDirectWeb
+    val isStandalone: Boolean get() = isOnDevice || isDirectWeb || isDirectOpenAi
 
     val isConfigured: Boolean get() = isStandalone || serverUrl.isNotBlank()
 
@@ -381,5 +416,6 @@ data class AuraSettings(
 
     override fun toString(): String =
         "AuraSettings(serverUrl=$serverUrl, authToken=${if (authToken.isBlank()) "unset" else "***"}, " +
-            "deviceId=$deviceId, mode=$intelligenceMode, screenObservation=$screenObservationEnabled, sync=$syncEnabled, deviceIntegration=$deviceIntegrationEnabled)"
+            "deviceId=$deviceId, mode=$intelligenceMode, directOpenAiKey=${if (directOpenAiApiKey.isBlank()) "unset" else "***"}, " +
+            "directOpenAiModel=$directOpenAiModel, screenObservation=$screenObservationEnabled, sync=$syncEnabled, deviceIntegration=$deviceIntegrationEnabled)"
 }

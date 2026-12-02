@@ -28,6 +28,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -201,5 +203,106 @@ class DirectWebModeTest {
         assertEquals("Direct Web", headline.title)
         assertEquals(StatusTone.Good, headline.tone)
         assertNull("Standalone Direct Web must not show an unreachable server banner", hubBanner(directState))
+    }
+
+    @Test
+    fun `direct_openai mode defaults to gpt-5-nano and streams via MockWebServer SSE`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val sseBody = listOf(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Chào anh, \"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Yuna đây!\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ).joinToString("")
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .setBody(sseBody)
+            )
+            val chunks = mutableListOf<String>()
+            val result = DirectOpenAiClient.streamChat(
+                apiKey = "sk-test-1234567890abcdef",
+                model = DirectOpenAiClient.DEFAULT_MODEL,
+                userMessage = "Xin chào Yuna",
+                history = emptyList(),
+                baseUrl = server.url("/v1/chat/completions").toString(),
+                onChunk = { chunks += it },
+            )
+            assertTrue(result.isSuccess)
+            assertEquals("Chào anh, Yuna đây!", result.getOrNull())
+            assertEquals(listOf("Chào anh, ", "Yuna đây!"), chunks)
+
+            val recorded = server.takeRequest()
+            assertEquals("Bearer sk-test-1234567890abcdef", recorded.getHeader("Authorization"))
+            val bodyStr = recorded.body.readUtf8()
+            assertTrue(bodyStr.contains("\"model\":\"gpt-5-nano\""))
+            assertTrue(bodyStr.contains("\"max_completion_tokens\":1024"))
+            assertFalse("gpt-5* reasoning-style models should omit custom temperature", bodyStr.contains("\"temperature\""))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `DirectOpenAiClient formats 429 quota and 401 auth errors cleanly and masks keys`() {
+        val quotaMsg = DirectOpenAiClient.formatHttpError(
+            429,
+            """{"error":{"message":"You have no credits remaining.","code":"insufficient_quota"}}""",
+            "gpt-5-nano",
+        )
+        assertTrue(quotaMsg.contains("hết credit"))
+        val authMsg = DirectOpenAiClient.formatHttpError(401, "{}", "gpt-5-nano")
+        assertTrue(authMsg.contains("không hợp lệ"))
+        assertEquals("sk-proj-…0yIA", DirectOpenAiClient.maskApiKey("sk-proj-1234567890yIA"))
+        assertEquals("Chưa nhập", DirectOpenAiClient.maskApiKey(""))
+    }
+
+    @Test
+    fun `ChatViewModel and HubOverview support standalone direct_openai mode`() = runBlocking {
+        val settings = FakeSettings(
+            serverUrl = "",
+            authToken = "",
+            intelligenceMode = "direct_openai",
+            directOpenAiApiKey = "sk-test-valid-key-9999",
+            directOpenAiModel = "gpt-5-nano",
+        )
+        assertTrue(settings.current.isDirectOpenAi)
+        assertTrue(settings.current.isStandalone)
+        assertTrue(settings.current.isConfigured)
+        assertFalse("toString must never leak directOpenAiApiKey", settings.current.toString().contains("sk-test-valid"))
+
+        val headline = hubHeadline(HubUiState(device = settings.current))
+        assertEquals("OpenAI API", headline.title)
+        assertEquals(StatusTone.Good, headline.tone)
+        assertNull(hubBanner(HubUiState(device = settings.current)))
+
+        val repo = AuraRepository(
+            settings = settings,
+            directOpenAiChat = { key, model, _, _, onChunk ->
+                assertEquals("sk-test-valid-key-9999", key)
+                assertEquals("gpt-5-nano", model)
+                onChunk("Đã kết nối OpenAI trực tiếp!")
+                Result.success("Đã kết nối OpenAI trực tiếp!")
+            },
+        )
+        val vm = ChatViewModel(repository = repo, settings = settings, isOnline = { true })
+        createdViewModels += vm
+
+        val connected = withTimeout(5_000L) {
+            vm.state.first { it.connection is ConnectionState.Connected }
+        }
+        assertEquals("OpenAI · gpt-5-nano", (connected.connection as ConnectionState.Connected).provider)
+
+        vm.onDraftChanged("Chào Yuna")
+        vm.send()
+
+        val replied = withTimeout(5_000L) {
+            vm.state.first { s ->
+                !s.isSending && s.messages.any { m -> m.author == ChatMessage.Author.AURA && !m.streaming }
+            }
+        }
+        assertEquals("Đã kết nối OpenAI trực tiếp!", replied.messages.lastOrNull()?.text)
     }
 }

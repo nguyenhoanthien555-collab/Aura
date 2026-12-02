@@ -301,6 +301,19 @@ class ChatViewModel(
         checkConnection()
     }
 
+    fun currentDirectOpenAiKey(): String = settings.current.directOpenAiApiKey
+
+    fun currentDirectOpenAiModel(): String = settings.current.directOpenAiModel
+
+    fun activateDirectOpenAi(apiKey: String, model: String) {
+        val writable = settings as? com.aura.companion.data.settings.DeviceSettings
+        writable?.setDirectOpenAiApiKey(apiKey)
+        writable?.setDirectOpenAiModel(model)
+        writable?.setIntelligenceMode("direct_openai")
+        dismissError()
+        checkConnection()
+    }
+
     /**
      * Start a fresh conversation.
      *
@@ -357,6 +370,44 @@ class ChatViewModel(
                     } else {
                         ConnectionState.Unavailable("Chưa nạp file .gguf")
                     },
+                    phoneTelemetry = phone,
+                    pingMs = 1L,
+                    isInitialScanning = false,
+                    scanStatusText = "",
+                    error = if (it.messages.any { message -> message.failed }) it.error else null,
+                )
+            }
+            return
+        }
+
+        if (current.isDirectOpenAi) {
+            probe?.cancel()
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            if (current.directOpenAiApiKey.isBlank()) {
+                _state.update {
+                    it.copy(
+                        connection = ConnectionState.Unavailable("Chưa nhập OpenAI API Key"),
+                        phoneTelemetry = phone,
+                        isInitialScanning = false,
+                        scanStatusText = "",
+                    )
+                }
+                return
+            }
+            if (!isOnline()) {
+                _state.update {
+                    it.copy(
+                        connection = ConnectionState.Unavailable("Offline"),
+                        phoneTelemetry = phone,
+                        isInitialScanning = false,
+                        scanStatusText = "",
+                    )
+                }
+                return
+            }
+            _state.update {
+                it.copy(
+                    connection = ConnectionState.Connected("OpenAI · ${current.directOpenAiModel}"),
                     phoneTelemetry = phone,
                     pingMs = 1L,
                     isInitialScanning = false,

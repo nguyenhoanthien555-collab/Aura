@@ -28,11 +28,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.aura.companion.data.remote.ChatGPTWebViewBridge
+import com.aura.companion.data.remote.DirectOpenAiClient
 import com.aura.companion.data.remote.ProviderDto
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.ApiKeyField
 import com.aura.companion.ui.components.ChatGptWebLoginDialog
 import com.aura.companion.ui.components.ChoiceDialog
+import com.aura.companion.ui.components.DirectOpenAiKeyDialog
 import com.aura.companion.ui.components.NoticeCard
 import com.aura.companion.ui.components.ProviderCard
 import com.aura.companion.ui.components.RowDivider
@@ -81,6 +83,8 @@ fun ModelsSection(
 
     var showWebLoginDialog by remember { mutableStateOf(false) }
 
+    var showDirectOpenAiDialog by remember { mutableStateOf(false) }
+
     val context = androidx.compose.ui.platform.LocalContext.current
 
     val server = state.server
@@ -119,6 +123,7 @@ fun ModelsSection(
         // ------------------------------------------------------------------
         val isOnDevice = state.device.isOnDevice
         val isDirectWeb = state.device.isDirectWeb
+        val isDirectOpenAi = state.device.isDirectOpenAi
         val hasWebSession = ChatGPTWebViewBridge.hasSessionCookies() || state.device.chatgptSessionToken.isNotBlank()
         val scope = rememberCoroutineScope()
         var modelRefreshTick by remember { mutableIntStateOf(0) }
@@ -172,17 +177,19 @@ fun ModelsSection(
             }
         }
 
-        SettingsSection(title = "AI Độc lập (0 Server · 0 API Key)") {
+        SettingsSection(title = "AI Độc lập (0 Server)") {
 
             SelectRow(
                 title = "Chế độ AI",
                 value = when {
+                    isDirectOpenAi -> "OpenAI API"
                     isDirectWeb -> "Direct Web"
                     isOnDevice -> "On-Device"
                     else -> "Server Core"
                 },
                 subtitle = when {
-                    isDirectWeb -> "Chạy thẳng ChatGPT Web trên điện thoại — không cần Render, không key, không token"
+                    isDirectOpenAi -> "Gọi thẳng api.openai.com bằng API key của bạn (${state.device.directOpenAiModel}) — 0 Render"
+                    isDirectWeb -> "Chạy thẳng ChatGPT Web trên điện thoại — không cần Render, không key"
                     isOnDevice -> "Tự host offline bằng llama.cpp + file .gguf"
                     else -> "Kết nối tới Rust/Python Core server"
                 },
@@ -193,9 +200,29 @@ fun ModelsSection(
             RowDivider()
 
             SelectRow(
+                title = "OpenAI API Key (0 Server)",
+                value = DirectOpenAiClient.maskApiKey(state.device.directOpenAiApiKey),
+                subtitle = "Chạm để nhập / đổi API key GPT (lưu mã hóa trên máy, model mặc định: ${state.device.directOpenAiModel})",
+                icon = AuraIcons.Key,
+                onClick = { showDirectOpenAiDialog = true },
+            )
+
+            RowDivider()
+
+            SelectRow(
+                title = "Model OpenAI trực tiếp",
+                value = state.device.directOpenAiModel,
+                subtitle = "Mặc định dùng model rẻ nhất (gpt-5-nano · chạm để đổi model khác)",
+                icon = AuraIcons.ChatGPT,
+                onClick = { picking = Picker.DirectOpenAiModel },
+            )
+
+            RowDivider()
+
+            SelectRow(
                 title = "ChatGPT Web trực tiếp",
                 value = if (hasWebSession) "Đã có phiên" else "Mở Web",
-                subtitle = "Đăng nhập ChatGPT Free hoặc xác minh trực tiếp trong WebView để Yuna trả lời qua 4G/Wi-Fi",
+                subtitle = "Đăng nhập ChatGPT Free trong WebView để dùng khi không dùng API key",
                 icon = AuraIcons.ChatGPT,
                 onClick = { showWebLoginDialog = true },
             )
@@ -451,10 +478,11 @@ fun ModelsSection(
 
         Picker.IntelligenceMode -> ChoiceDialog(
             title = "Chọn chế độ AI",
-            options = listOf("direct_web", "on_device", "cloud"),
+            options = listOf("direct_openai", "direct_web", "on_device", "cloud"),
             selected = state.device.intelligenceMode,
             labels = { mode ->
                 when (mode) {
+                    "direct_openai" -> "OpenAI API trực tiếp (0 Server · khuyến nghị)"
                     "direct_web" -> "Direct Web (ChatGPT Free · 0 Server / 0 Key)"
                     "on_device" -> "On-Device (Offline · llama.cpp .gguf)"
                     else -> "Server Core (PC / Cloud URL + Token)"
@@ -465,7 +493,24 @@ fun ModelsSection(
                 if (chosen == "direct_web") {
                     ChatGPTWebViewBridge.initialize(context, state.device.chatgptSessionToken)
                 }
+                if (chosen == "direct_openai" && state.device.directOpenAiApiKey.isBlank()) {
+                    showDirectOpenAiDialog = true
+                }
                 viewModel.refresh()
+                picking = null
+            },
+            onDismiss = { picking = null },
+        )
+
+        Picker.DirectOpenAiModel -> ChoiceDialog(
+            title = "Model OpenAI (rẻ nhất trước)",
+            options = DirectOpenAiClient.CHEAPEST_MODELS.map { it.id },
+            selected = state.device.directOpenAiModel,
+            labels = { id ->
+                DirectOpenAiClient.CHEAPEST_MODELS.firstOrNull { it.id == id }?.label ?: id
+            },
+            onPick = { chosen ->
+                viewModel.setDirectOpenAiModel(chosen)
                 picking = null
             },
             onDismiss = { picking = null },
@@ -582,9 +627,20 @@ fun ModelsSection(
             },
         )
     }
+    if (showDirectOpenAiDialog) {
+        DirectOpenAiKeyDialog(
+            initialKey = state.device.directOpenAiApiKey,
+            initialModel = state.device.directOpenAiModel,
+            onDismiss = { showDirectOpenAiDialog = false },
+            onSave = { apiKey, model ->
+                viewModel.saveDirectOpenAiConfig(apiKey, model)
+                showDirectOpenAiDialog = false
+            },
+        )
+    }
 }
 
-private enum class Picker { IntelligenceMode, Provider, Model, Fallback }
+private enum class Picker { IntelligenceMode, DirectOpenAiModel, Provider, Model, Fallback }
 
 /**
  * One routing lane, as data.

@@ -964,6 +964,18 @@ class HubViewModel(
         refresh()
     }
 
+    fun saveDirectOpenAiConfig(apiKey: String, model: String) {
+        settings.setDirectOpenAiApiKey(apiKey)
+        settings.setDirectOpenAiModel(model)
+        settings.setIntelligenceMode("direct_openai")
+        refresh()
+    }
+
+    fun setDirectOpenAiModel(model: String) {
+        settings.setDirectOpenAiModel(model)
+        refresh()
+    }
+
     fun setAllowCloudFallback(enabled: Boolean) = settings.setAllowCloudFallback(enabled)
 
     fun dismissNotice() = _state.update { it.copy(notice = null) }

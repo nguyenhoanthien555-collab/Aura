@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-02 23:23 — Standalone Direct OpenAI API Mode (`direct_openai`, `gpt-5-nano`, 0 Server) & OPPO Install Verified
+
+- **Direct OpenAI Streaming Client & Local Gitignored Key Seeding (`DirectOpenAiClient.kt`, `SettingsStore.kt`, `DeviceSettings.kt`, `build.gradle.kts`)**:
+  - Built `DirectOpenAiClient` for direct SSE streaming against `https://api.openai.com/v1/chat/completions` using `gpt-5-nano` by default (cheapest OpenAI chat model), `max_completion_tokens = 1024`, reasoning-safe temperature omission, key masking, and clear Vietnamese `401`/`429`/`404` diagnostics.
+  - Added encrypted `directOpenAiApiKey` + `directOpenAiModel` settings and optional local seeding from gitignored `android/local.properties` (`yuna.openai.default_key` -> `BuildConfig.DEFAULT_OPENAI_API_KEY`, verified `0` secret matches in tracked git files).
+- **UI & Wiring (`DirectOpenAiKeyDialog.kt`, `ModelsSection.kt`, `ChatScreen.kt`, `AuraRepository.kt`, `ChatViewModel.kt`, `HubViewModel.kt`, `HubOverview.kt`, `HubScreen.kt`)**:
+  - Added `DirectOpenAiKeyDialog` with masked key entry (`Hiện`/`Ẩn`) and cheapest-first model picker accessible from both `AI & Mô hình` and `ChatScreen` overflow menu + `ErrorBanner` `"Đổi API Key"`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **597/597** pass (`59` files, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **597/597** pass (`59` files, `0` fail/error/skip).
+  - Signed Release outputs verified via `apksigner`: `app-automation-release.apk` (`61,150,517` B), `app-standard-release.apk` (`61,149,771` B), `app-standard-release.aab` (`84,291,866` B).
+  - Visually verified on `emulator-5554` (`emu_openai_chat.png`, `emu_openai_models_page.png`, `emu_openai_key_dialog.png`) and installed onto physical OPPO `CPH2251` (`IBCQMB4PTGNZJVTO`, `Success`). Live probe showed the provided key unlocks `100` models but currently returns `HTTP 429 insufficient_quota` (`You have no credits remaining`).
+
 ## 2026-12-02 20:55 — ChatGPT `startup-v2` Black Screen (`height: 0`) & 2026 ProseMirror Bridge Fixed
 
 - **Live CDP Root-Cause Diagnosis on OPPO (`@webview_devtools_remote_12202`)**:

@@ -1,3 +1,22 @@
+# Current Task: Standalone Direct OpenAI API Mode (`direct_openai` · `gpt-5-nano` · 0 Server) Built & Installed on OPPO `CPH2251` (2026-12-02 23:23)
+
+On 2026-12-02 22:32–23:23, implemented standalone **Direct OpenAI API (`direct_openai`)** mode so Yuna Android calls `https://api.openai.com/v1/chat/completions` directly via SSE streaming with zero Render/PC server, full in-app API key + cheapest model management, and gitignored local pre-seeding:
+
+- **Direct OpenAI Client & Secure Settings (`DirectOpenAiClient.kt`, `SettingsStore.kt`, `DeviceSettings.kt`, `build.gradle.kts`)**:
+  - Created `DirectOpenAiClient.kt`: OkHttp SSE streaming client defaulting to OpenAI's lowest-cost model (`gpt-5-nano`), offering `CHEAPEST_MODELS` (`gpt-5-nano`, `gpt-5.4-nano`, `gpt-4o-mini`, `gpt-4.1-mini`, `gpt-5-mini`, `gpt-4o`), using `max_completion_tokens` (and omitting custom `temperature` on `gpt-5*`/reasoning models), and translating `401` / `429 insufficient_quota` / `404` into actionable Vietnamese errors.
+  - Added `directOpenAiApiKey` (redacted in `toString()` and persisted in `EncryptedSharedPreferences`) and `directOpenAiModel` (`gpt-5-nano`), plus `isDirectOpenAi` inside `AuraSettings.isStandalone`.
+  - Read optional `yuna.openai.default_key` from gitignored `android/local.properties` into `BuildConfig.DEFAULT_OPENAI_API_KEY` (`""` in clean repo/CI; `git grep` verified `0` leaked keys in tracked files), seeding version `10` installs into `direct_openai` + `gpt-5-nano` locally.
+- **Repository, ViewModels & UI (`AuraRepository.kt`, `ChatViewModel.kt`, `HubViewModel.kt`, `HubOverview.kt`, `HubScreen.kt`, `ModelsSection.kt`, `ChatScreen.kt`, `DirectOpenAiKeyDialog.kt`)**:
+  - Routed `direct_openai` in `AuraRepository.send()` / `stream()`, updated `ChatViewModel` (`OpenAI · gpt-5-nano`), `HubOverview`, and `HubScreen` (`● OpenAI • gpt-5-nano`).
+  - Added `DirectOpenAiKeyDialog.kt` (masked key input with `Hiện`/`Ẩn` toggle + cheapest-first model selector), exposed in both **AI & Mô hình** (`Chế độ AI`, `OpenAI API Key (0 Server)`, `Model OpenAI trực tiếp`) and **ChatScreen** (`⋮ → Nhập OpenAI API Key` + `ErrorBanner` `"Đổi API Key"`).
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **597/597** pass (`59` files, `0` failed, `0` skipped); `:app:testAutomationDebugUnitTest`: **597/597** pass (`59` files, `0` failed, `0` skipped — includes `MockWebServer` SSE + 429/401 + ViewModel tests in `DirectWebModeTest.kt`).
+  - Signed Release builds (`apksigner` verified `CN=Yuna Companion`, SHA-256 `dae21475...`): `app-automation-release.apk` (`61,150,517` B), `app-standard-release.apk` (`61,149,771` B), `app-standard-release.aab` (`84,291,866` B).
+  - Visually verified on `emulator-5554` (`emu_openai_chat.png`, `emu_openai_models_page.png`, `emu_openai_key_dialog.png`) and installed onto physical OPPO `CPH2251` (`IBCQMB4PTGNZJVTO`, `Success`, `0` runtime crashes).
+  - **Operator billing note**: live API probe on the supplied key confirmed `GET /v1/models` (`200 OK`, `100` models including `gpt-5-nano`), while `POST /v1/chat/completions` returned `HTTP 429 insufficient_quota` (`You have no credits remaining`) — topping up credits at `platform.openai.com/settings/organization/billing` or pasting a funded key in `OpenAI API Key (0 Server)` immediately enables live replies.
+
+---
+
 # Current Task: ChatGPT `startup-v2` Black Screen (`height: 0`) & ProseMirror Bridge Fixed (`594/594` Tests) (2026-12-02 20:55)
 
 On 2026-12-02 18:05–20:55, inspected the live authenticated `chatgpt.com` WebView on the owner's OPPO phone via `@webview_devtools_remote` CDP and fixed both root causes behind the post-login black screen and `NEEDS_WEB_LOGIN` error:

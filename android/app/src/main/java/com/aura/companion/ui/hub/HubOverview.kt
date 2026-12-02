@@ -110,6 +110,16 @@ fun hubHeadline(state: HubUiState): HubHeadline {
             tone = StatusTone.Bad,
         )
 
+        state.device.isDirectOpenAi -> HubHeadline(
+            title = "OpenAI API",
+            detail = if (state.device.directOpenAiApiKey.isNotBlank()) {
+                "Trực tiếp · ${state.device.directOpenAiModel} · 0 Server"
+            } else {
+                "Chưa nhập OpenAI API Key trong AI & Mô hình"
+            },
+            tone = if (state.device.directOpenAiApiKey.isNotBlank()) StatusTone.Good else StatusTone.Warning,
+        )
+
         state.device.isDirectWeb -> HubHeadline(
             title = "Direct Web",
             detail = "Không cần Render / API key · chạy thẳng trên ChatGPT Web",

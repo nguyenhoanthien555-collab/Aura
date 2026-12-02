@@ -22,6 +22,7 @@ import com.aura.companion.data.remote.NotificationAcknowledgementDto
 import com.aura.companion.data.remote.NotificationClaimDto
 import com.aura.companion.data.remote.AuraStreamClient
 import com.aura.companion.data.remote.ChatGPTWebViewBridge
+import com.aura.companion.data.remote.DirectOpenAiClient
 import com.aura.companion.data.remote.DirectWebPromptBuilder
 import com.aura.companion.data.remote.ProviderHealthDto
 import com.aura.companion.data.remote.ProviderTestRequestDto
@@ -93,6 +94,21 @@ class AuraRepository(
         onChunk: (String) -> Unit,
     ) -> Result<String> = { prompt, token, onChunk ->
         ChatGPTWebViewBridge.streamConversation(prompt, token, "auto", onChunk)
+    },
+    private val directOpenAiChat: suspend (
+        apiKey: String,
+        model: String,
+        userMessage: String,
+        history: List<com.aura.companion.data.chat.StoredMessage>,
+        onChunk: (String) -> Unit,
+    ) -> Result<String> = { apiKey, model, message, history, onChunk ->
+        DirectOpenAiClient.streamChat(
+            apiKey = apiKey,
+            model = model,
+            userMessage = message,
+            history = history,
+            onChunk = onChunk,
+        )
     },
 ) {
 
@@ -193,6 +209,9 @@ class AuraRepository(
     // ------------------------------------------------------------------
 
     suspend fun send(message: String, context: JsonObject = JsonObject(emptyMap())): AuraResult<ChatReply> {
+        if (settings.current.isDirectOpenAi) {
+            return sendDirectOpenAi(message)
+        }
         if (settings.current.isDirectWeb) {
             return sendDirectWeb(message)
         }
@@ -226,6 +245,73 @@ class AuraRepository(
                 messageId = dto.messageId,
             )
         }
+    }
+
+    private suspend fun sendDirectOpenAi(message: String): AuraResult<ChatReply> {
+        val current = settings.current
+        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val sid = _sessionId.get()?.ifBlank { "direct-openai-session" } ?: "direct-openai-session"
+        val mid = "msg_${System.currentTimeMillis()}"
+        val res = directOpenAiChat(current.directOpenAiApiKey, current.directOpenAiModel, message, recent) {}
+        return res.fold(
+            onSuccess = { reply ->
+                adopt(sid)
+                AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
+            },
+            onFailure = { err ->
+                AuraResult.Failed(mapDirectOpenAiError(err))
+            },
+        )
+    }
+
+    private fun streamDirectOpenAi(message: String): Flow<StreamEvent> = callbackFlow {
+        val current = settings.current
+        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val sid = _sessionId.get()?.ifBlank { "direct-openai-session" } ?: "direct-openai-session"
+        val mid = "msg_${System.currentTimeMillis()}"
+        val model = current.directOpenAiModel.ifBlank { DirectOpenAiClient.DEFAULT_MODEL }
+        trySend(StreamEvent.Started(sessionId = sid, messageId = mid))
+
+        val startNano = System.nanoTime()
+        var firstChunkSec: Double? = null
+        var chunkIdx = 0
+
+        val job = launch(Dispatchers.IO) {
+            val res = directOpenAiChat(current.directOpenAiApiKey, model, message, recent) { delta ->
+                if (firstChunkSec == null) {
+                    firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+                }
+                trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
+            }
+            res.fold(
+                onSuccess = { fullText ->
+                    val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
+                    adopt(sid)
+                    trySend(
+                        StreamEvent.Complete(
+                            sessionId = sid,
+                            messageId = mid,
+                            totalChunks = chunkIdx,
+                            elapsedSeconds = elapsed,
+                            firstChunkSeconds = firstChunkSec,
+                            text = fullText,
+                            provider = "openai:$model",
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    trySend(StreamEvent.Failed(mapDirectOpenAiError(err)))
+                },
+            )
+            close()
+        }
+        awaitClose { job.cancel() }
+    }
+
+    private fun mapDirectOpenAiError(err: Throwable?): AuraError {
+        val msg = err?.message.orEmpty().trim()
+            .ifBlank { "Không gọi được OpenAI API trực tiếp. Kiểm tra mạng và API key." }
+        return AuraError.Unavailable(msg)
     }
 
     private suspend fun sendDirectWeb(message: String): AuraResult<ChatReply> {
@@ -307,6 +393,9 @@ class AuraRepository(
         message: String,
         context: JsonObject = JsonObject(emptyMap()),
     ): Flow<StreamEvent> {
+        if (settings.current.isDirectOpenAi) {
+            return streamDirectOpenAi(message)
+        }
         if (settings.current.isDirectWeb) {
             return streamDirectWeb(message)
         }

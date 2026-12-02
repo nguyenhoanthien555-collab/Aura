@@ -14,10 +14,20 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
 fun signingProp(name: String): String? =
     keystoreProperties.getProperty(name)?.takeIf { it.isNotBlank() }
         ?: (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
         ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+
+fun escapedBuildConfigString(raw: String): String =
+    "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "com.aura.companion"
@@ -31,6 +41,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+
+        val defaultOpenAiKey = localProperties.getProperty("yuna.openai.default_key")?.trim().orEmpty()
+        buildConfigField("String", "DEFAULT_OPENAI_API_KEY", escapedBuildConfigString(defaultOpenAiKey))
 
         testInstrumentationRunner = "com.aura.companion.GateAAndroidJUnitRunner"
 
