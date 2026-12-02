@@ -259,6 +259,10 @@ fun ChatGptWebLoginDialog(
                         factory = { ctx ->
                             val browserUa = ChatGPTWebViewBridge.resolveBrowserUserAgent(ctx)
                             WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
                                 ChatGPTWebViewBridge.configureChatGptWebSettings(
                                     wv = this,
                                     chromeUserAgent = browserUa,
@@ -446,6 +450,9 @@ private fun createAuthWebViewClient(
     override fun onPageFinished(view: WebView?, url: String?) {
         if (!url.isNullOrBlank()) {
             onUrlUpdated(url, view?.canGoBack() == true)
+            if (url.contains("chatgpt.com")) {
+                view?.evaluateJavascript(ChatGPTWebViewBridge.ENSURE_VIEWPORT_HEIGHT_JS, null)
+            }
         }
         CookieManager.getInstance().flush()
     }

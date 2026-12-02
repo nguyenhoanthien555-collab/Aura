@@ -122,6 +122,16 @@ class DirectWebModeTest {
     }
 
     @Test
+    fun `stream script targets 2026 ProseMirror textbox and Send submit button`() {
+        val script = ChatGPTWebViewBridge.buildStreamConversationScript("\"t1\"", "\"Xin chào\"")
+        assertTrue(script.contains("div.ProseMirror[contenteditable=\"true\"]"))
+        assertTrue(script.contains("[role=\"textbox\"][contenteditable=\"true\"]"))
+        assertTrue(script.contains("document.execCommand('insertText'"))
+        assertTrue(script.contains("button[aria-label=\"Send\"]"))
+        assertTrue(ChatGPTWebViewBridge.ENSURE_VIEWPORT_HEIGHT_JS.contains("100vh !important"))
+    }
+
+    @Test
     fun `repository streams and handles NEEDS_WEB_LOGIN in direct_web mode without HTTP server`() = runBlocking {
         val settings = FakeSettings(serverUrl = "", authToken = "", intelligenceMode = "direct_web")
         val okRepo = AuraRepository(

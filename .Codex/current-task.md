@@ -1,3 +1,20 @@
+# Current Task: ChatGPT `startup-v2` Black Screen (`height: 0`) & ProseMirror Bridge Fixed (`594/594` Tests) (2026-12-02 20:55)
+
+On 2026-12-02 18:05–20:55, inspected the live authenticated `chatgpt.com` WebView on the owner's OPPO phone via `@webview_devtools_remote` CDP and fixed both root causes behind the post-login black screen and `NEEDS_WEB_LOGIN` error:
+
+- **Fix #1 — Post-Login Black Screen (`html { height: 100% } -> 0px` Collapse in `ChatGptWebLoginDialog.kt` & `ChatGPTWebViewBridge.kt`)**:
+  - Live CDP inspection showed authenticated `chatgpt.com` (`startup-v2`) had valid content (`"How can I help, emberr?"`, `467KB` HTML) inside `[container-type:size]` + `overflow: auto`, but Android `WebView` without `MATCH_PARENT` collapsed `html, body` to `height: 0px`, clipping everything to solid black (`rgb(0, 0, 0)`).
+  - Restored `MATCH_PARENT` `layoutParams` inside `.clipToBounds()` + `zIndex(2f)` Header/Footer, injected `ENSURE_VIEWPORT_HEIGHT_JS` (`html, body { height: 100vh !important; min-height: 100vh !important; }` when `html` height `< 100px`) on `chatgpt.com` `onPageFinished`, and gave the off-screen `ChatGPTWebViewBridge` WebView an explicit `1080x1920` measure/layout pass (replacing its `0x0` viewport).
+- **Fix #2 — Authenticated `startup-v2` ProseMirror Composer & `Send` Submit Button (`ChatGPTWebViewBridge.kt`)**:
+  - Live CDP dry-run confirmed authenticated 2026 ChatGPT Web removed `#prompt-textarea` in favor of `div.ProseMirror[contenteditable="true"]` (`role="textbox"`, `aria-label="Ask ChatGPT"`) and enables `button[aria-label="Send"][type="submit"]` when text is inserted via `document.execCommand('insertText', ...)`.
+  - Refactored DOM injection into testable `buildStreamConversationScript` supporting `#prompt-textarea` + `div.ProseMirror[contenteditable="true"]` + `[role="textbox"][contenteditable="true"]` + `textarea`, `execCommand('insertText')` with `innerHTML` fallback, retry loop + `Enter` fallback for `button[aria-label="Send"]` / `form button[type="submit"]`, assistant fallback selectors (`.markdown`), and `oai-sc=` / `oai-hlib=true` detection in `hasSessionCookies()`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **594/594** pass (`59` files, `0` failed, `0` skipped); `:app:testAutomationDebugUnitTest`: **594/594** pass (`59` files, `0` failed, `0` skipped — includes new test in `DirectWebModeTest.kt`).
+  - Rebuilt & signed (`apksigner` verified `CN=Yuna Companion`, SHA-256 `dae21475...`): `app-automation-release.apk` (`61,140,933` B), `app-standard-release.apk` (`61,139,736` B), `app-standard-release.aab` (`84,259,392` B).
+  - Live `emulator-5554`: visually verified full `100vh` vertical centering, unclipped Header + Footer (`emu_vh_fix_live.png`), and `0` `AndroidRuntime:E` crashes. OPPO `IBCQMB4PTGNZJVTO` detached during build (`adb devices` currently shows only `emulator-5554`), so the latest signed APK awaits `adb install -r` when reconnected (existing login session cookies in Chromium `CookieManager` will remain preserved on `-r` upgrade!).
+
+---
+
 # Current Task: ChatGPT WebView Login Fixes Verified on `Yuna_API35` & Signed APKs Rebuilt (2026-12-02 17:36)
 
 On 2026-12-02 16:29–17:36, diagnosed and fixed why ChatGPT Web login stalled/failed inside `ChatGptWebLoginDialog` on Android WebView:

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -108,9 +109,30 @@ object ChatGPTWebViewBridge {
         val raw = CookieManager.getInstance().getCookie(CHATGPT_URL).orEmpty()
         raw.contains("next-auth.session-token") ||
             raw.contains("authjs.session-token") ||
+            raw.contains("oai-sc=") ||
+            raw.contains("oai-hlib=true") ||
             raw.contains("oai-did") ||
             currentSessionToken.isNotBlank()
     }.getOrDefault(currentSessionToken.isNotBlank())
+
+    /**
+     * Guards against Android WebView's wrap-content `html { height: 100% } -> 0px` collapse
+     * on ChatGPT's authenticated `startup-v2` layout (`[container-type:size]` + `overflow: auto`).
+     */
+    internal const val ENSURE_VIEWPORT_HEIGHT_JS = """
+        (function() {
+            try {
+                if (document.documentElement && document.documentElement.getBoundingClientRect().height < 100) {
+                    if (!document.getElementById('__yuna_vh_fix')) {
+                        const style = document.createElement('style');
+                        style.id = '__yuna_vh_fix';
+                        style.textContent = 'html, body { height: 100vh !important; min-height: 100vh !important; }';
+                        (document.head || document.documentElement).appendChild(style);
+                    }
+                }
+            } catch (e) {}
+        })();
+    """
 
     /**
      * Strips WebView markers (`; wv`, `Version/...`) from Chromium's default User-Agent
@@ -173,6 +195,14 @@ object ChatGPTWebViewBridge {
             supportMultipleWindows = false,
         )
 
+        // Give the off-screen bridge WebView a real mobile viewport so startup-v2 CSS/JS mounts cleanly.
+        runCatching {
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+            wv.measure(widthSpec, heightSpec)
+            wv.layout(0, 0, 1080, 1920)
+        }
+
         wv.addJavascriptInterface(AuraBridgeInterface(), "AuraBridge")
 
         wv.webChromeClient = object : WebChromeClient() {
@@ -204,6 +234,7 @@ object ChatGPTWebViewBridge {
                 Log.i(TAG, "onPageFinished: $url")
                 if (url?.contains("chatgpt.com") == true) {
                     isPageLoaded = true
+                    view?.evaluateJavascript(ENSURE_VIEWPORT_HEIGHT_JS, null)
                 }
             }
 
@@ -347,104 +378,7 @@ object ChatGPTWebViewBridge {
 
                 val escapedPrompt = JsonPrimitive(prompt).toString()
 
-                val jsCode = """
-                (function() {
-                    try {
-                        window.__auraIntervals = window.__auraIntervals || {};
-                        let attempts = 0;
-                        function checkAndSend() {
-                            const hasChallenge = Boolean(
-                                document.querySelector('#challenge-running, #challenge-stage, [name="cf-turnstile-response"]')
-                            );
-                            const el = document.querySelector('#prompt-textarea');
-                            if (!el) {
-                                attempts++;
-                                if (hasChallenge && attempts > 8) {
-                                    window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Trang yêu cầu xác minh hoặc đăng nhập. Hãy mở ChatGPT Web để hoàn tất.");
-                                    return;
-                                }
-                                if (attempts > 45) {
-                                    window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Chưa sẵn sàng khung chat ChatGPT Web. Hãy mở ChatGPT Web để đăng nhập.");
-                                    return;
-                                }
-                                setTimeout(checkAndSend, 250);
-                                return;
-                            }
-
-                            // Dismiss informational popups only (never bypass auth or challenges)
-                            try {
-                                document.querySelectorAll("button[aria-label='Close']").forEach(b => b.click());
-                            } catch (e) {}
-
-                            const priorAssistantCount = document.querySelectorAll('[data-message-author-role="assistant"]').length;
-
-                            el.focus();
-                            const rawPrompt = $escapedPrompt;
-                            const lines = rawPrompt.split('\n');
-                            el.innerHTML = lines.map(l => '<p>' + (l.length > 0 ? l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '<br>') + '</p>').join('');
-                            el.dispatchEvent(new Event('input', { bubbles: true }));
-                            el.dispatchEvent(new Event('change', { bubbles: true }));
-
-                            setTimeout(() => {
-                                const sendBtn = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"], button[data-testid*="send"]');
-                                if (!sendBtn) {
-                                    window.AuraBridge.sendError($escapedTurnId, "Send button not found in ChatGPT DOM");
-                                    return;
-                                }
-                                sendBtn.click();
-
-                                let lastLen = 0;
-                                let idleTicks = 0;
-                                let fullText = "";
-                                let waitAssistantTicks = 0;
-
-                                const intervalId = setInterval(() => {
-                                    const currentAssistants = document.querySelectorAll('[data-message-author-role="assistant"]');
-                                    const target = currentAssistants.length > priorAssistantCount
-                                        ? currentAssistants[priorAssistantCount]
-                                        : null;
-                                    const stopBtn = document.querySelector('button[data-testid="stop-button"]');
-                                    const sendBtnBack = document.querySelector('button[data-testid="send-button"], button[aria-label*="Send"], button[data-testid*="send"]');
-
-                                    if (!target) {
-                                        waitAssistantTicks++;
-                                        if (waitAssistantTicks > 350) { // ~28 seconds
-                                            clearInterval(intervalId);
-                                            window.AuraBridge.sendError($escapedTurnId, "Timeout waiting for assistant response in DOM");
-                                        }
-                                        return;
-                                    }
-
-                                    const curText = target.innerText || "";
-                                    if (curText.length > lastLen) {
-                                        const delta = curText.substring(lastLen);
-                                        lastLen = curText.length;
-                                        fullText = curText;
-                                        idleTicks = 0;
-                                        window.AuraBridge.sendChunk($escapedTurnId, delta);
-                                    } else {
-                                        idleTicks++;
-                                    }
-
-                                    // Completion: No stop button, some text generated, and idle for >= 30 ticks (~2.4s)
-                                    // or send button returned and idle for >= 15 ticks (~1.2s)
-                                    const isDoneGenerating = !stopBtn && lastLen > 0 && (idleTicks >= 30 || (sendBtnBack && idleTicks >= 15));
-                                    if (isDoneGenerating || idleTicks > 450) {
-                                        clearInterval(intervalId);
-                                        delete window.__auraIntervals[$escapedTurnId];
-                                        window.AuraBridge.sendDone($escapedTurnId, fullText);
-                                    }
-                                }, 80);
-                                window.__auraIntervals[$escapedTurnId] = intervalId;
-                            }, 150);
-                        }
-
-                        checkAndSend();
-                    } catch (fatalErr) {
-                        window.AuraBridge.sendError($escapedTurnId, "DOM Bridge Fatal: " + fatalErr.toString());
-                    }
-                })();
-                """.trimIndent()
+                val jsCode = buildStreamConversationScript(escapedTurnId, escapedPrompt)
 
                 webView?.evaluateJavascript(jsCode, null)
             } catch (e: Exception) {
@@ -469,4 +403,157 @@ object ChatGPTWebViewBridge {
             }
         }
     }
+
+    internal fun buildStreamConversationScript(escapedTurnId: String, escapedPrompt: String): String = """
+        (function() {
+            try {
+                window.__auraIntervals = window.__auraIntervals || {};
+                let attempts = 0;
+
+                function findComposer() {
+                    return document.querySelector('#prompt-textarea')
+                        || document.querySelector('div.ProseMirror[contenteditable="true"]')
+                        || document.querySelector('[role="textbox"][contenteditable="true"]')
+                        || document.querySelector('textarea[name="prompt-textarea"], textarea[placeholder*="ChatGPT"]');
+                }
+
+                function findSendButton() {
+                    const candidates = document.querySelectorAll(
+                        'button[data-testid="send-button"], button[aria-label="Send"], button[aria-label*="Send"], button[aria-label*="Gửi"], button[data-testid*="send"], form button[type="submit"]'
+                    );
+                    for (const btn of candidates) {
+                        if (!btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+                            return btn;
+                        }
+                    }
+                    return candidates.length > 0 ? candidates[0] : null;
+                }
+
+                function findStopButton() {
+                    return document.querySelector(
+                        'button[data-testid="stop-button"], button[aria-label*="Stop"], button[aria-label*="Dừng"]'
+                    );
+                }
+
+                function findAssistantNodes() {
+                    const byRole = document.querySelectorAll('[data-message-author-role="assistant"]');
+                    if (byRole.length > 0) return byRole;
+                    const byTurn = document.querySelectorAll('article[data-turn="assistant"] .markdown, [data-testid*="conversation-turn"] .markdown');
+                    if (byTurn.length > 0) return byTurn;
+                    return document.querySelectorAll('.markdown.prose');
+                }
+
+                function checkAndSend() {
+                    const hasChallenge = Boolean(
+                        document.querySelector('#challenge-running, #challenge-stage, [name="cf-turnstile-response"]')
+                    );
+                    const el = findComposer();
+                    if (!el) {
+                        attempts++;
+                        if (hasChallenge && attempts > 8) {
+                            window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Trang yêu cầu xác minh hoặc đăng nhập. Hãy mở ChatGPT Web để hoàn tất.");
+                            return;
+                        }
+                        if (attempts > 45) {
+                            window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Chưa sẵn sàng khung chat ChatGPT Web. Hãy mở ChatGPT Web để đăng nhập.");
+                            return;
+                        }
+                        setTimeout(checkAndSend, 250);
+                        return;
+                    }
+
+                    // Dismiss informational popups only (never bypass auth or challenges)
+                    try {
+                        document.querySelectorAll("button[aria-label='Close']").forEach(b => b.click());
+                    } catch (e) {}
+
+                    const priorAssistantCount = findAssistantNodes().length;
+
+                    el.focus();
+                    const rawPrompt = $escapedPrompt;
+                    if (el.tagName === 'TEXTAREA') {
+                        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+                        if (setter) setter.call(el, rawPrompt); else el.value = rawPrompt;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    } else {
+                        try {
+                            document.execCommand('selectAll', false, null);
+                            document.execCommand('insertText', false, rawPrompt);
+                        } catch (e) {}
+                        if (!((el.innerText || '').trim().length > 0)) {
+                            const lines = rawPrompt.split('\n');
+                            el.innerHTML = lines.map(l => '<p>' + (l.length > 0 ? l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '<br>') + '</p>').join('');
+                            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: rawPrompt }));
+                        }
+                    }
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+
+                    let sendWait = 0;
+                    function triggerSend() {
+                        const sendBtn = findSendButton();
+                        if (!sendBtn || sendBtn.disabled) {
+                            sendWait++;
+                            if (sendWait <= 15) {
+                                setTimeout(triggerSend, 100);
+                                return;
+                            }
+                            // Fallback: dispatch Enter on composer
+                            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                        } else {
+                            sendBtn.click();
+                        }
+
+                        let lastLen = 0;
+                        let idleTicks = 0;
+                        let fullText = "";
+                        let waitAssistantTicks = 0;
+
+                        const intervalId = setInterval(() => {
+                            const currentAssistants = findAssistantNodes();
+                            const target = currentAssistants.length > priorAssistantCount
+                                ? currentAssistants[currentAssistants.length - 1]
+                                : null;
+                            const stopBtn = findStopButton();
+                            const sendBtnBack = findSendButton();
+
+                            if (!target) {
+                                waitAssistantTicks++;
+                                if (waitAssistantTicks > 350) {
+                                    clearInterval(intervalId);
+                                    delete window.__auraIntervals[$escapedTurnId];
+                                    window.AuraBridge.sendError($escapedTurnId, "Timeout waiting for assistant response in DOM");
+                                }
+                                return;
+                            }
+
+                            const curText = (target.innerText || "").trim();
+                            if (curText.length > lastLen) {
+                                const delta = curText.substring(lastLen);
+                                lastLen = curText.length;
+                                fullText = curText;
+                                idleTicks = 0;
+                                window.AuraBridge.sendChunk($escapedTurnId, delta);
+                            } else {
+                                idleTicks++;
+                            }
+
+                            const isDoneGenerating = !stopBtn && lastLen > 0 && (idleTicks >= 25 || (sendBtnBack && idleTicks >= 12));
+                            if (isDoneGenerating || idleTicks > 450) {
+                                clearInterval(intervalId);
+                                delete window.__auraIntervals[$escapedTurnId];
+                                window.AuraBridge.sendDone($escapedTurnId, fullText);
+                            }
+                        }, 80);
+                        window.__auraIntervals[$escapedTurnId] = intervalId;
+                    }
+
+                    setTimeout(triggerSend, 180);
+                }
+
+                checkAndSend();
+            } catch (fatalErr) {
+                window.AuraBridge.sendError($escapedTurnId, "DOM Bridge Fatal: " + fatalErr.toString());
+            }
+        })();
+    """.trimIndent()
 }

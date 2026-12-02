@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-02 20:55 — ChatGPT `startup-v2` Black Screen (`height: 0`) & 2026 ProseMirror Bridge Fixed
+
+- **Live CDP Root-Cause Diagnosis on OPPO (`@webview_devtools_remote_12202`)**:
+  - Confirmed user was logged into authenticated `chatgpt.com` (`oai-gn=emberr`, `startup-v2`), but (1) `html`/`body` collapsed to `height: 0px` inside `[container-type:size]` + `overflow: auto`, rendering solid black `rgb(0,0,0)`, and (2) `startup-v2` replaced `#prompt-textarea` with `div.ProseMirror[contenteditable="true"]` (`role="textbox"`, `aria-label="Ask ChatGPT"`) + `button[aria-label="Send"][type="submit"]`, causing `ChatGPTWebViewBridge` to miss the composer and report `NEEDS_WEB_LOGIN`.
+- **Fixes (`ChatGPTWebViewBridge.kt`, `ChatGptWebLoginDialog.kt`, `DirectWebModeTest.kt`)**:
+  - Restored `MATCH_PARENT` `layoutParams` inside `.clipToBounds()` + `zIndex(2f)` Header/Footer, added `ENSURE_VIEWPORT_HEIGHT_JS` (`100vh !important` guard when `html` height `< 100px`) on `onPageFinished`, and gave the off-screen bridge `WebView` a real `1080x1920` `measure`/`layout` viewport.
+  - Upgraded `ChatGPTWebViewBridge` into `buildStreamConversationScript` matching `div.ProseMirror[contenteditable="true"]` / `[role="textbox"][contenteditable="true"]`, inserting prompts via `document.execCommand('insertText', ...)` (with `innerHTML` + `InputEvent` fallback), clicking `button[aria-label="Send"]` / `form button[type="submit"]` with retry + `Enter` fallback, adding assistant `.markdown` fallback selectors, and recognizing `oai-sc=` / `oai-hlib=true` in `hasSessionCookies()`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **594/594** pass (`59` files, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **594/594** pass (`59` files, `0` fail/error/skip).
+  - Rebuilt & verified via `apksigner`: `app-automation-release.apk` (`61,140,933` B), `app-standard-release.apk` (`61,139,736` B), `app-standard-release.aab` (`84,259,392` B).
+  - Live `emulator-5554`: inspected `emu_vh_fix_live.png` confirming proper `100vh` layout, unclipped Header + Footer, and `0` `AndroidRuntime:E` crashes; ready to `adb install -r` onto `IBCQMB4PTGNZJVTO` once USB Debugging reconnects.
+
 ## 2026-12-02 17:36 — ChatGPT WebView Login Diagnosis, `Mở trang login` Fallback & Layout Fix Verified
 
 - **Root Cause & Fix (`ChatGPTWebViewBridge.kt`, `ChatGptWebLoginDialog.kt`)**:
