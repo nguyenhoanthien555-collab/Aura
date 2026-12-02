@@ -1,3 +1,21 @@
+# Current Task: Direct ChatGPT Web Bridge Fixed & Auto-Fallback Verified Live on Orca (`598/598` Tests) (2026-12-03 00:27)
+
+On 2026-12-02 23:30–2026-12-03 00:27, diagnosed and fixed why **Direct ChatGPT Web (`ChatGPTWebViewBridge.kt`)** stayed silent and timed out (`Timeout waiting for assistant response in DOM`), wired seamless automatic fallback from `OpenAI API` (`HTTP 429 insufficient_quota`) to `Direct ChatGPT Web`, and verified live multi-turn streaming end-to-end on the signed Release APK inside Orca Emulator (`emulator-5554`):
+
+- **Root Causes Found Live on `emulator-5554` & Fixed (`ChatGPTWebViewBridge.kt`)**:
+  1. **Cookie Banner Submit Collision**: `findSendButton()` used a single `querySelectorAll(..., form button[type="submit"])` in DOM document order, which clicked ChatGPT's cookie banner `Reject non-essential` submit button instead of the composer's `Send message` button. Fixed with priority-ordered lookup scoped to `composerEl.closest('form')` (plus global explicit Send selectors only).
+  2. **2026 Mobile Web DOM Attributes (`unauth-mweb` StyleX)**: 2026 ChatGPT mobile web uses `<textarea id="mobile-composer-prompt">`, `data-message-role="assistant"` (replacing `data-message-author-role`), and `data-message-complete` rather than `<article>` / `.markdown.prose`. Added `[data-message-role="assistant"]`, `data-message-complete` instant completion, `textarea#mobile-composer-prompt` / `form textarea` composer lookup, clean DOM text walking (`extractCleanAssistantText`), and a prompt-anchored sibling fallback (`findPromptAnchoredAssistantNode`).
+  3. **Hang & Multi-Turn Guest `/uc/` Reset**: Replaced `withTimeout(120_000L)` (which threw `TimeoutCancellationException` and froze `callbackFlow` on `Đang nghĩ...`) with `withTimeoutOrNull(90_000L)` + `try/finally { close() }`, added `onResume()`/`resumeTimers()`, waited for `isPageLoaded` before injecting JS, guarded against empty completion, and auto-reset unauthenticated `/uc/` threads back to `https://chatgpt.com/` after each turn (preserving conversation context via `DirectWebPromptBuilder`).
+- **Automatic `OpenAI API -> ChatGPT Web` Fallback (`AuraRepository.kt`, `AuraApplication.kt`)**:
+  - Primed `ChatGPTWebViewBridge` in `AuraApplication.onCreate()` for both `isDirectWeb` and `isDirectOpenAi`.
+  - Wired `AuraRepository` (`streamDirectOpenAi` & `sendDirectOpenAi`) to automatically fall back to `Direct ChatGPT Web` (`provider = "chatgpt_web_fallback"`) when `api.openai.com` returns `429` / `insufficient_quota` / `hết credit`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **598/598** pass (`59` files, `0` failed, `0` skipped); `:app:testAutomationDebugUnitTest`: **598/598** pass (`59` files, `0` failed, `0` skipped — includes new 2026 DOM selector + `429` auto-fallback tests in `DirectWebModeTest.kt`).
+  - Signed Release artifacts verified via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae21475...`): `app-automation-release.apk` (`61,154,855` B), `app-standard-release.apk` (`61,153,349` B), `app-standard-release.aab` (`84,297,636` B).
+  - **Live Orca Emulator (`emulator-5554`, signed `app-automation-release.apk`)**: verified live streaming replies in both standalone `Direct Web` (`chatgpt_web_direct`: `emu_dw_reply_turn1.png`, `emu_dw_scrolled.png`) and automatic `OpenAI API 429 -> ChatGPT Web` fallback (`chatgpt_web_fallback`) across 2 turns (`73` chars + `204` chars, `emu_signed_turn1.png`, `emu_signed_turn2_retry.png`) with `0` `AndroidRuntime:E` crashes. Physical OPPO `IBCQMB4PTGNZJVTO` is currently detached (`adb devices` shows `emulator-5554` only), so `app-automation-release.apk` is ready for `adb install -r` once reconnected.
+
+---
+
 # Current Task: Standalone Direct OpenAI API Mode (`direct_openai` · `gpt-5-nano` · 0 Server) Built & Installed on OPPO `CPH2251` (2026-12-02 23:23)
 
 On 2026-12-02 22:32–23:23, implemented standalone **Direct OpenAI API (`direct_openai`)** mode so Yuna Android calls `https://api.openai.com/v1/chat/completions` directly via SSE streaming with zero Render/PC server, full in-app API key + cheapest model management, and gitignored local pre-seeding:

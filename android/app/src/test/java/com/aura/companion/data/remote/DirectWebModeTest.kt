@@ -127,10 +127,47 @@ class DirectWebModeTest {
     fun `stream script targets 2026 ProseMirror textbox and Send submit button`() {
         val script = ChatGPTWebViewBridge.buildStreamConversationScript("\"t1\"", "\"Xin chào\"")
         assertTrue(script.contains("div.ProseMirror[contenteditable=\"true\"]"))
+        assertTrue(script.contains("textarea#mobile-composer-prompt"))
         assertTrue(script.contains("[role=\"textbox\"][contenteditable=\"true\"]"))
         assertTrue(script.contains("document.execCommand('insertText'"))
         assertTrue(script.contains("button[aria-label=\"Send\"]"))
+        assertTrue(script.contains("button[aria-label=\"Send message\"]"))
+        assertTrue(script.contains("composerEl.closest('form')"))
+        assertTrue(script.contains("[data-message-role=\"assistant\"]"))
+        assertTrue(script.contains("data-message-complete"))
+        assertTrue(script.contains("findPromptAnchoredAssistantNode"))
         assertTrue(ChatGPTWebViewBridge.ENSURE_VIEWPORT_HEIGHT_JS.contains("100vh !important"))
+    }
+
+    @Test
+    fun `direct_openai automatically falls back to Direct ChatGPT Web on 429 insufficient_quota`() = runBlocking {
+        val settings = FakeSettings(
+            serverUrl = "",
+            authToken = "",
+            intelligenceMode = "direct_openai",
+            directOpenAiApiKey = "sk-test-empty-credits-9999",
+            directOpenAiModel = "gpt-5-nano",
+        )
+        val repo = AuraRepository(
+            settings = settings,
+            directOpenAiChat = { _, _, _, _, _ ->
+                Result.failure(IllegalStateException("OpenAI API hết credit / quá hạn mức (HTTP 429 · insufficient_quota)."))
+            },
+            directWebChat = { prompt, _, onChunk ->
+                assertTrue(prompt.contains("Xin chào Yuna"))
+                onChunk("Chào anh, ")
+                onChunk("Yuna đang dùng fallback ChatGPT Web!")
+                Result.success("Chào anh, Yuna đang dùng fallback ChatGPT Web!")
+            },
+        )
+
+        val events = repo.stream("Xin chào Yuna").toList()
+        val complete = events.last() as StreamEvent.Complete
+        assertEquals("chatgpt_web_fallback", complete.provider)
+        assertEquals("Chào anh, Yuna đang dùng fallback ChatGPT Web!", complete.text)
+
+        val singleReply = repo.send("Xin chào Yuna") as AuraResult.Ok
+        assertEquals("Chào anh, Yuna đang dùng fallback ChatGPT Web!", singleReply.value.reply)
     }
 
     @Test

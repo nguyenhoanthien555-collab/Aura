@@ -247,6 +247,15 @@ class AuraRepository(
         }
     }
 
+    private fun shouldFallbackToDirectWeb(err: Throwable?): Boolean {
+        val msg = err?.message.orEmpty().lowercase()
+        return msg.contains("429") ||
+            msg.contains("insufficient_quota") ||
+            msg.contains("hết credit") ||
+            msg.contains("billing") ||
+            msg.contains("quota")
+    }
+
     private suspend fun sendDirectOpenAi(message: String): AuraResult<ChatReply> {
         val current = settings.current
         val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
@@ -259,7 +268,21 @@ class AuraRepository(
                 AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
             },
             onFailure = { err ->
-                AuraResult.Failed(mapDirectOpenAiError(err))
+                if (shouldFallbackToDirectWeb(err)) {
+                    val prompt = DirectWebPromptBuilder.build(message, recent)
+                    val fbRes = directWebChat(prompt, current.chatgptSessionToken) {}
+                    fbRes.fold(
+                        onSuccess = { reply ->
+                            adopt(sid)
+                            AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
+                        },
+                        onFailure = { fbErr ->
+                            AuraResult.Failed(AuraError.Unavailable("${mapDirectOpenAiError(err).userMessage}\nFallback ChatGPT Web: ${directWebErrorMessage(fbErr)}"))
+                        },
+                    )
+                } else {
+                    AuraResult.Failed(mapDirectOpenAiError(err))
+                }
             },
         )
     }
@@ -277,33 +300,76 @@ class AuraRepository(
         var chunkIdx = 0
 
         val job = launch(Dispatchers.IO) {
-            val res = directOpenAiChat(current.directOpenAiApiKey, model, message, recent) { delta ->
-                if (firstChunkSec == null) {
-                    firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+            try {
+                val res = directOpenAiChat(current.directOpenAiApiKey, model, message, recent) { delta ->
+                    if (firstChunkSec == null) {
+                        firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+                    }
+                    trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
                 }
-                trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
-            }
-            res.fold(
-                onSuccess = { fullText ->
-                    val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
-                    adopt(sid)
-                    trySend(
-                        StreamEvent.Complete(
-                            sessionId = sid,
-                            messageId = mid,
-                            totalChunks = chunkIdx,
-                            elapsedSeconds = elapsed,
-                            firstChunkSeconds = firstChunkSec,
-                            text = fullText,
-                            provider = "openai:$model",
+                res.fold(
+                    onSuccess = { fullText ->
+                        val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
+                        adopt(sid)
+                        trySend(
+                            StreamEvent.Complete(
+                                sessionId = sid,
+                                messageId = mid,
+                                totalChunks = chunkIdx,
+                                elapsedSeconds = elapsed,
+                                firstChunkSeconds = firstChunkSec,
+                                text = fullText,
+                                provider = "openai:$model",
+                            )
                         )
-                    )
-                },
-                onFailure = { err ->
-                    trySend(StreamEvent.Failed(mapDirectOpenAiError(err)))
-                },
-            )
-            close()
+                    },
+                    onFailure = { err ->
+                        if (chunkIdx == 0 && shouldFallbackToDirectWeb(err)) {
+                            val prompt = DirectWebPromptBuilder.build(message, recent)
+                            val fbRes = directWebChat(prompt, current.chatgptSessionToken) { delta ->
+                                if (firstChunkSec == null) {
+                                    firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+                                }
+                                trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
+                            }
+                            fbRes.fold(
+                                onSuccess = { fullText ->
+                                    val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
+                                    adopt(sid)
+                                    trySend(
+                                        StreamEvent.Complete(
+                                            sessionId = sid,
+                                            messageId = mid,
+                                            totalChunks = chunkIdx,
+                                            elapsedSeconds = elapsed,
+                                            firstChunkSeconds = firstChunkSec,
+                                            text = fullText,
+                                            provider = "chatgpt_web_fallback",
+                                        )
+                                    )
+                                },
+                                onFailure = { fbErr ->
+                                    trySend(
+                                        StreamEvent.Failed(
+                                            AuraError.Unavailable(
+                                                "${mapDirectOpenAiError(err).userMessage}\nFallback ChatGPT Web: ${directWebErrorMessage(fbErr)}"
+                                            )
+                                        )
+                                    )
+                                },
+                            )
+                        } else {
+                            trySend(StreamEvent.Failed(mapDirectOpenAiError(err)))
+                        }
+                    },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trySend(StreamEvent.Failed(mapDirectOpenAiError(e)))
+            } finally {
+                close()
+            }
         }
         awaitClose { job.cancel() }
     }
@@ -343,33 +409,40 @@ class AuraRepository(
         var chunkIdx = 0
 
         val job = launch(Dispatchers.IO) {
-            val res = directWebChat(prompt, settings.current.chatgptSessionToken) { delta ->
-                if (firstChunkSec == null) {
-                    firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+            try {
+                val res = directWebChat(prompt, settings.current.chatgptSessionToken) { delta ->
+                    if (firstChunkSec == null) {
+                        firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+                    }
+                    trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
                 }
-                trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
-            }
-            res.fold(
-                onSuccess = { fullText ->
-                    val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
-                    adopt(sid)
-                    trySend(
-                        StreamEvent.Complete(
-                            sessionId = sid,
-                            messageId = mid,
-                            totalChunks = chunkIdx,
-                            elapsedSeconds = elapsed,
-                            firstChunkSeconds = firstChunkSec,
-                            text = fullText,
-                            provider = "chatgpt_web_direct",
+                res.fold(
+                    onSuccess = { fullText ->
+                        val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
+                        adopt(sid)
+                        trySend(
+                            StreamEvent.Complete(
+                                sessionId = sid,
+                                messageId = mid,
+                                totalChunks = chunkIdx,
+                                elapsedSeconds = elapsed,
+                                firstChunkSeconds = firstChunkSec,
+                                text = fullText,
+                                provider = "chatgpt_web_direct",
+                            )
                         )
-                    )
-                },
-                onFailure = { err ->
-                    trySend(StreamEvent.Failed(AuraError.Unavailable(directWebErrorMessage(err))))
-                },
-            )
-            close()
+                    },
+                    onFailure = { err ->
+                        trySend(StreamEvent.Failed(AuraError.Unavailable(directWebErrorMessage(err))))
+                    },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trySend(StreamEvent.Failed(AuraError.Unavailable(directWebErrorMessage(e))))
+            } finally {
+                close()
+            }
         }
         awaitClose { job.cancel() }
     }

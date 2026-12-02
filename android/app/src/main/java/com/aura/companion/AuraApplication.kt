@@ -41,10 +41,10 @@ class AuraApplication : Application() {
         container.deviceActionLifecycle.onProcessRestart()
         createNotificationChannel()
 
-        // Prime ChatGPT WebView Bridge when direct_web mode or a session cookie is configured
+        // Prime ChatGPT WebView Bridge when direct_web, direct_openai (fallback), or a session cookie is configured
         val currentSettings = container.settings.current
         val sessionToken = currentSettings.chatgptSessionToken
-        if (currentSettings.isDirectWeb || sessionToken.isNotBlank()) {
+        if (currentSettings.isDirectWeb || currentSettings.isDirectOpenAi || sessionToken.isNotBlank()) {
             com.aura.companion.data.remote.ChatGPTWebViewBridge.initialize(this, sessionToken)
         }
     }

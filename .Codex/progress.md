@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-03 00:27 — Direct ChatGPT Web Bridge Fixed & OpenAI `429` Auto-Fallback Verified Live on Orca (`598/598` Tests)
+
+- **Root Causes Diagnosed Live & Fixed (`ChatGPTWebViewBridge.kt`)**:
+  - Fixed `findSendButton()` clicking ChatGPT's cookie banner `Reject non-essential` `<button type="submit">` instead of the composer's `Send message` button by scoping submit lookup to `composerEl.closest('form')` with explicit priority selectors.
+  - Added 2026 mobile web (`unauth-mweb` StyleX) support: `textarea#mobile-composer-prompt`, `[data-message-role="assistant"]`, `data-message-complete` instant completion, clean DOM text extraction (`extractCleanAssistantText`), and prompt-anchored sibling fallback (`findPromptAnchoredAssistantNode`).
+  - Replaced `withTimeout` with `withTimeoutOrNull(90_000L)`, added `onResume()`/`resumeTimers()`, `isPageLoaded` hydration wait before JS injection, empty-completion error guard, and automatic background `/uc/` guest thread reset back to `https://chatgpt.com/`.
+- **Automatic Fallback (`AuraRepository.kt`, `AuraApplication.kt`, `DirectWebModeTest.kt`)**:
+  - Primed `ChatGPTWebViewBridge` for `isDirectOpenAi` alongside `isDirectWeb` and added automatic `429 insufficient_quota` -> `Direct ChatGPT Web` (`chatgpt_web_fallback`) fallback in `AuraRepository.streamDirectOpenAi` / `sendDirectOpenAi`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest` & `:app:testAutomationDebugUnitTest`: **598/598** pass (`59` files, `0` fail/error/skip).
+  - Signed Release artifacts verified via `apksigner`: `app-automation-release.apk` (`61,154,855` B), `app-standard-release.apk` (`61,153,349` B), `app-standard-release.aab` (`84,297,636` B).
+  - Live `emulator-5554` (signed `app-automation-release.apk`): verified standalone `Direct Web` (`emu_dw_reply_turn1.png`, `emu_dw_scrolled.png`) and 2-turn `OpenAI API 429 -> ChatGPT Web` auto-fallback (`emu_signed_turn1.png`, `emu_signed_turn2_retry.png`, `0` crashes). OPPO `IBCQMB4PTGNZJVTO` currently detached — ready for `adb install -r` when reconnected.
+
 ## 2026-12-02 23:23 — Standalone Direct OpenAI API Mode (`direct_openai`, `gpt-5-nano`, 0 Server) & OPPO Install Verified
 
 - **Direct OpenAI Streaming Client & Local Gitignored Key Seeding (`DirectOpenAiClient.kt`, `SettingsStore.kt`, `DeviceSettings.kt`, `build.gradle.kts`)**:
