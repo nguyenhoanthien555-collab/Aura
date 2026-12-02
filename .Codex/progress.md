@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-02 16:28 — Calligraphic White-on-Orange Yuna Icon & `AutomationRelease` Installed on OPPO `CPH2251`
+
+- **Adaptive Icon Redesign (`colors.xml`, `ic_launcher_foreground.xml`)**:
+  - Switched `ic_launcher_background` to `#FFDF6D36` (warm Claude-inspired terracotta orange) and drew a clean 3-path `#FFFFFFFF` calligraphic **"Y"** monogram matching the owner's sketch (flowing left flare, crisp negative-space junction gap, parallel upper-right double stroke, tapered lower stem).
+  - Caught upper-tip mask clipping during live Pixel Launcher screenshot review and adjusted the vector `<group>` transform (`scaleX="0.73"`, `scaleY="0.73"`, `pivotX="54"`, `pivotY="54"`, `translateX="0.4"`, `translateY="0.2"`) so all strokes sit centered inside Android's `66dp` adaptive icon safe zone.
+- **Transparent `AutomationRelease` Policy & Physical Phone Install**:
+  - Kept all high-privilege manifest permissions/services openly declared in the `automation` flavor (`ScreenObservationService`, `AuraAccessibilityService`, `AuraNotificationListener`, Calendar, Contacts, Exact Alarm, `RECORD_AUDIO`, `SYSTEM_ALERT_WINDOW`) without adding any Play Protect / Android OS evasion or hiding mechanisms.
+  - Installed signed `app-automation-release.apk` (`0.1.0-automation`, `61,134,317` bytes) onto physical phone `IBCQMB4PTGNZJVTO` (`CPH2251`, Android 13) via ADB and confirmed clean launch (`0` `AndroidRuntime:E` crashes in `logcat`).
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **590/590** pass (`59` files, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **590/590** pass (`59` files, `0` fail/error/skip).
+  - Signed artifacts verified via `apksigner`: `app-automation-release.apk` (`61,134,317` B), `app-standard-release.apk` (`61,133,548` B), and `app-standard-release.aab` (`84,238,812` B).
+  - Inspected live `yuna_icon_launcher_live.png` (App Drawer), `automation_release_awareness.png` (active Accessibility / Screen Observation toggles), and `oppo_automation_live.png` (`CPH2251` live UI).
+
 ## 2026-12-02 00:37 — Standalone Direct ChatGPT WebView Mode (`0 Server / 0 API Key / 0 Token`)
 
 - **Core Standalone Direct Web Architecture**:

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Adaptive icon background. The Compose palette lives in ui/theme. -->
-    <color name="ic_launcher_background">#FF7C6BF2</color>
+    <!-- Claude-inspired warm terracotta-orange adaptive icon background. -->
+    <color name="ic_launcher_background">#FFDF6D36</color>
 </resources>

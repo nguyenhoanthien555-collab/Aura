@@ -1,3 +1,21 @@
+# Current Task: Claude-Inspired White-on-Orange Yuna Launcher Icon & Signed `AutomationRelease` Installed on OPPO `CPH2251` (2026-12-02 16:28)
+
+On 2026-12-02 15:40–16:28, updated the Yuna Android launcher icon and deployed the signed `AutomationRelease` variant (`0.1.0-automation`) onto both Orca Emulator (`emulator-5554`) and physical phone `IBCQMB4PTGNZJVTO` (`CPH2251`, Android 13):
+
+- **Refined Launcher Icon (`android/app/src/main/res/values/colors.xml`, `android/app/src/main/res/drawable/ic_launcher_foreground.xml`)**:
+  - Updated `ic_launcher_background` to warm Claude-inspired terracotta orange (`#FFDF6D36`) and replaced the foreground vector with a smooth calligraphic white `#FFFFFFFF` **"Y"** monogram matching the owner's double-right-stroke sketch inside Android's `66dp` adaptive safe zone (`<group scaleX="0.73" scaleY="0.73" pivotX="54" pivotY="54" translateX="0.4" translateY="0.2">`) after visually catching upper-tip clipping on Pixel Launcher.
+- **Transparent `AutomationRelease` Deployment (No Permission Obfuscation)**:
+  - Preserved honest manifest declarations (`ScreenObservationService`, `AuraAccessibilityService`, `AuraNotificationListener`, `SYSTEM_ALERT_WINDOW`, Calendar, Contacts, `RECORD_AUDIO`) without hiding or spoofing permissions from Android OS or Play Protect (`standard` flavor continues to strip Accessibility cleanly for Play Store compliance).
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **590/590** pass (`59` files, `0` failed, `0` skipped); `:app:testAutomationDebugUnitTest`: **590/590** pass (`59` files, `0` failed, `0` skipped).
+  - Rebuilt & verified signatures via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae214756777482cbe04d57c969e34635751199e630edf9da39f63eada46e51b`): `app-automation-release.apk` (`61,134,317` bytes), `app-standard-release.apk` (`61,133,548` bytes), and `app-standard-release.aab` (`84,238,812` bytes).
+  - Visually verified the live adaptive launcher icon in `emulator-5554` App Drawer, active `Screen observation` / `Agent actions` settings in `AutomationRelease` (`emulator-5554`), and live `0.1.0-automation` launch on physical OPPO `CPH2251` (`IBCQMB4PTGNZJVTO`, `0` `AndroidRuntime:E` crashes in `logcat`).
+
+**Remaining operator-side actions on `CPH2251`**:
+- Grant Android Accessibility (`Screen reading` / `Agent actions`) explicitly in OPPO Settings when needed, and sign in via `Mở ChatGPT Web` (`Direct Web`) when connected to Wi-Fi/4G.
+
+---
+
 # Current Task: Standalone Direct ChatGPT WebView Mode (`0 Server / 0 Key / 0 Token`) Implemented & Orca-Tested (2026-12-02 00:37)
 
 On 2026-12-01 23:53–2026-12-02 00:37, implemented Cách 2 (**Direct ChatGPT WebView** — zero Render server, zero API key, zero Access Token) in `D:\YUNA\android` and verified live on Orca Emulator (`emulator-5554`):

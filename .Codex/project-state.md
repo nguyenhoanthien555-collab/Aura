@@ -1,3 +1,7 @@
+## 2026-12-02 16:28 — Calligraphic Yuna Launcher Icon & `AutomationRelease` Live on OPPO `CPH2251`
+
+Yuna Android companion now sports a warm Claude-inspired orange (`#FFDF6D36`) adaptive icon with a centered `66dp`-safe calligraphic white **"Y"** monogram (`colors.xml`, `ic_launcher_foreground.xml`), built cleanly across both `automation` (`0.1.0-automation`, `61,134,317` B APK with transparent `ScreenObservationService` + `AuraAccessibilityService`) and `standard` (`61,133,548` B APK / `84,238,812` B AAB) flavors. Both JVM suites pass **590/590** (`59` files each), live launcher/Awareness screenshots are verified on `emulator-5554`, and `0.1.0-automation` is installed and running cleanly on the owner's physical OPPO `CPH2251` (`IBCQMB4PTGNZJVTO`).
+
 ## 2026-12-02 00:37 — Standalone Direct ChatGPT WebView Mode Added & Signed
 
 Android companion now supports **3 AI modes** in `AI & Mô hình`: **`Direct Web`** (`0` server, `0` Render, `0` API key, `0` Access Token — direct Chromium WebView against `chatgpt.com` with interactive visible sign-in sheet and Yuna persona prompt builder), **`On-Device`** (offline `llama.cpp`), and **`Server Core`**. **590/590** JVM unit tests pass, signed `app-standard-release.apk` / `app-standard-release.aab` rebuilt cleanly, and standalone Direct Web UI states verified live in Orca Emulator (`emulator-5554`). Live `chatgpt.com` round-trip awaits installation onto a real Wi-Fi/4G phone (`CPH2251`).
