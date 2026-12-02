@@ -12,6 +12,8 @@ import com.aura.companion.ui.chat.ChatMessage
 import com.aura.companion.ui.chat.ChatViewModel
 import com.aura.companion.ui.chat.ConnectionState
 import com.aura.companion.ui.components.StatusTone
+import com.aura.companion.ui.components.buildDirectOpenAiLoginScript
+import com.aura.companion.ui.components.extractIntentFallbackUrl
 import com.aura.companion.ui.components.extractSessionCookie
 import com.aura.companion.ui.hub.HubUiState
 import com.aura.companion.ui.hub.hubBanner
@@ -80,7 +82,7 @@ class DirectWebModeTest {
     }
 
     @Test
-    fun `extractSessionCookie reads only next-auth session cookies`() {
+    fun `extractSessionCookie reads next-auth and authjs session cookies`() {
         val extracted = extractSessionCookie(
             "cf_clearance=abc; __Secure-next-auth.session-token.0=part0; oai-did=123; __Secure-next-auth.session-token.1=part1"
         )
@@ -88,7 +90,35 @@ class DirectWebModeTest {
             "__Secure-next-auth.session-token.0=part0; __Secure-next-auth.session-token.1=part1",
             extracted,
         )
+        val authJs = extractSessionCookie(
+            "cf_clearance=abc; __Secure-authjs.session-token=tok99; oai-did=123"
+        )
+        assertEquals("__Secure-authjs.session-token=tok99", authJs)
         assertNull(extractSessionCookie("cf_clearance=abc; oai-did=123"))
+    }
+
+    @Test
+    fun `sanitizeUserAgentForBrowser strips wv marker and Version token`() {
+        val raw = "Mozilla/5.0 (Linux; Android 13; CPH2251 Build/TP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36"
+        val sanitized = ChatGPTWebViewBridge.sanitizeUserAgentForBrowser(raw)
+        assertFalse(sanitized.contains("; wv"))
+        assertFalse(sanitized.contains("Version/4.0"))
+        assertTrue(sanitized.contains("Chrome/131.0.6778.200 Mobile Safari/537.36"))
+    }
+
+    @Test
+    fun `extractIntentFallbackUrl decodes valid https fallback and rejects non-http`() {
+        val intentUri = "intent://accounts.google.com/o/oauth2#Intent;scheme=https;S.browser_fallback_url=https%3A%2F%2Fauth.openai.com%2Fcallback%3Fcode%3D1;end"
+        assertEquals("https://auth.openai.com/callback?code=1", extractIntentFallbackUrl(intentUri))
+        assertNull(extractIntentFallbackUrl("intent://x#Intent;S.browser_fallback_url=javascript%3Aalert(1);end"))
+    }
+
+    @Test
+    fun `buildDirectOpenAiLoginScript uses NextAuth csrf and signin endpoint`() {
+        val script = buildDirectOpenAiLoginScript()
+        assertTrue(script.contains("/api/auth/csrf"))
+        assertTrue(script.contains("/api/auth/signin/openai"))
+        assertTrue(script.contains("window.location.assign(signData.url)"))
     }
 
     @Test

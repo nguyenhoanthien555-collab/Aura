@@ -106,21 +106,72 @@ object ChatGPTWebViewBridge {
 
     fun hasSessionCookies(): Boolean = runCatching {
         val raw = CookieManager.getInstance().getCookie(CHATGPT_URL).orEmpty()
-        raw.contains("next-auth.session-token") || raw.contains("oai-did") || currentSessionToken.isNotBlank()
+        raw.contains("next-auth.session-token") ||
+            raw.contains("authjs.session-token") ||
+            raw.contains("oai-did") ||
+            currentSessionToken.isNotBlank()
     }.getOrDefault(currentSessionToken.isNotBlank())
+
+    /**
+     * Strips WebView markers (`; wv`, `Version/...`) from Chromium's default User-Agent
+     * so ChatGPT Web and OAuth providers see a consistent Chrome Mobile browser identity.
+     */
+    internal fun sanitizeUserAgentForBrowser(rawUa: String): String {
+        val cleaned = rawUa
+            .replace(Regex(";\\s*wv\\b"), "")
+            .replace(Regex("\\bVersion/\\S+\\s*"), "")
+            .replace(Regex("\\(\\s*;"), "(")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+        return cleaned.ifBlank { DEFAULT_USER_AGENT }
+    }
+
+    fun resolveBrowserUserAgent(context: Context): String {
+        val raw = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
+        return sanitizeUserAgentForBrowser(raw)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    internal fun configureChatGptWebSettings(
+        wv: WebView,
+        chromeUserAgent: String,
+        supportMultipleWindows: Boolean,
+    ) {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(wv, true)
+
+        wv.isFocusable = true
+        wv.isFocusableInTouchMode = true
+        wv.setOnTouchListener { view, _ ->
+            if (!view.hasFocus()) view.requestFocus()
+            false
+        }
+
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            userAgentString = chromeUserAgent
+            mediaPlaybackRequiresUserGesture = false
+            setSupportMultipleWindows(supportMultipleWindows)
+            javaScriptCanOpenWindowsAutomatically = supportMultipleWindows
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+    }
 
     private fun setupWebView(wv: WebView) {
         try {
             WebView.setWebContentsDebuggingEnabled(true)
         } catch (_: Exception) {}
 
-        val settings = wv.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.userAgentString = DEFAULT_USER_AGENT
-        settings.mediaPlaybackRequiresUserGesture = false
+        configureChatGptWebSettings(
+            wv = wv,
+            chromeUserAgent = resolveBrowserUserAgent(wv.context),
+            supportMultipleWindows = false,
+        )
 
         wv.addJavascriptInterface(AuraBridgeInterface(), "AuraBridge")
 

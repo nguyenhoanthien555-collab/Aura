@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-02 17:36 — ChatGPT WebView Login Diagnosis, `Mở trang login` Fallback & Layout Fix Verified
+
+- **Root Cause & Fix (`ChatGPTWebViewBridge.kt`, `ChatGptWebLoginDialog.kt`)**:
+  - Unified a sanitized Chrome Mobile User-Agent (`sanitizeUserAgentForBrowser` removing `; wv` and `Version/...`) and `configureChatGptWebSettings` across `ChatGptWebLoginDialog` and `ChatGPTWebViewBridge`.
+  - Enabled multi-window OAuth popup overlay (`onCreateWindow`/`onCloseWindow`), `shouldOverrideUrlLoading` with `intent://` `S.browser_fallback_url` support, `BackHandler` navigation, touch-focus transfer for IME input, inline OAuth/403 diagnostic hints, and `__Secure-authjs.session-token` detection alongside `__Secure-next-auth.session-token`.
+  - Switched `ChatGptWebLoginDialog` from `Scaffold` to a `getWindowVisibleDisplayFrame`-bounded `Column` with `.clipToBounds()` + `zIndex` (fixing `DialogLayout` vertical overflow clipping and WebView overdraw) and added **`Mở trang login`** (`buildDirectOpenAiLoginScript()` via `/api/auth/csrf` -> `POST /api/auth/signin/openai`) to navigate cleanly to `https://auth.openai.com/oauth/authorize?...` whenever `chatgpt.com` mobile's `Log in` button/drawer stalls.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **593/593** pass (`59` files, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **593/593** pass (`59` files, `0` fail/error/skip).
+  - Signed artifacts verified via `apksigner`: `app-automation-release.apk` (`61,139,970` B), `app-standard-release.apk` (`61,138,647` B), `app-standard-release.aab` (`84,258,060` B).
+  - Live `Yuna_API35` (`emulator-5554`): verified unclipped Header + Footer (`emu_final_login_dialog.png`), verified `Mở trang login` opens `https://auth.openai.com/oauth/authorize?...` (`emu_auth_openai_live.png`), `0` `AndroidRuntime:E` crashes. Latest APK awaits `adb install -r` onto `IBCQMB4PTGNZJVTO` once USB Debugging reconnects.
+
 ## 2026-12-02 16:28 — Calligraphic White-on-Orange Yuna Icon & `AutomationRelease` Installed on OPPO `CPH2251`
 
 - **Adaptive Icon Redesign (`colors.xml`, `ic_launcher_foreground.xml`)**:

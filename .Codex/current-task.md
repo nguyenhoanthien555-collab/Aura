@@ -1,3 +1,20 @@
+# Current Task: ChatGPT WebView Login Fixes Verified on `Yuna_API35` & Signed APKs Rebuilt (2026-12-02 17:36)
+
+On 2026-12-02 16:29–17:36, diagnosed and fixed why ChatGPT Web login stalled/failed inside `ChatGptWebLoginDialog` on Android WebView:
+
+- **Unified Browser User-Agent & Cookie Policy (`ChatGPTWebViewBridge.kt`, `ChatGptWebLoginDialog.kt`)**:
+  - Added `sanitizeUserAgentForBrowser` / `resolveBrowserUserAgent` (stripping `; wv` and `Version/...` from Chromium's default UA) and shared `configureChatGptWebSettings` across both `ChatGptWebLoginDialog` and `ChatGPTWebViewBridge` so OAuth/ChatGPT do not reject `; wv)` or invalidate UA-bound session cookies.
+  - Added `setSupportMultipleWindows(true)` + popup `WebView` overlay (`onCreateWindow` / `onCloseWindow`) preserving `window.opener` for OAuth flows, `shouldOverrideUrlLoading` with `intent://` `S.browser_fallback_url` decoding, touch-focus transfer for soft keyboard input, and `__Secure-authjs.session-token` alongside `__Secure-next-auth.session-token` in `extractSessionCookie` / `hasSessionCookies`.
+- **Direct NextAuth Redirect Fallback & Layout Fix (`ChatGptWebLoginDialog.kt`)**:
+  - Live `uiautomator` + screenshot diagnosis caught two real UI defects: (1) ChatGPT's mobile `"Log in"` bottom drawer stayed off-screen or stalled grayed-out inside `Dialog`, and (2) `DialogLayout` / `useWideViewPort` clipped the header/footer bounds inside `Dialog`.
+  - Replaced `Scaffold` inside `Dialog` with a `Column` bounded by `rootView.getWindowVisibleDisplayFrame`, added `.clipToBounds()` + `zIndex` separation, `BackHandler` history navigation, OAuth/Turnstile hint banner, and a **`Mở trang login`** button (`buildDirectOpenAiLoginScript()` calling `/api/auth/csrf` -> `POST /api/auth/signin/openai`) to open `https://auth.openai.com/oauth/authorize` directly with valid PKCE cookies.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **593/593** pass (`59` files, `0` failed, `0` skipped); `:app:testAutomationDebugUnitTest`: **593/593** pass (`59` files, `0` failed, `0` skipped — includes 3 new tests in `DirectWebModeTest.kt`).
+  - Rebuilt & verified via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae21475...`): `app-automation-release.apk` (`61,139,970` bytes), `app-standard-release.apk` (`61,138,647` bytes), and `app-standard-release.aab` (`84,258,060` bytes).
+  - Live `Yuna_API35` (`emulator-5554`): visually verified unclipped Header + Footer (`Mở trang login` & `Dùng ngay` cleanly above gesture bar) and verified tapping `Mở trang login` opens `https://auth.openai.com/oauth/authorize?...` cleanly (`0` `AndroidRuntime:E` crashes in `logcat`; OPPO `IBCQMB4PTGNZJVTO` was detached at handoff so the latest build awaits `adb install -r` when reconnected).
+
+---
+
 # Current Task: Claude-Inspired White-on-Orange Yuna Launcher Icon & Signed `AutomationRelease` Installed on OPPO `CPH2251` (2026-12-02 16:28)
 
 On 2026-12-02 15:40–16:28, updated the Yuna Android launcher icon and deployed the signed `AutomationRelease` variant (`0.1.0-automation`) onto both Orca Emulator (`emulator-5554`) and physical phone `IBCQMB4PTGNZJVTO` (`CPH2251`, Android 13):
