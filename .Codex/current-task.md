@@ -1,3 +1,22 @@
+# Current Task: Full-Stack ChatGPT Web Upgrade + Direct Gemini Web (1M Context) Built & Signed (`599/599` Tests) (2026-12-03 08:12)
+
+On 2026-12-03 07:43–08:12, diagnosed why logged-in `startup-v2` ChatGPT Web on physical OPPO (`Hey, emberr. Ready to dive in?`) inserted the prompt cleanly into ProseMirror without triggering submit, upgraded the entire WebView bridge stack, and added standalone **Direct Gemini Web (`direct_gemini_web` · `https://gemini.google.com/app` · 1M context · 0 Server / 0 Key)**:
+
+- **Full-Stack ChatGPT Web Upgrade (`ChatGPTWebViewBridge.kt`, `MainActivity.kt`, `proguard-rules.pro`, `ChatComponents.kt`, `ChatScreen.kt`)**:
+  1. **Window-Attached Invisible Host (`PassiveBridgeHostLayout`, `alpha = 0f` behind `ComposeView`)**: Replaced detached `WebView(applicationContext)` hosting with real `MainActivity` Window attachment (`attachToActivity` / `detachFromActivity`, `WeakReference<Activity>`, zero touch interception) so Chromium preserves `visibilityState == "visible"`, 60fps `requestAnimationFrame`, and React 19 / ProseMirror / Sentinel event handling.
+  2. **Self-Verifying Multi-Stage Submit & React Fiber Fallback**: Added stale-draft clearing (`selectAll` + `delete`), prioritized `button#composer-submit-button` + rightmost non-excluded composer button, and 4-stage escalation when draft text remains unsent (`.click()` -> `PointerEvent/MouseEvent + form.requestSubmit()` -> `Enter + __reactProps$.onClick/onSubmit` -> Selection re-insert + submit).
+  3. **Passive `window.fetch` HTTP Status Monitor (`401`/`403`/`429`)**: Fails fast in ~1s with clear Vietnamese guidance instead of waiting 36s for a DOM timeout.
+  4. **Explicit R8 `@JavascriptInterface` Keep Rules & UI Polish**: Kept `AuraBridgeInterface` & `GeminiBridgeInterface` in `proguard-rules.pro`, added `maxLines = 1, TextOverflow.Ellipsis` to `ConnectionLabel` (fixing 3-line subtitle clipping), and surfaced `Mở ChatGPT Web` / `Mở Gemini Web` actions directly on `ErrorBanner`.
+- **New Standalone Direct Gemini Web Mode (`GeminiWebViewBridge.kt`, `GeminiWebLoginDialog.kt`, `DirectWebPromptBuilder.kt`, `SettingsStore.kt`, `AuraRepository.kt`, `ChatViewModel.kt`, `HubViewModel.kt`, `HubOverview.kt`, `HubScreen.kt`, `ModelsSection.kt`, `AuraApplication.kt`, `MainActivity.kt`)**:
+  - Built `GeminiWebViewBridge` targeting `https://gemini.google.com/app` (Angular/Quill `rich-textarea div.ql-editor`, `button.send-button`, `model-response message-content .markdown`, `model-thoughts` stripping, passive `StreamGenerate` HTTP error detection, prompt-anchored fallback) with expanded `16`-turn × `1200`-char history budget in `DirectWebPromptBuilder`.
+  - Built `GeminiWebLoginDialog` (`Đăng nhập Google` + `Dùng ngay`) and wired **5 AI modes** in `AI & Mô hình` (`Gemini Web`, `ChatGPT Web`, `OpenAI API`, `On-Device`, `Server Core`) plus `⋮ → Mở Gemini Web (1M)` in `ChatScreen`.
+- **Verification**:
+  - `node --check` validated both generated bridge scripts (`NODE_JS_SYNTAX_OK_V2`, `NODE_GEMINI_JS_SYNTAX_OK`).
+  - `:app:testStandardDebugUnitTest` & `:app:testAutomationDebugUnitTest`: **599/599** pass (`59` files, `0` failed, `0` skipped — includes new Gemini Web + ChatGPT React submit tests in `DirectWebModeTest.kt`).
+  - Signed `app-automation-release.apk` verified via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae21475...`). Laptop battery preserved (`0` running emulator/gradle/llama/adb background processes; `standard` APK/AAB rebuild deferred until user plugs in AC power). Ready to copy & install directly on OPPO `CPH2251`.
+
+---
+
 # Current Task: Direct ChatGPT Web Bridge Fixed & Auto-Fallback Verified Live on Orca (`598/598` Tests) (2026-12-03 00:27)
 
 On 2026-12-02 23:30–2026-12-03 00:27, diagnosed and fixed why **Direct ChatGPT Web (`ChatGPTWebViewBridge.kt`)** stayed silent and timed out (`Timeout waiting for assistant response in DOM`), wired seamless automatic fallback from `OpenAI API` (`HTTP 429 insufficient_quota`) to `Direct ChatGPT Web`, and verified live multi-turn streaming end-to-end on the signed Release APK inside Orca Emulator (`emulator-5554`):
@@ -998,3 +1017,10 @@ mixed results for other calls. The later transport phase remains separate.
 - **Live Chat High-Res Mobile Viewport (1080x2400)**: [yuna_live_chat_proof_viewport.png](file:///d:/YUNA/yuna_live_chat_proof_viewport.png)
 - **Architectural Multi-Tier Test Board (2560x1440)**: [yuna_full_conversation_test_board.png](file:///d:/YUNA/yuna_full_conversation_test_board.png)
 - **Visual Inspection Audit**: 100% Passed. Zero tofu boxes (`▯`), zero missing glyphs, clean margins and typography (Times New Roman / Segoe UI), exact adherence to Quy Tắc Thép.
+
+
+## 2026-12-03 ? Project audit and upgrade priorities
+
+Audit only; no application source changed by this audit. Report: `docs/AUDIT_2026-12-03.md` (HEAD b8267e5 plus dirty working tree). Confirmed local default API key embedded in both existing release APK DEX files; no key value logged. Priorities: remove release key seeding, disable release WebView debugging, triage 11 pip-audit flagged packages, repair contract tests/Android CI, harden SSE cancellation and completion, bounded FastAPI upload, explicit Web fallback choice, consistent context/memory.
+
+Verification: default Rust workspace 99 passed / 0 failed / 5 ignored; focused Python 124 passed / 2 failed / 1 skipped. Failures are stale expected route count and chat response keys, not demonstrated auth bypass or duplicate action execution. Broad Python run interrupted at ~29% with 9 failure markers; no complete-suite result. Android blocked by Kotlin build file lock, not a diagnosed source compile error. pip check passed. CodeGraph status fails with missing status column; no rebuild performed. Existing application changes preserved. Logs: `artifacts/audit_20261203_*`. No fixes implemented; pending upgrade work is listed in report.

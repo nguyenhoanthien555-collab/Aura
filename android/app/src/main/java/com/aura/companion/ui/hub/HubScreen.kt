@@ -950,6 +950,7 @@ private fun CompanionLivingRoomHero(
     val activeProvider = state.server.config.llm.provider
     val statusText = when {
         state.device.isDirectOpenAi -> "OpenAI • ${state.device.directOpenAiModel}"
+        state.device.isDirectGeminiWeb -> "Gemini Web • 1M Context"
         state.device.isDirectWeb -> "Direct Web • 0 Server"
         state.device.isOnDevice -> "On-Device • Offline"
         state.connected && activeProvider.isNotBlank() ->

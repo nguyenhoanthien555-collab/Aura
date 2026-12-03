@@ -17,12 +17,14 @@ internal object DirectWebPromptBuilder {
         userMessage: String,
         recentMessages: List<StoredMessage> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
+        maxHistoryTurns: Int = 4,
+        maxCharsPerTurn: Int = 240,
     ): String {
         val timeText = SimpleDateFormat("HH:mm 'ngày' dd/MM/yyyy", Locale("vi", "VN"))
             .format(Date(nowMillis))
         val trimmedHistory = recentMessages
             .filter { it.text.isNotBlank() && !it.failed }
-            .takeLast(4)
+            .takeLast(maxHistoryTurns)
 
         return buildString {
             append("[YUNA PERSONA · Bây giờ là ")
@@ -39,7 +41,7 @@ internal object DirectWebPromptBuilder {
                     val speaker = if (msg.author == Author.USER) "Người dùng" else "Yuna"
                     append(speaker)
                     append(": ")
-                    append(msg.text.trim().take(240))
+                    append(msg.text.trim().take(maxCharsPerTurn))
                     append('\n')
                 }
             }

@@ -120,6 +120,12 @@ fun hubHeadline(state: HubUiState): HubHeadline {
             tone = if (state.device.directOpenAiApiKey.isNotBlank()) StatusTone.Good else StatusTone.Warning,
         )
 
+        state.device.isDirectGeminiWeb -> HubHeadline(
+            title = "Gemini Web",
+            detail = "Ngữ cảnh lớn 1M token · chạy thẳng trên Gemini Web (0 Server / 0 Key)",
+            tone = StatusTone.Good,
+        )
+
         state.device.isDirectWeb -> HubHeadline(
             title = "Direct Web",
             detail = "Không cần Render / API key · chạy thẳng trên ChatGPT Web",

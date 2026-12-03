@@ -405,10 +405,12 @@ data class AuraSettings(
 
     val isDirectWeb: Boolean get() = intelligenceMode == "direct_web"
 
+    val isDirectGeminiWeb: Boolean get() = intelligenceMode == "direct_gemini_web"
+
     val isDirectOpenAi: Boolean get() = intelligenceMode == "direct_openai"
 
     /** True when the phone can answer without any PC or Render server. */
-    val isStandalone: Boolean get() = isOnDevice || isDirectWeb || isDirectOpenAi
+    val isStandalone: Boolean get() = isOnDevice || isDirectWeb || isDirectGeminiWeb || isDirectOpenAi
 
     val isConfigured: Boolean get() = isStandalone || serverUrl.isNotBlank()
 

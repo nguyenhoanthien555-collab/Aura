@@ -24,6 +24,7 @@ import com.aura.companion.data.remote.AuraStreamClient
 import com.aura.companion.data.remote.ChatGPTWebViewBridge
 import com.aura.companion.data.remote.DirectOpenAiClient
 import com.aura.companion.data.remote.DirectWebPromptBuilder
+import com.aura.companion.data.remote.GeminiWebViewBridge
 import com.aura.companion.data.remote.ProviderHealthDto
 import com.aura.companion.data.remote.ProviderTestRequestDto
 import com.aura.companion.data.remote.ProviderTestResponseDto
@@ -94,6 +95,12 @@ class AuraRepository(
         onChunk: (String) -> Unit,
     ) -> Result<String> = { prompt, token, onChunk ->
         ChatGPTWebViewBridge.streamConversation(prompt, token, "auto", onChunk)
+    },
+    private val directGeminiWebChat: suspend (
+        prompt: String,
+        onChunk: (String) -> Unit,
+    ) -> Result<String> = { prompt, onChunk ->
+        GeminiWebViewBridge.streamConversation(prompt, onChunk)
     },
     private val directOpenAiChat: suspend (
         apiKey: String,
@@ -211,6 +218,9 @@ class AuraRepository(
     suspend fun send(message: String, context: JsonObject = JsonObject(emptyMap())): AuraResult<ChatReply> {
         if (settings.current.isDirectOpenAi) {
             return sendDirectOpenAi(message)
+        }
+        if (settings.current.isDirectGeminiWeb) {
+            return sendDirectGeminiWeb(message)
         }
         if (settings.current.isDirectWeb) {
             return sendDirectWeb(message)
@@ -447,6 +457,89 @@ class AuraRepository(
         awaitClose { job.cancel() }
     }
 
+    private suspend fun sendDirectGeminiWeb(message: String): AuraResult<ChatReply> {
+        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val prompt = DirectWebPromptBuilder.build(
+            userMessage = message,
+            recentMessages = recent,
+            maxHistoryTurns = 16,
+            maxCharsPerTurn = 1200,
+        )
+        val sid = _sessionId.get()?.ifBlank { "direct-gemini-web-session" } ?: "direct-gemini-web-session"
+        val mid = "msg_${System.currentTimeMillis()}"
+        val res = directGeminiWebChat(prompt) {}
+        return res.fold(
+            onSuccess = { reply ->
+                adopt(sid)
+                AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
+            },
+            onFailure = { err ->
+                AuraResult.Failed(AuraError.Unavailable(directGeminiWebErrorMessage(err)))
+            },
+        )
+    }
+
+    private fun streamDirectGeminiWeb(message: String): Flow<StreamEvent> = callbackFlow {
+        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val prompt = DirectWebPromptBuilder.build(
+            userMessage = message,
+            recentMessages = recent,
+            maxHistoryTurns = 16,
+            maxCharsPerTurn = 1200,
+        )
+        val sid = _sessionId.get()?.ifBlank { "direct-gemini-web-session" } ?: "direct-gemini-web-session"
+        val mid = "msg_${System.currentTimeMillis()}"
+        trySend(StreamEvent.Started(sessionId = sid, messageId = mid))
+
+        val startNano = System.nanoTime()
+        var firstChunkSec: Double? = null
+        var chunkIdx = 0
+
+        val job = launch(Dispatchers.IO) {
+            try {
+                val res = directGeminiWebChat(prompt) { delta ->
+                    if (firstChunkSec == null) {
+                        firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
+                    }
+                    trySend(StreamEvent.Chunk(text = delta, index = chunkIdx++))
+                }
+                res.fold(
+                    onSuccess = { fullText ->
+                        val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
+                        adopt(sid)
+                        trySend(
+                            StreamEvent.Complete(
+                                sessionId = sid,
+                                messageId = mid,
+                                totalChunks = chunkIdx,
+                                elapsedSeconds = elapsed,
+                                firstChunkSeconds = firstChunkSec,
+                                text = fullText,
+                                provider = "gemini_web_direct",
+                            )
+                        )
+                    },
+                    onFailure = { err ->
+                        trySend(StreamEvent.Failed(AuraError.Unavailable(directGeminiWebErrorMessage(err))))
+                    },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trySend(StreamEvent.Failed(AuraError.Unavailable(directGeminiWebErrorMessage(e))))
+            } finally {
+                close()
+            }
+        }
+        awaitClose { job.cancel() }
+    }
+
+    private fun directGeminiWebErrorMessage(err: Throwable?): String {
+        val raw = err?.message.orEmpty().trim()
+        if (raw.startsWith("NEEDS_GEMINI_LOGIN:")) return raw.removePrefix("NEEDS_GEMINI_LOGIN:").trim()
+        return raw.ifBlank { "Gemini Web chưa sẵn sàng. Hãy mở Gemini Web để đăng nhập Google." }
+    }
+
     private fun directWebErrorMessage(err: Throwable?): String {
         val raw = err?.message.orEmpty().trim()
         if (raw.startsWith("NEEDS_WEB_LOGIN:")) return raw.removePrefix("NEEDS_WEB_LOGIN:").trim()
@@ -468,6 +561,9 @@ class AuraRepository(
     ): Flow<StreamEvent> {
         if (settings.current.isDirectOpenAi) {
             return streamDirectOpenAi(message)
+        }
+        if (settings.current.isDirectGeminiWeb) {
+            return streamDirectGeminiWeb(message)
         }
         if (settings.current.isDirectWeb) {
             return streamDirectWeb(message)

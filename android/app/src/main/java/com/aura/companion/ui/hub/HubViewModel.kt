@@ -964,6 +964,11 @@ class HubViewModel(
         refresh()
     }
 
+    fun saveDirectGeminiWebSession() {
+        settings.setIntelligenceMode("direct_gemini_web")
+        refresh()
+    }
+
     fun saveDirectOpenAiConfig(apiKey: String, model: String) {
         settings.setDirectOpenAiApiKey(apiKey)
         settings.setDirectOpenAiModel(model)

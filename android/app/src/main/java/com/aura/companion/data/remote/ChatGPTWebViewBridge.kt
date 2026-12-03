@@ -1,11 +1,14 @@
 package com.aura.companion.data.remote
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -17,12 +20,14 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
+import java.lang.ref.WeakReference
 import java.util.UUID
 
 /**
@@ -52,6 +57,97 @@ object ChatGPTWebViewBridge {
     @Volatile private var isPageLoaded = false
     private var currentSessionToken: String = ""
     private var applicationContext: Context? = null
+    private var hostActivityRef: WeakReference<Activity>? = null
+    private var hostContainerRef: WeakReference<FrameLayout>? = null
+
+    /**
+     * Invisible window-attached host placed behind ComposeView so Chromium keeps
+     * real WindowVisibility, 60fps requestAnimationFrame, and React 19/ProseMirror
+     * hydration active while painting 0 pixels and never intercepting touch input.
+     */
+    private class PassiveBridgeHostLayout(context: Context) : FrameLayout(context) {
+        override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
+        override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent?): Boolean = false
+    }
+
+    /**
+     * Attaches the bridge WebView to the foreground Activity's content view behind Compose.
+     * Safe to call repeatedly; holds only weak references to avoid leaking the Activity.
+     */
+    fun attachToActivity(activity: Activity) {
+        applicationContext = activity.applicationContext
+        hostActivityRef = WeakReference(activity)
+        mainHandler.post {
+            runCatching {
+                if (activity.isFinishing || activity.isDestroyed) return@runCatching
+                if (webView == null) {
+                    val wv = WebView(activity.applicationContext)
+                    setupWebView(wv)
+                    webView = wv
+                    if (currentSessionToken.isNotBlank()) syncCookies(currentSessionToken)
+                    wv.loadUrl(CHATGPT_URL)
+                    isInitialized = true
+                }
+                val wv = webView ?: return@runCatching
+                val root = activity.findViewById<ViewGroup>(android.R.id.content) ?: return@runCatching
+                var host = hostContainerRef?.get()
+                if (host == null || host.parent !== root) {
+                    host = PassiveBridgeHostLayout(activity).apply {
+                        alpha = 0f
+                        isClickable = false
+                        isFocusable = false
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                    root.addView(host, 0)
+                    hostContainerRef = WeakReference(host)
+                }
+                if (wv.parent !== host) {
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    host.addView(wv)
+                }
+                wv.onResume()
+                wv.resumeTimers()
+                Log.i(TAG, "Attached bridge WebView to Activity window host")
+            }.onFailure { err ->
+                Log.w(TAG, "Could not attach bridge WebView to Activity host", err)
+            }
+        }
+    }
+
+    /** Detaches the bridge WebView from the Activity host without destroying the WebView session. */
+    fun detachFromActivity(activity: Activity) {
+        mainHandler.post {
+            runCatching {
+                if (hostActivityRef?.get() === activity) {
+                    val host = hostContainerRef?.get()
+                    val wv = webView
+                    if (wv != null && host != null && wv.parent === host) {
+                        host.removeView(wv)
+                    }
+                    (host?.parent as? ViewGroup)?.removeView(host)
+                    hostContainerRef = null
+                    hostActivityRef = null
+                }
+            }
+        }
+    }
+
+    private fun reattachToHostIfAvailable() {
+        val act = hostActivityRef?.get()
+        if (act != null && !act.isFinishing && !act.isDestroyed) {
+            attachToActivity(act)
+        }
+    }
 
     interface StreamCallbacks {
         fun onChunk(chunk: String)
@@ -78,6 +174,7 @@ object ChatGPTWebViewBridge {
                     setupWebView(wv)
                     webView = wv
                 }
+                reattachToHostIfAvailable()
                 if (currentSessionToken.isNotBlank()) {
                     syncCookies(currentSessionToken)
                 } else {
@@ -272,6 +369,7 @@ object ChatGPTWebViewBridge {
                 setupWebView(replacement)
                 webView = replacement
                 if (currentSessionToken.isNotBlank()) syncCookies(currentSessionToken)
+                reattachToHostIfAvailable()
                 replacement.loadUrl(CHATGPT_URL)
                 isInitialized = true
                 Log.i(TAG, "Recreated WebView after renderer exit")
@@ -347,6 +445,7 @@ object ChatGPTWebViewBridge {
                     val wv = WebView(applicationContext!!)
                     setupWebView(wv)
                     webView = wv
+                    reattachToHostIfAvailable()
                     if (trimmedToken.isNotBlank()) syncCookies(trimmedToken)
                     isPageLoaded = false
                     wv.loadUrl(CHATGPT_URL)
@@ -355,6 +454,7 @@ object ChatGPTWebViewBridge {
                     currentSessionToken = trimmedToken
                     syncCookies(trimmedToken)
                 }
+                reattachToHostIfAvailable()
                 val wv = webView
                 if (wv == null) {
                     Log.e(TAG, "WebView is null during streamConversation")
@@ -467,6 +567,22 @@ object ChatGPTWebViewBridge {
         (function() {
             try {
                 window.__auraIntervals = window.__auraIntervals || {};
+                const turnStartTs = Date.now();
+                window.__yunaLastHttpErr = null;
+                if (!window.__yunaFetchHooked && typeof window.fetch === 'function') {
+                    window.__yunaFetchHooked = true;
+                    const origFetch = window.fetch.bind(window);
+                    window.fetch = function(input, init) {
+                        const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                        const isConv = /\/backend-(api|anon)\/(f\/)?conversation/.test(url);
+                        return origFetch(input, init).then(function(res) {
+                            if (isConv && res && res.status >= 400) {
+                                window.__yunaLastHttpErr = { status: res.status, ts: Date.now() };
+                            }
+                            return res;
+                        });
+                    };
+                }
                 let attempts = 0;
 
                 function findComposer() {
@@ -478,12 +594,37 @@ object ChatGPTWebViewBridge {
                 }
 
                 function isButtonEnabled(btn) {
-                    return Boolean(btn) && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
+                    if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+                    const style = window.getComputedStyle ? window.getComputedStyle(btn) : null;
+                    if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+                    return true;
+                }
+
+                function findComposerScope(composerEl) {
+                    if (!composerEl) return null;
+                    const form = composerEl.closest('form');
+                    if (form) return form;
+                    let cur = composerEl.parentElement;
+                    for (let depth = 0; depth < 6 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+                        if (cur.querySelectorAll('button').length >= 2) return cur;
+                        cur = cur.parentElement;
+                    }
+                    return composerEl.parentElement || null;
+                }
+
+                function isExcludedComposerButton(btn) {
+                    const label = (
+                        (btn.getAttribute('aria-label') || '') + ' ' +
+                        (btn.getAttribute('data-testid') || '') + ' ' +
+                        (btn.innerText || '')
+                    ).toLowerCase();
+                    return /(cookie|reject|accept|close|dismiss|cancel|expand|collapse|attach|add file|add photo|camera|photo|file|dictat|voice|microphone|mic\b|record|search|deep research|create image|log in|login|sign up|retry|sidebar|menu|model|reason|temporary)/.test(label);
                 }
 
                 function findSendButton(composerEl) {
-                    const scope = (composerEl && (composerEl.closest('form') || composerEl.parentElement?.parentElement)) || null;
+                    const scope = findComposerScope(composerEl);
                     const prioritySelectors = [
+                        'button#composer-submit-button',
                         'button[data-testid="send-button"]',
                         'button[aria-label="Send"]',
                         'button[aria-label="Send prompt"]',
@@ -495,17 +636,32 @@ object ChatGPTWebViewBridge {
                     // 1. Scoped explicit send buttons inside composer container/form
                     if (scope) {
                         for (const sel of prioritySelectors) {
-                            const btn = scope.querySelector(sel);
-                            if (isButtonEnabled(btn)) return btn;
+                            const matches = scope.querySelectorAll(sel);
+                            for (let i = matches.length - 1; i >= 0; i--) {
+                                if (isButtonEnabled(matches[i])) return matches[i];
+                            }
                         }
-                        const scopedSubmit = scope.querySelector('button[type="submit"]');
-                        if (isButtonEnabled(scopedSubmit)) return scopedSubmit;
+                        // Pick the LAST enabled non-excluded submit button inside the composer form
+                        const submits = scope.querySelectorAll('button[type="submit"]');
+                        for (let i = submits.length - 1; i >= 0; i--) {
+                            if (isButtonEnabled(submits[i]) && !isExcludedComposerButton(submits[i])) {
+                                return submits[i];
+                            }
+                        }
+                        // Final scoped fallback: rightmost enabled icon button in composer bar (e.g. startup-v2 blue up-arrow)
+                        const allBtns = scope.querySelectorAll('button');
+                        for (let i = allBtns.length - 1; i >= 0; i--) {
+                            const btn = allBtns[i];
+                            if (isButtonEnabled(btn) && !isExcludedComposerButton(btn)) {
+                                return btn;
+                            }
+                        }
                     }
                     // 2. Global explicit send buttons (never arbitrary cookie/modal form submit buttons)
                     for (const sel of prioritySelectors) {
                         const candidates = document.querySelectorAll(sel);
-                        for (const btn of candidates) {
-                            if (isButtonEnabled(btn)) return btn;
+                        for (let i = candidates.length - 1; i >= 0; i--) {
+                            if (isButtonEnabled(candidates[i])) return candidates[i];
                         }
                     }
                     return null;
@@ -657,38 +813,172 @@ object ChatGPTWebViewBridge {
                     const priorAssistantCount = findAssistantNodes().length;
                     const priorAnchorMatches = findPromptAnchorMatches(promptAnchor).length;
 
-                    el.focus();
-                    if (el.tagName === 'TEXTAREA') {
-                        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
-                        if (setter) setter.call(el, rawPrompt); else el.value = rawPrompt;
-                        el.dispatchEvent(new Event('input', { bubbles: true }));
-                    } else {
+                    function getComposerText(composerEl) {
+                        if (!composerEl || !composerEl.isConnected) return '';
+                        return (composerEl.tagName === 'TEXTAREA' ? (composerEl.value || '') : (composerEl.innerText || composerEl.textContent || '')).trim();
+                    }
+
+                    function insertPromptIntoComposer(composerEl, text) {
+                        composerEl.focus();
+                        if (composerEl.tagName === 'TEXTAREA') {
+                            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+                            if (setter) setter.call(composerEl, text); else composerEl.value = text;
+                            composerEl.dispatchEvent(new Event('input', { bubbles: true }));
+                        } else {
+                            // Clear any stale draft before inserting fresh prompt
+                            try {
+                                const range = document.createRange();
+                                range.selectNodeContents(composerEl);
+                                const sel = window.getSelection();
+                                if (sel) {
+                                    sel.removeAllRanges();
+                                    sel.addRange(range);
+                                }
+                                document.execCommand('selectAll', false, null);
+                                document.execCommand('delete', false, null);
+                            } catch (e) {}
+                            try {
+                                document.execCommand('insertText', false, text);
+                            } catch (e) {}
+                            if (getComposerText(composerEl).length === 0) {
+                                const lines = text.split('\n');
+                                try {
+                                    composerEl.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
+                                } catch (e) {}
+                                composerEl.innerHTML = lines.map(l => '<p>' + (l.length > 0 ? l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '<br>') + '</p>').join('');
+                                composerEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+                            }
+                        }
+                        composerEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+
+                    function dispatchRobustClick(btn, composerEl, useFormSubmit) {
+                        if (!btn) return;
+                        try { btn.focus(); } catch (e) {}
+                        const rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+                        const cx = rect.left + rect.width / 2;
+                        const cy = rect.top + rect.height / 2;
+                        const mouseOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
                         try {
-                            document.execCommand('selectAll', false, null);
-                            document.execCommand('insertText', false, rawPrompt);
+                            if (typeof PointerEvent !== 'undefined') {
+                                btn.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, mouseOpts)));
+                            }
+                            btn.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+                            if (typeof PointerEvent !== 'undefined') {
+                                btn.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true, buttons: 0 }, mouseOpts)));
+                            }
+                            btn.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, mouseOpts, { buttons: 0 })));
                         } catch (e) {}
-                        if (!((el.innerText || '').trim().length > 0)) {
-                            const lines = rawPrompt.split('\n');
-                            el.innerHTML = lines.map(l => '<p>' + (l.length > 0 ? l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '<br>') + '</p>').join('');
-                            el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: rawPrompt }));
+                        try { btn.click(); } catch (e) {}
+                        if (useFormSubmit) {
+                            const form = (btn.closest && btn.closest('form')) || (composerEl && composerEl.closest && composerEl.closest('form'));
+                            if (form) {
+                                try {
+                                    if (typeof form.requestSubmit === 'function') {
+                                        if (btn.type === 'submit') form.requestSubmit(btn); else form.requestSubmit();
+                                    } else {
+                                        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                                    }
+                                } catch (e) {}
+                            }
                         }
                     }
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
+
+                    function dispatchEnterKey(composerEl) {
+                        if (!composerEl) return;
+                        try { composerEl.focus(); } catch (e) {}
+                        const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, shiftKey: false };
+                        composerEl.dispatchEvent(new KeyboardEvent('keydown', keyOpts));
+                        composerEl.dispatchEvent(new KeyboardEvent('keypress', keyOpts));
+                        composerEl.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
+                    }
+
+                    function dispatchReactSubmit(btn, composerEl) {
+                        try {
+                            const synthEvt = {
+                                preventDefault: function() {},
+                                stopPropagation: function() {},
+                                currentTarget: btn,
+                                target: btn,
+                                nativeEvent: new MouseEvent('click', { bubbles: true, cancelable: true }),
+                                isDefaultPrevented: function() { return false; },
+                                isPropagationStopped: function() { return false; },
+                                persist: function() {},
+                            };
+                            if (btn) {
+                                const btnKey = Object.keys(btn).find(k => k.startsWith('__reactProps$'));
+                                if (btnKey && btn[btnKey] && typeof btn[btnKey].onClick === 'function') {
+                                    btn[btnKey].onClick(synthEvt);
+                                }
+                            }
+                            const form = (btn && btn.closest && btn.closest('form')) || (composerEl && composerEl.closest && composerEl.closest('form'));
+                            if (form) {
+                                const formKey = Object.keys(form).find(k => k.startsWith('__reactProps$'));
+                                if (formKey && form[formKey] && typeof form[formKey].onSubmit === 'function') {
+                                    form[formKey].onSubmit(Object.assign({}, synthEvt, { currentTarget: form, target: form }));
+                                }
+                            }
+                        } catch (e) {}
+                    }
+
+                    const startUrl = window.location.href;
+                    insertPromptIntoComposer(el, rawPrompt);
+
+                    function hasUnsentPrompt() {
+                        const liveEl = findComposer() || el;
+                        if (findStopButton()) return false;
+                        if (findAssistantNodes().length > priorAssistantCount) return false;
+                        if (window.location.href !== startUrl) return false;
+                        return getComposerText(liveEl).length >= Math.min(12, rawPrompt.trim().length);
+                    }
+
+                    function summarizeScopeButtons(composerEl) {
+                        const scope = findComposerScope(composerEl) || document;
+                        return Array.from(scope.querySelectorAll('button')).slice(-8).map(b =>
+                            (b.id || b.getAttribute('data-testid') || b.getAttribute('aria-label') || (b.innerText || '').trim() || b.type || 'btn').slice(0, 20) +
+                            (b.disabled ? ':dis' : '')
+                        ).join(',');
+                    }
 
                     let sendWait = 0;
                     function triggerSend() {
-                        const sendBtn = findSendButton(el);
+                        const liveComposer = findComposer() || el;
+                        const sendBtn = findSendButton(liveComposer);
                         if (!sendBtn) {
                             sendWait++;
                             if (sendWait <= 15) {
                                 setTimeout(triggerSend, 100);
                                 return;
                             }
-                            // Fallback: dispatch Enter on composer
-                            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                            dispatchEnterKey(liveComposer);
                         } else {
                             sendBtn.click();
                         }
+
+                        // Self-verifying escalation for startup-v2 / React 19 when a single .click() leaves the draft unsent
+                        setTimeout(() => {
+                            if (!hasUnsentPrompt()) return;
+                            const c = findComposer() || el;
+                            dispatchRobustClick(findSendButton(c), c, true);
+                        }, 650);
+                        setTimeout(() => {
+                            if (!hasUnsentPrompt()) return;
+                            const c = findComposer() || el;
+                            dispatchEnterKey(c);
+                            dispatchReactSubmit(findSendButton(c), c);
+                        }, 1350);
+                        setTimeout(() => {
+                            if (!hasUnsentPrompt()) return;
+                            const c = findComposer() || el;
+                            insertPromptIntoComposer(c, rawPrompt);
+                            setTimeout(() => {
+                                if (!hasUnsentPrompt()) return;
+                                const c2 = findComposer() || el;
+                                const b2 = findSendButton(c2);
+                                dispatchRobustClick(b2, c2, true);
+                                dispatchReactSubmit(b2, c2);
+                            }, 220);
+                        }, 2100);
 
                         let lastLen = 0;
                         let idleTicks = 0;
@@ -697,6 +987,22 @@ object ChatGPTWebViewBridge {
                         let sawStop = false;
 
                         const intervalId = setInterval(() => {
+                            const httpErr = window.__yunaLastHttpErr;
+                            if (httpErr && httpErr.ts >= turnStartTs && waitAssistantTicks >= 12) {
+                                clearInterval(intervalId);
+                                delete window.__auraIntervals[$escapedTurnId];
+                                if (httpErr.status === 401) {
+                                    window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Phiên đăng nhập ChatGPT đã hết hạn (HTTP 401). Hãy mở ChatGPT Web để đăng nhập lại.");
+                                } else if (httpErr.status === 403) {
+                                    window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:ChatGPT yêu cầu xác minh (HTTP 403). Hãy mở ChatGPT Web để kiểm tra phiên.");
+                                } else if (httpErr.status === 429) {
+                                    window.AuraBridge.sendError($escapedTurnId, "ChatGPT Web tạm thời giới hạn tốc độ (HTTP 429). Vui lòng đợi 30 giây rồi thử lại.");
+                                } else {
+                                    window.AuraBridge.sendError($escapedTurnId, "ChatGPT Web trả về lỗi HTTP " + httpErr.status + ". Vui lòng thử lại hoặc mở ChatGPT Web.");
+                                }
+                                return;
+                            }
+
                             const currentAssistants = findAssistantNodes();
                             let target = currentAssistants.length > priorAssistantCount
                                 ? currentAssistants[currentAssistants.length - 1]
@@ -714,7 +1020,11 @@ object ChatGPTWebViewBridge {
                                 if (waitAssistantTicks > maxWaitTicks) {
                                     clearInterval(intervalId);
                                     delete window.__auraIntervals[$escapedTurnId];
-                                    window.AuraBridge.sendError($escapedTurnId, "Timeout waiting for assistant response in DOM");
+                                    const stillUnsent = hasUnsentPrompt();
+                                    const diag = stillUnsent
+                                        ? "ChatGPT Web chưa gửi được tin nhắn (btns=" + summarizeScopeButtons(findComposer() || el) + "). Mở ChatGPT Web để kiểm tra."
+                                        : "Timeout waiting for assistant response in DOM";
+                                    window.AuraBridge.sendError($escapedTurnId, diag);
                                 }
                                 return;
                             }

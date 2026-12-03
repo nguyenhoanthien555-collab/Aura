@@ -78,6 +78,7 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     var showDirectWebDialog by remember { mutableStateOf(false) }
+    var showDirectGeminiWebDialog by remember { mutableStateOf(false) }
     var showDirectOpenAiDialog by remember { mutableStateOf(false) }
 
     // Follow the conversation as it grows - including a reply streaming in
@@ -240,6 +241,21 @@ fun ChatScreen(
                             )
 
                             DropdownMenuItem(
+                                text = { Text("Mở Gemini Web (1M)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.Cloud,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showDirectGeminiWebDialog = true
+                                },
+                            )
+
+                            DropdownMenuItem(
                                 text = { Text("Mở ChatGPT Web") },
                                 leadingIcon = {
                                     Icon(
@@ -302,18 +318,25 @@ fun ChatScreen(
             AnimatedVisibility(visible = state.error != null) {
                 state.error?.let { error ->
                     val needsOpenAiKey = error.userMessage.contains("OpenAI API", ignoreCase = true)
-                    val needsWebLogin = !needsOpenAiKey && error.userMessage.contains("ChatGPT Web", ignoreCase = true)
+                    val needsGeminiLogin = !needsOpenAiKey && error.userMessage.contains("Gemini Web", ignoreCase = true)
+                    val needsWebLogin = !needsOpenAiKey && !needsGeminiLogin && (
+                        error.userMessage.contains("ChatGPT Web", ignoreCase = true) ||
+                            error.userMessage.contains("assistant response in DOM", ignoreCase = true) ||
+                            error.userMessage.contains("DOM Bridge", ignoreCase = true)
+                    )
                     ErrorBanner(
                         message = error.userMessage,
                         onDismiss = viewModel::dismissError,
                         onAction = when {
                             needsOpenAiKey -> ({ showDirectOpenAiDialog = true })
+                            needsGeminiLogin -> ({ showDirectGeminiWebDialog = true })
                             needsWebLogin -> ({ showDirectWebDialog = true })
                             !state.isConfigured -> onOpenSettings
                             else -> null
                         },
                         actionLabel = when {
                             needsOpenAiKey -> "Đổi API Key"
+                            needsGeminiLogin -> "Mở Gemini Web"
                             needsWebLogin -> "Mở ChatGPT Web"
                             else -> null
                         },
@@ -454,11 +477,25 @@ fun ChatScreen(
     }
 
     if (showDirectWebDialog) {
+        val hostActivity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
         com.aura.companion.ui.components.ChatGptWebLoginDialog(
             onDismiss = { showDirectWebDialog = false },
             onCompleted = { extractedCookie ->
+                hostActivity?.let { com.aura.companion.data.remote.ChatGPTWebViewBridge.attachToActivity(it) }
                 viewModel.activateDirectWeb(extractedCookie)
                 showDirectWebDialog = false
+            },
+        )
+    }
+
+    if (showDirectGeminiWebDialog) {
+        val hostActivity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+        com.aura.companion.ui.components.GeminiWebLoginDialog(
+            onDismiss = { showDirectGeminiWebDialog = false },
+            onCompleted = {
+                hostActivity?.let { com.aura.companion.data.remote.GeminiWebViewBridge.attachToActivity(it) }
+                viewModel.activateDirectGeminiWeb()
+                showDirectGeminiWebDialog = false
             },
         )
     }

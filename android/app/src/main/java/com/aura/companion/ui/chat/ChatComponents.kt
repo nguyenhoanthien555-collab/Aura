@@ -384,6 +384,8 @@ fun ConnectionLabel(connection: ConnectionState) {
         text = text,
         style = MaterialTheme.typography.labelSmall,
         color = colour,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

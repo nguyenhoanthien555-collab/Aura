@@ -298,6 +298,14 @@ class ChatViewModel(
             writable?.setChatgptSessionToken(extractedCookie)
         }
         writable?.setIntelligenceMode("direct_web")
+        dismissError()
+        checkConnection()
+    }
+
+    fun activateDirectGeminiWeb() {
+        val writable = settings as? com.aura.companion.data.settings.DeviceSettings
+        writable?.setIntelligenceMode("direct_gemini_web")
+        dismissError()
         checkConnection()
     }
 
@@ -408,6 +416,34 @@ class ChatViewModel(
             _state.update {
                 it.copy(
                     connection = ConnectionState.Connected("OpenAI · ${current.directOpenAiModel}"),
+                    phoneTelemetry = phone,
+                    pingMs = 1L,
+                    isInitialScanning = false,
+                    scanStatusText = "",
+                    error = if (it.messages.any { message -> message.failed }) it.error else null,
+                )
+            }
+            return
+        }
+
+        if (current.isDirectGeminiWeb) {
+            probe?.cancel()
+            context?.let { com.aura.companion.data.remote.GeminiWebViewBridge.initialize(it) }
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            if (!isOnline()) {
+                _state.update {
+                    it.copy(
+                        connection = ConnectionState.Unavailable("Offline"),
+                        phoneTelemetry = phone,
+                        isInitialScanning = false,
+                        scanStatusText = "",
+                    )
+                }
+                return
+            }
+            _state.update {
+                it.copy(
+                    connection = ConnectionState.Connected("Gemini Web · 1M"),
                     phoneTelemetry = phone,
                     pingMs = 1L,
                     isInitialScanning = false,

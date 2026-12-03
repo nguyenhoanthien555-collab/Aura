@@ -450,6 +450,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        val s = container.settings.current
+        if (s.isDirectWeb || s.isDirectOpenAi || s.chatgptSessionToken.isNotBlank()) {
+            com.aura.companion.data.remote.ChatGPTWebViewBridge.attachToActivity(this)
+        }
+        if (s.isDirectGeminiWeb) {
+            com.aura.companion.data.remote.GeminiWebViewBridge.attachToActivity(this)
+        }
+    }
+
+    override fun onDestroy() {
+        com.aura.companion.data.remote.ChatGPTWebViewBridge.detachFromActivity(this)
+        com.aura.companion.data.remote.GeminiWebViewBridge.detachFromActivity(this)
+        super.onDestroy()
+    }
+
     companion object {
         const val ROUTE_CHAT = "chat"
         const val EXTRA_MESSAGE = "aura_message"

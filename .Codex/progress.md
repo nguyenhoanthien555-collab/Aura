@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-03 08:12 — Full-Stack ChatGPT Web Upgrade & Direct Gemini Web (1M Context) Built (`599/599` Tests)
+
+- **ChatGPT Web `startup-v2` Deep Upgrade (`ChatGPTWebViewBridge.kt`, `MainActivity.kt`, `proguard-rules.pro`, `ChatComponents.kt`, `ChatScreen.kt`)**:
+  - Attached WebView bridge to `MainActivity`'s real Window (`PassiveBridgeHostLayout`, `alpha = 0f` behind ComposeView, `WeakReference`) so Chromium keeps `visibilityState = visible` and 60fps `rAF` for React 19/ProseMirror.
+  - Added stale-draft clear, `button#composer-submit-button` + rightmost-button fallback, 4-stage self-verifying submit escalation (`.click()`, `PointerEvent/MouseEvent + form.requestSubmit()`, `Enter + __reactProps$`, Selection re-insert), passive `window.fetch` `401/403/429` fast-fail, explicit R8 `@JavascriptInterface` keep rules, single-line `ConnectionLabel` ellipsis, and contextual `Mở ChatGPT Web`/`Mở Gemini Web` error banner actions.
+- **Direct Gemini Web Mode (`GeminiWebViewBridge.kt`, `GeminiWebLoginDialog.kt`, `DirectWebPromptBuilder.kt`, `AuraRepository.kt`, `SettingsStore.kt`, `ModelsSection.kt`, `ChatScreen.kt`, `ChatViewModel.kt`, `HubOverview.kt`, `HubScreen.kt`, `HubViewModel.kt`, `AuraApplication.kt`)**:
+  - Added `direct_gemini_web` (`https://gemini.google.com/app`, `16`-turn × `1200`-char history context, `GeminiWebLoginDialog` with `Đăng nhập Google` + `Dùng ngay`) as a 5th standalone AI mode alongside `ChatGPT Web`, `OpenAI API`, `On-Device`, and `Server Core`.
+- **Verification**:
+  - `node --check` passed for both ChatGPT & Gemini bridge scripts; **599/599** JVM unit tests pass across both `standard` and `automation` (`59` files, `0` fail/error/skip).
+  - Signed `app-automation-release.apk` verified via `apksigner` (`CN=Yuna Companion`); `0` heavy background processes running (battery-safe mode).
+
 ## 2026-12-03 00:27 — Direct ChatGPT Web Bridge Fixed & OpenAI `429` Auto-Fallback Verified Live on Orca (`598/598` Tests)
 
 - **Root Causes Diagnosed Live & Fixed (`ChatGPTWebViewBridge.kt`)**:
@@ -3686,3 +3697,10 @@ accepted.
 - Built and installed clean debug package `com.aura.companion` version `0.1.0` on the OPPO CPH2251 over wireless ADB; confirmed the installed package path.
 - Excluded the pre-existing local `SettingsStore.kt` credential change and the separate comprehensive audit input from the commit. The earlier APK containing a session-token-shaped literal was not installed; the clean build scan found no such literal.
 - JEV feature flags remain disabled. Draft-label owner review remains the next rollout checkpoint.
+
+
+## 2026-12-03 ? Project audit and upgrade priorities
+
+Audit only; no application source changed by this audit. Report: `docs/AUDIT_2026-12-03.md` (HEAD b8267e5 plus dirty working tree). Confirmed local default API key embedded in both existing release APK DEX files; no key value logged. Priorities: remove release key seeding, disable release WebView debugging, triage 11 pip-audit flagged packages, repair contract tests/Android CI, harden SSE cancellation and completion, bounded FastAPI upload, explicit Web fallback choice, consistent context/memory.
+
+Verification: default Rust workspace 99 passed / 0 failed / 5 ignored; focused Python 124 passed / 2 failed / 1 skipped. Failures are stale expected route count and chat response keys, not demonstrated auth bypass or duplicate action execution. Broad Python run interrupted at ~29% with 9 failure markers; no complete-suite result. Android blocked by Kotlin build file lock, not a diagnosed source compile error. pip check passed. CodeGraph status fails with missing status column; no rebuild performed. Existing application changes preserved. Logs: `artifacts/audit_20261203_*`. No fixes implemented; pending upgrade work is listed in report.

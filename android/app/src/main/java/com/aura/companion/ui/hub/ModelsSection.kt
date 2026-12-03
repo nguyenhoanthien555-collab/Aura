@@ -29,12 +29,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.aura.companion.data.remote.ChatGPTWebViewBridge
 import com.aura.companion.data.remote.DirectOpenAiClient
+import com.aura.companion.data.remote.GeminiWebViewBridge
 import com.aura.companion.data.remote.ProviderDto
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.ApiKeyField
 import com.aura.companion.ui.components.ChatGptWebLoginDialog
 import com.aura.companion.ui.components.ChoiceDialog
 import com.aura.companion.ui.components.DirectOpenAiKeyDialog
+import com.aura.companion.ui.components.GeminiWebLoginDialog
 import com.aura.companion.ui.components.NoticeCard
 import com.aura.companion.ui.components.ProviderCard
 import com.aura.companion.ui.components.RowDivider
@@ -83,6 +85,8 @@ fun ModelsSection(
 
     var showWebLoginDialog by remember { mutableStateOf(false) }
 
+    var showGeminiLoginDialog by remember { mutableStateOf(false) }
+
     var showDirectOpenAiDialog by remember { mutableStateOf(false) }
 
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -123,8 +127,10 @@ fun ModelsSection(
         // ------------------------------------------------------------------
         val isOnDevice = state.device.isOnDevice
         val isDirectWeb = state.device.isDirectWeb
+        val isDirectGeminiWeb = state.device.isDirectGeminiWeb
         val isDirectOpenAi = state.device.isDirectOpenAi
         val hasWebSession = ChatGPTWebViewBridge.hasSessionCookies() || state.device.chatgptSessionToken.isNotBlank()
+        val hasGeminiSession = GeminiWebViewBridge.hasSessionCookies()
         val scope = rememberCoroutineScope()
         var modelRefreshTick by remember { mutableIntStateOf(0) }
         var importingModel by remember { mutableStateOf(false) }
@@ -183,12 +189,14 @@ fun ModelsSection(
                 title = "Chế độ AI",
                 value = when {
                     isDirectOpenAi -> "OpenAI API"
-                    isDirectWeb -> "Direct Web"
+                    isDirectGeminiWeb -> "Gemini Web"
+                    isDirectWeb -> "ChatGPT Web"
                     isOnDevice -> "On-Device"
                     else -> "Server Core"
                 },
                 subtitle = when {
-                    isDirectOpenAi -> "Gọi thẳng api.openai.com bằng API key của bạn (${state.device.directOpenAiModel}) — 0 Render"
+                    isDirectOpenAi -> "Gọi thẳng api.openai.com (${state.device.directOpenAiModel}) · tự fallback Web khi hết credit"
+                    isDirectGeminiWeb -> "Chạy thẳng Gemini Web (ngữ cảnh lớn 1M token) — 0 Render, 0 Key"
                     isDirectWeb -> "Chạy thẳng ChatGPT Web trên điện thoại — không cần Render, không key"
                     isOnDevice -> "Tự host offline bằng llama.cpp + file .gguf"
                     else -> "Kết nối tới Rust/Python Core server"
@@ -215,6 +223,16 @@ fun ModelsSection(
                 subtitle = "Mặc định dùng model rẻ nhất (gpt-5-nano · chạm để đổi model khác)",
                 icon = AuraIcons.ChatGPT,
                 onClick = { picking = Picker.DirectOpenAiModel },
+            )
+
+            RowDivider()
+
+            SelectRow(
+                title = "Gemini Web trực tiếp (1M)",
+                value = if (hasGeminiSession) "Đã có phiên" else "Mở Web",
+                subtitle = "Đăng nhập Google vào Gemini Web — cửa sổ ngữ cảnh lớn 1M token, 0 Key",
+                icon = AuraIcons.Cloud,
+                onClick = { showGeminiLoginDialog = true },
             )
 
             RowDivider()
@@ -478,20 +496,26 @@ fun ModelsSection(
 
         Picker.IntelligenceMode -> ChoiceDialog(
             title = "Chọn chế độ AI",
-            options = listOf("direct_openai", "direct_web", "on_device", "cloud"),
+            options = listOf("direct_gemini_web", "direct_web", "direct_openai", "on_device", "cloud"),
             selected = state.device.intelligenceMode,
             labels = { mode ->
                 when (mode) {
-                    "direct_openai" -> "OpenAI API trực tiếp (0 Server · khuyến nghị)"
-                    "direct_web" -> "Direct Web (ChatGPT Free · 0 Server / 0 Key)"
+                    "direct_gemini_web" -> "Gemini Web trực tiếp (1M Context · 0 Server / 0 Key)"
+                    "direct_web" -> "ChatGPT Web trực tiếp (0 Server / 0 Key)"
+                    "direct_openai" -> "OpenAI API trực tiếp (0 Server · tự fallback Web)"
                     "on_device" -> "On-Device (Offline · llama.cpp .gguf)"
                     else -> "Server Core (PC / Cloud URL + Token)"
                 }
             },
             onPick = { chosen ->
                 viewModel.setIntelligenceMode(chosen)
+                if (chosen == "direct_gemini_web") {
+                    GeminiWebViewBridge.initialize(context)
+                    (context as? android.app.Activity)?.let { GeminiWebViewBridge.attachToActivity(it) }
+                }
                 if (chosen == "direct_web") {
                     ChatGPTWebViewBridge.initialize(context, state.device.chatgptSessionToken)
+                    (context as? android.app.Activity)?.let { ChatGPTWebViewBridge.attachToActivity(it) }
                 }
                 if (chosen == "direct_openai" && state.device.directOpenAiApiKey.isBlank()) {
                     showDirectOpenAiDialog = true
@@ -624,6 +648,15 @@ fun ModelsSection(
             onCompleted = { extractedCookie ->
                 viewModel.saveDirectWebSession(extractedCookie)
                 showWebLoginDialog = false
+            },
+        )
+    }
+    if (showGeminiLoginDialog) {
+        GeminiWebLoginDialog(
+            onDismiss = { showGeminiLoginDialog = false },
+            onCompleted = {
+                viewModel.saveDirectGeminiWebSession()
+                showGeminiLoginDialog = false
             },
         )
     }

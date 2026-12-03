@@ -77,6 +77,13 @@
 -keep class com.aura.companion.alarm.ui.AuraAlarmActivity { *; }
 -keep class com.aura.companion.AuraApplication { *; }
 
+# WebView JavascriptInterface methods called from ChatGPT & Gemini Web DOM bridges.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.aura.companion.data.remote.ChatGPTWebViewBridge$AuraBridgeInterface { *; }
+-keep class com.aura.companion.data.remote.GeminiWebViewBridge$GeminiBridgeInterface { *; }
+
 # Native Vosk/JNA entrypoints are reached through reflection and JNI.
 -keep class org.vosk.** { *; }
 -keep class com.sun.jna.** { *; }

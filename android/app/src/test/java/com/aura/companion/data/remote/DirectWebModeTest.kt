@@ -130,9 +130,14 @@ class DirectWebModeTest {
         assertTrue(script.contains("textarea#mobile-composer-prompt"))
         assertTrue(script.contains("[role=\"textbox\"][contenteditable=\"true\"]"))
         assertTrue(script.contains("document.execCommand('insertText'"))
+        assertTrue(script.contains("button#composer-submit-button"))
         assertTrue(script.contains("button[aria-label=\"Send\"]"))
         assertTrue(script.contains("button[aria-label=\"Send message\"]"))
         assertTrue(script.contains("composerEl.closest('form')"))
+        assertTrue(script.contains("dispatchRobustClick"))
+        assertTrue(script.contains("dispatchReactSubmit"))
+        assertTrue(script.contains("__yunaFetchHooked"))
+        assertTrue(script.contains("form.requestSubmit"))
         assertTrue(script.contains("[data-message-role=\"assistant\"]"))
         assertTrue(script.contains("data-message-complete"))
         assertTrue(script.contains("findPromptAnchoredAssistantNode"))
@@ -341,5 +346,62 @@ class DirectWebModeTest {
             }
         }
         assertEquals("Đã kết nối OpenAI trực tiếp!", replied.messages.lastOrNull()?.text)
+    }
+
+    @Test
+    fun `direct_gemini_web mode builds 16-turn context, targets Gemini Web DOM, and streams cleanly`() = runBlocking {
+        val settings = FakeSettings(
+            serverUrl = "",
+            authToken = "",
+            intelligenceMode = "direct_gemini_web",
+        )
+        assertTrue(settings.current.isDirectGeminiWeb)
+        assertTrue(settings.current.isStandalone)
+        assertTrue(settings.current.isConfigured)
+
+        val headline = hubHeadline(HubUiState(device = settings.current))
+        assertEquals("Gemini Web", headline.title)
+        assertEquals(StatusTone.Good, headline.tone)
+        assertNull(hubBanner(HubUiState(device = settings.current)))
+
+        val script = GeminiWebViewBridge.buildStreamConversationScript("\"g1\"", "\"Xin chào Gemini\"")
+        assertTrue(script.contains("rich-textarea div.ql-editor[contenteditable=\"true\"]"))
+        assertTrue(script.contains("button.send-button"))
+        assertTrue(script.contains("model-response message-content .markdown"))
+        assertTrue(script.contains("__yunaGeminiFetchHooked"))
+        assertTrue(script.contains("AuraGeminiBridge"))
+
+        val cleaned = GeminiWebViewBridge.cleanGeminiResponse(
+            "Show thinking\nChào anh! Yuna dùng Gemini 1M context.\nGemini can make mistakes, so double-check it."
+        )
+        assertEquals("Chào anh! Yuna dùng Gemini 1M context.", cleaned)
+
+        val repo = AuraRepository(
+            settings = settings,
+            directGeminiWebChat = { prompt, onChunk ->
+                assertTrue(prompt.contains("Tóm tắt tài liệu dài"))
+                onChunk("Đây là bản tóm tắt ")
+                onChunk("từ Gemini Web 1M!")
+                Result.success("Đây là bản tóm tắt từ Gemini Web 1M!")
+            },
+        )
+        val vm = ChatViewModel(repository = repo, settings = settings, isOnline = { true })
+        createdViewModels += vm
+
+        val connected = withTimeout(5_000L) {
+            vm.state.first { it.connection is ConnectionState.Connected }
+        }
+        assertEquals("Gemini Web · 1M", (connected.connection as ConnectionState.Connected).provider)
+
+        vm.onDraftChanged("Tóm tắt tài liệu dài")
+        vm.send()
+
+        val replied = withTimeout(5_000L) {
+            vm.state.first { s ->
+                !s.isSending && s.messages.any { m -> m.author == ChatMessage.Author.AURA && !m.streaming }
+            }
+        }
+        assertEquals("Đây là bản tóm tắt từ Gemini Web 1M!", replied.messages.lastOrNull()?.text)
+        assertEquals("gemini_web_direct", (replied.connection as? ConnectionState.Connected)?.provider)
     }
 }
