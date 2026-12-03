@@ -54,6 +54,7 @@ data class ChatUiState(
     val attachedImageBase64: String? = null,
     val attachedImageBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
     val pendingToolConsent: ToolConsentState? = null,
+    val activeLocalAction: com.aura.companion.data.actions.LocalActionProposal? = null,
     val isThinkingEnabled: Boolean = false,
     // Multi-conversation & capability state (Plan R1 / F6 / F7)
     val activeConversationId: String = "",

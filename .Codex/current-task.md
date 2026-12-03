@@ -1,16 +1,19 @@
-# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slices R1–R4 Complete (`623/623` Tests), Proceeding to Slice R5 (2026-12-03 13:32)
+# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slices R1–R5 Complete (`630/630` Tests), Proceeding to Slice R6 & Live Visual Audit (2026-12-03 13:41)
 
 Active implementation of approved Plan v2 across Slices R1 -> R6 (Functional Pillars F1–F7 + Native Android Mobile UI/UX Redesign UX-01..UX-14):
 
-- **Done — P0 Baseline + Slice R1 (`f60b1d4`, `609/609`)**: Multi-conversation SQLite WAL + FTS4 store, separated `(conversationId, modeId)` provider bindings, `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, real multimodal `image_url` + cancel-safe SSE, WebView turn mutex, Level-A UX-01/02/04/05/06/07/08 fixes.
-- **Done — Slice R2 (`ce30d3b`, `615/615`)**: `MemoryCommandParser`, `WorkingSummaryBuilder`, Private Chat memory isolation, message-level `"Nhớ điều này"`, honest `MemoryLoadState` (UX-03), natural-language `"Yuna đang nhớ"` UI (UX-09).
-- **Done — Slice R3 (`cc41d05`, `620/620`)**: `SpeechSegmenter`, bounded sentence TTS queue + partial STT + final dedup + `voiceSpeechRate`, interrupted `"Tiếp tục"`/`"Thử lại"`, `AuraActionDrawer` cleanup (UX-13), redesigned `LiveDuplexCallActivity` unified with `ConversationStore` (UX-12, F3-07).
-- **Done — Slice R4 (`623/623`)**: `AttachmentStore` (EXIF + bounded decode + thumbnail + missing-file resilience + delete cleanup + follow-up vision reference), `ImagePreviewEditorDialog` (90° rotate + region crop).
-- **Next — Slice R5 (F5 Verified Phone Actions + AlarmSection Redesign UX-10)**:
-  - Structured `LocalActionPlanner` + `LocalActionExecutor` with canonical SHA-256 fingerprint-bound confirmation cards (`OPEN_APP` with multi-app disambiguation A01, `SET_ALARM` midnight/timezone-safe via shared `AlarmStore`+`AlarmScheduler` A02, `CREATE_CALENDAR` Intent/Calendar, `COMPOSE_SMS` Intent composer, `UNKNOWN_RESULT` anti-replay A04, honest `standard` vs `automation` flavor gate A06, strict distinction between `"hướng dẫn cách làm"` vs `"làm giúp anh"` F5-01).
-  - Inline `ActionTaskCard` in `ChatScreen` (Approve / Edit / Cancel / Choose disambiguated app / Verified status).
-  - Redesign `AlarmSection` (UX-10 / §21.4): single primary CTA (`"Thêm báo thức"`), move `"Thử sau 5 giây"` to secondary/diagnostic menu, Material 3 `TimePicker` + `"Một lần"`/`"Lặp lại"` mode toggle + live next-ring summary.
-- **Remaining — Slice R6 (F6 Edit/Branch/Regenerate + Remaining Polish + Signed Release APKs/AAB + Live `Yuna_API35` Light/Dark E2E Visual Audit)**.
+- **Done — P0 Baseline + Slices R1–R5 (`630/630` tests on both `standard` & `automation`)**:
+  - R1 (`f60b1d4`): Multi-conversation SQLite WAL+FTS4 store, separated `(conversationId, modeId)` provider bindings, `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, multimodal `image_url`, WebView mutex, Level-A UX-01/02/04/05/06/07/08.
+  - R2 (`ce30d3b`): `MemoryCommandParser`, `WorkingSummaryBuilder`, Private Chat memory isolation, message-level `"Nhớ điều này"`, honest `MemoryLoadState` (UX-03), `"Yuna đang nhớ"` UI (UX-09).
+  - R3 (`cc41d05`): `SpeechSegmenter`, bounded sentence TTS queue + partial STT + final dedup + `voiceSpeechRate`, interrupted `"Tiếp tục"`/`"Thử lại"`, `AuraActionDrawer` cleanup (UX-13), redesigned `LiveDuplexCallActivity` unified with `ConversationStore` (UX-12, F3-07).
+  - R4 (`fa131a4`): `AttachmentStore`, `ImagePreviewEditorDialog` (90° rotate + crop), follow-up vision reference.
+  - R5 (`630/630`): `LocalActionPlanner` + `LocalActionExecutor` + `LocalActionTaskCard` (A01–A06) + redesigned `AlarmSection` with Material 3 `TimePicker` & live next-ring summary (UX-10).
+- **Next — Slice R6 (Final Polish, Release Builds & Live `Yuna_API35` Visual Audit)**:
+  - Edit-message branching (`branchFromEditedMessage`, invalidating stale working summary without replaying side effects — `H04`/`M10`) + Regenerate assistant reply in `MessageBubble` & `ChatViewModel`.
+  - Polish `FloatingChatService.kt` (replace `#00E5FF` neon & `"YUNA CYBER CHAT"` with Yuna Warm Silk/Obsidian & Terracotta tokens) + `GeneralSection.kt` Vietnamese polish.
+  - Run full Android JVM tests (`standard` + `automation`) + Python focused tests.
+  - Build & `apksigner`-verify signed Release outputs (`app-automation-release.apk`, `app-standard-release.apk`, `app-standard-release.aab`).
+  - Live `Yuna_API35` emulator E2E verification (Light + Dark modes, `0` crashes) with every screenshot inspected via `read_file` per Quy Tắc Thép.
 
 ---
 

@@ -68,7 +68,12 @@ class ChatViewModel(
     private val context: Context? = null,
     private val voiceManager: AuraVoiceManager? = null,
     private val attachmentStore: com.aura.companion.data.chat.AttachmentStore? = null,
+    private val localActionExecutor: com.aura.companion.data.actions.LocalActionExecutor? = null,
 ) : ViewModel() {
+
+    private val actionExecutor: com.aura.companion.data.actions.LocalActionExecutor by lazy {
+        localActionExecutor ?: com.aura.companion.data.actions.LocalActionExecutor(context = context)
+    }
 
     private val conversationStore: ConversationStore? get() = transcript as? ConversationStore
 
@@ -1164,6 +1169,45 @@ class ChatViewModel(
             // before sending so the turn & future conversations share consistent memory state (Plan F1).
             handleExplicitMemoryCommand(messageText, outgoing.id)
 
+            // Structured on-device action planner (Plan F5 / A01–A06):
+            // Never auto-executes free-form Web DOM text; prepares a fingerprint-bound card
+            // for explicit user confirmation or disambiguation.
+            if (attachedImageB64 == null) {
+                val installedApps = if (localActionExecutor != null || context != null) {
+                    actionExecutor.queryLaunchableApps()
+                } else {
+                    emptyList()
+                }
+                val planned = com.aura.companion.data.actions.LocalActionPlanner.plan(
+                    rawInput = messageText,
+                    installedApps = installedApps,
+                    accessibilityAutomationAvailable = BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION,
+                )
+                if (planned != null) {
+                    val replyText = when (planned.status) {
+                        com.aura.companion.data.actions.ActionTaskStatus.AWAITING_CONFIRMATION ->
+                            "Em đã chuẩn bị sẵn thao tác **${planned.title}** (${planned.summary}). Bạn bấm **Xác nhận thực hiện** bên dưới để em chạy nhé."
+                        com.aura.companion.data.actions.ActionTaskStatus.NEEDS_INPUT ->
+                            planned.summary
+                        else ->
+                            planned.resultDetail ?: planned.summary
+                    }
+                    _state.update { current ->
+                        current.copy(
+                            messages = current.messages + ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                text = replyText,
+                                author = ChatMessage.Author.AURA,
+                            ),
+                            activeLocalAction = planned,
+                            isSending = false,
+                            turnPhase = TurnPhase.COMPLETED,
+                        )
+                    }
+                    return@launch
+                }
+            }
+
             // Only a message that actually asks for something to happen
             // on the phone goes into the agent loop. Deciding this needs
             // a server round-trip, so it happens here rather than in
@@ -1883,6 +1927,72 @@ class ChatViewModel(
         }
     }
 
+    // ------------------------------------------------------------------
+    // Verified Local Phone Actions (Plan F5 / A01–A06)
+    // ------------------------------------------------------------------
+
+    fun selectLocalActionAppChoice(choice: com.aura.companion.data.actions.InstalledAppChoice) {
+        val current = _state.value.activeLocalAction ?: return
+        val updatedParams = current.params.toMutableMap().apply {
+            put("package_name", choice.packageName)
+            put("app_label", choice.appLabel)
+        }
+        val next = current.withUpdatedParams(
+            updated = updatedParams,
+            newSummary = "Mở ứng dụng ${choice.appLabel} (${choice.packageName})",
+        ).copy(
+            title = "Mở ${choice.appLabel}",
+            ambiguousChoices = emptyList(),
+            status = com.aura.companion.data.actions.ActionTaskStatus.AWAITING_CONFIRMATION,
+        )
+        _state.update { it.copy(activeLocalAction = next) }
+    }
+
+    fun updateLocalActionParam(key: String, value: String) {
+        val current = _state.value.activeLocalAction ?: return
+        val updatedParams = current.params.toMutableMap().apply { put(key, value) }
+        val next = current.withUpdatedParams(updatedParams)
+        _state.update { it.copy(activeLocalAction = next) }
+    }
+
+    fun approveLocalAction(proposalId: String, expectedFingerprint: String) {
+        val current = _state.value.activeLocalAction ?: return
+        if (current.id != proposalId) return
+        val outcome = actionExecutor.execute(current, expectedFingerprint)
+        _state.update { st ->
+            val appendedMessages = if (outcome.resultDetail != null) {
+                st.messages + ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    text = outcome.resultDetail,
+                    author = ChatMessage.Author.AURA,
+                    verified = outcome.status == com.aura.companion.data.actions.ActionTaskStatus.VERIFIED_SUCCESS,
+                )
+            } else {
+                st.messages
+            }
+            st.copy(
+                activeLocalAction = outcome,
+                messages = appendedMessages,
+            )
+        }
+    }
+
+    fun cancelLocalAction() {
+        val current = _state.value.activeLocalAction ?: return
+        _state.update {
+            it.copy(
+                activeLocalAction = current.copy(
+                    status = com.aura.companion.data.actions.ActionTaskStatus.CANCELLED,
+                    resultDetail = "Đã hủy theo yêu cầu của bạn.",
+                )
+            )
+        }
+    }
+
+    fun dismissLocalAction() {
+        _state.update { it.copy(activeLocalAction = null) }
+    }
+
     companion object {
 
         /** How long a request may take before we explain the wait. */

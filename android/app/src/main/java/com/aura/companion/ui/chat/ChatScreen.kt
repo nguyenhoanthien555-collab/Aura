@@ -579,6 +579,18 @@ fun ChatScreen(
                 }
             }
 
+            AnimatedVisibility(visible = state.activeLocalAction != null) {
+                state.activeLocalAction?.let { proposal ->
+                    LocalActionTaskCard(
+                        proposal = proposal,
+                        onApprove = viewModel::approveLocalAction,
+                        onSelectAppChoice = viewModel::selectLocalActionAppChoice,
+                        onCancel = viewModel::cancelLocalAction,
+                        onDismiss = viewModel::dismissLocalAction,
+                    )
+                }
+            }
+
             AnimatedVisibility(visible = state.isListening && state.partialVoiceText.isNotBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),

@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-03 13:41 — Plan v2 Slice R5 Complete: Verified Phone Actions (Fingerprint Confirmation) & Redesigned Alarm Screen (`630/630` Tests)
+
+- **Verified Phone Action Planner & Executor (`LocalActionPlanner.kt`, `LocalActionExecutor.kt`, `LocalActionTaskCard.kt`, `ChatUiState.kt`, `ChatViewModel.kt`, `ChatScreen.kt`)**:
+  - Built deterministic `LocalActionPlanner` strictly separating how-to questions (`"hướng dẫn..."`, `"cách đặt..."` — `F5-01`) from imperative phone actions (`SET_ALARM`, `OPEN_APP`, `CREATE_CALENDAR`, `COMPOSE_SMS`), with multi-app disambiguation (`A01`), midnight/timezone-safe Vietnamese time parsing (`A02`), SHA-256 canonical fingerprint binding that invalidates approval on any parameter edit (`A03`), unknown-result anti-replay guard (`A04`), and honest `standard` vs `automation` flavor gate (`A06`).
+  - Wired inline `LocalActionTaskCard` inside `ChatScreen` executing against shared `AlarmStore` + `AlarmScheduler` (with read-back postcondition verification), Play-Protect-safe `ACTION_SENDTO` SMS composer, and `ACTION_INSERT` Calendar.
+- **Redesigned `AlarmSection.kt` (`UX-10` / `§21.4`)**:
+  - Single prominent primary CTA (`"Thêm báo thức"`), moved `"Thử chuông sau 5 giây"` into secondary collapsible diagnostic section, replaced manual HH/MM text inputs with native Material 3 `TimePicker`, added `"Một lần"` / `"Lặp lại"` toggle, and added live next-ring summary (`"Sẽ reo lúc ... (còn ...)"`) in both dialog and alarm cards.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **630/630** pass (`64` suites, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **630/630** pass (`64` suites, `0` fail/error/skip — includes `VerifiedPhoneActionsTest.kt`).
+
 ## 2026-12-03 13:32 — Plan v2 Slice R4 Complete: Persistent Vision Attachments, Rotate/Crop Preview & Follow-Up Image Reference (`623/623` Tests)
 
 - **Persistent Attachment Store & EXIF Pipeline (`AttachmentStore.kt`, `AuraApplication.kt`, `MainActivity.kt`)**:
