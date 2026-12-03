@@ -210,6 +210,25 @@ fun MessageBubble(
                             .padding(bottom = 6.dp),
                         contentScale = ContentScale.Crop,
                     )
+                } else if (message.attachmentMissing) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (fromUser) {
+                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                    ) {
+                        Text(
+                            text = "Ảnh đính kèm không còn trên thiết bị",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
                 }
 
                 val codeBg = if (fromUser) {
@@ -676,6 +695,8 @@ fun Composer(
     isListening: Boolean = false,
     speechRmsDb: Float = 0f,
     attachedImageBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+    supportsImageInput: Boolean = true,
+    activeModeName: String = "",
     onStartVoice: (() -> Unit)? = null,
     onStopVoice: (() -> Unit)? = null,
     onAttachImage: ((androidx.compose.ui.graphics.ImageBitmap, String) -> Unit)? = null,
@@ -684,6 +705,7 @@ fun Composer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isProcessingImage by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var pendingEditBitmap by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -702,9 +724,9 @@ fun Composer(
             isProcessingImage = true
             scope.launch {
                 try {
-                    val result = processImageUri(context, uri)
-                    if (result != null) {
-                        onAttachImage?.invoke(result.first, result.second)
+                    val oriented = com.aura.companion.data.chat.AttachmentStore.decodeOrientedBitmap(context, uri)
+                    if (oriented != null) {
+                        pendingEditBitmap = oriented
                     } else {
                         Toast.makeText(context, "Không thể đọc hình ảnh", Toast.LENGTH_SHORT).show()
                     }
@@ -713,6 +735,19 @@ fun Composer(
                 }
             }
         }
+    }
+
+    pendingEditBitmap?.let { bmp ->
+        ImagePreviewEditorDialog(
+            sourceBitmap = bmp,
+            supportsImageInput = supportsImageInput,
+            activeModeName = activeModeName.ifBlank { "hiện tại" },
+            onDismiss = { pendingEditBitmap = null },
+            onConfirm = { preview, b64 ->
+                pendingEditBitmap = null
+                onAttachImage?.invoke(preview, b64)
+            },
+        )
     }
 
     var isDrawerOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }

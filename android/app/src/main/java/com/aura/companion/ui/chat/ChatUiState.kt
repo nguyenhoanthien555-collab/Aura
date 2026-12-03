@@ -92,6 +92,8 @@ data class ChatMessage(
     val reactions: Map<String, String> = emptyMap(),
     val verified: Boolean? = null,
     val imageBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+    val attachmentId: String? = null,
+    val attachmentMissing: Boolean = false,
     val providerLabel: String? = null,
 ) {
     enum class Author { USER, AURA }

@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
                         container::isOnline,
                         container.context,
                         container.voiceManager,
+                        container.attachmentStore,
                     )
                 )
 

@@ -1,15 +1,16 @@
-# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slices R1–R3 Complete (`620/620` Tests), Proceeding to Slice R4 (2026-12-03 13:23)
+# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slices R1–R4 Complete (`623/623` Tests), Proceeding to Slice R5 (2026-12-03 13:32)
 
 Active implementation of approved Plan v2 across Slices R1 -> R6 (Functional Pillars F1–F7 + Native Android Mobile UI/UX Redesign UX-01..UX-14):
 
-- **Done — P0 Baseline + Slice R1 (`f60b1d4`, `609/609` tests)**: Multi-conversation SQLite WAL + FTS4 store, separated `(conversationId, modeId)` provider bindings, `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, real multimodal `image_url` + cancel-safe SSE, WebView turn mutex, Level-A UX-01/02/04/05/06/07/08 fixes.
-- **Done — Slice R2 (`ce30d3b`, `615/615` tests)**: `MemoryCommandParser`, `WorkingSummaryBuilder`, Private Chat memory isolation, message-level `"Nhớ điều này"`, honest `MemoryLoadState` (UX-03), natural-language `"Yuna đang nhớ"` UI (UX-09).
-- **Done — Slice R3 (`620/620` tests)**: `SpeechSegmenter` (R06), bounded sentence TTS queue + partial STT + final dedup + `voiceSpeechRate` (`AuraVoiceManager`/`VoiceSection`), interrupted `"Tiếp tục"`/`"Thử lại"`, `AuraActionDrawer` cleanup (UX-13), redesigned `LiveDuplexCallActivity` unified with `ConversationStore` (UX-12, F3-07).
-- **Next — Slice R4 (F4 Persistent Vision Attachments + Preview/Rotate/Crop + Follow-up Vision)**:
-  - `AttachmentStore` saving bounded EXIF-rotated JPEG (`<= 1280px`) + separate thumbnail (`<= 320px`) under `filesDir/attachments/<convId>/`, linked via `ConversationStore` attachment metadata, missing-file resilience after restart (`I05`), and cleanup on conversation delete (`H06`).
-  - `ImagePreviewEditorDialog` (preview + 90° rotate + aspect/region crop before sending — `F4-01/02`, `I03`).
-  - Follow-up image reference resolver (`F4-05`, `I06`): when user references `"ảnh trên"` / `"nút đó"` / `"chỗ đó"` on a vision-capable mode, attaches the latest valid attachment from that conversation within budget.
-- **Remaining — Slices R5 (F5 Verified Phone Actions + AlarmSection redesign), R6 (F6 Edit/Branch/Regenerate + Remaining Polish + Signed Release APKs/AAB + Live `Yuna_API35` Light/Dark E2E Visual Audit)**.
+- **Done — P0 Baseline + Slice R1 (`f60b1d4`, `609/609`)**: Multi-conversation SQLite WAL + FTS4 store, separated `(conversationId, modeId)` provider bindings, `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, real multimodal `image_url` + cancel-safe SSE, WebView turn mutex, Level-A UX-01/02/04/05/06/07/08 fixes.
+- **Done — Slice R2 (`ce30d3b`, `615/615`)**: `MemoryCommandParser`, `WorkingSummaryBuilder`, Private Chat memory isolation, message-level `"Nhớ điều này"`, honest `MemoryLoadState` (UX-03), natural-language `"Yuna đang nhớ"` UI (UX-09).
+- **Done — Slice R3 (`cc41d05`, `620/620`)**: `SpeechSegmenter`, bounded sentence TTS queue + partial STT + final dedup + `voiceSpeechRate`, interrupted `"Tiếp tục"`/`"Thử lại"`, `AuraActionDrawer` cleanup (UX-13), redesigned `LiveDuplexCallActivity` unified with `ConversationStore` (UX-12, F3-07).
+- **Done — Slice R4 (`623/623`)**: `AttachmentStore` (EXIF + bounded decode + thumbnail + missing-file resilience + delete cleanup + follow-up vision reference), `ImagePreviewEditorDialog` (90° rotate + region crop).
+- **Next — Slice R5 (F5 Verified Phone Actions + AlarmSection Redesign UX-10)**:
+  - Structured `LocalActionPlanner` + `LocalActionExecutor` with canonical SHA-256 fingerprint-bound confirmation cards (`OPEN_APP` with multi-app disambiguation A01, `SET_ALARM` midnight/timezone-safe via shared `AlarmStore`+`AlarmScheduler` A02, `CREATE_CALENDAR` Intent/Calendar, `COMPOSE_SMS` Intent composer, `UNKNOWN_RESULT` anti-replay A04, honest `standard` vs `automation` flavor gate A06, strict distinction between `"hướng dẫn cách làm"` vs `"làm giúp anh"` F5-01).
+  - Inline `ActionTaskCard` in `ChatScreen` (Approve / Edit / Cancel / Choose disambiguated app / Verified status).
+  - Redesign `AlarmSection` (UX-10 / §21.4): single primary CTA (`"Thêm báo thức"`), move `"Thử sau 5 giây"` to secondary/diagnostic menu, Material 3 `TimePicker` + `"Một lần"`/`"Lặp lại"` mode toggle + live next-ring summary.
+- **Remaining — Slice R6 (F6 Edit/Branch/Regenerate + Remaining Polish + Signed Release APKs/AAB + Live `Yuna_API35` Light/Dark E2E Visual Audit)**.
 
 ---
 

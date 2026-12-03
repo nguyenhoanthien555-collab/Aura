@@ -620,6 +620,8 @@ fun ChatScreen(
                 isListening = state.isListening,
                 speechRmsDb = state.speechRmsDb,
                 attachedImageBitmap = state.attachedImageBitmap,
+                supportsImageInput = state.capabilities.supportsImageInput,
+                activeModeName = state.capabilities.displayName,
                 onDraftChanged = viewModel::onDraftChanged,
                 onSend = viewModel::send,
                 onStartVoice = viewModel::startVoiceInput,

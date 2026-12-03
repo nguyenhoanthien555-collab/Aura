@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-03 13:32 — Plan v2 Slice R4 Complete: Persistent Vision Attachments, Rotate/Crop Preview & Follow-Up Image Reference (`623/623` Tests)
+
+- **Persistent Attachment Store & EXIF Pipeline (`AttachmentStore.kt`, `AuraApplication.kt`, `MainActivity.kt`)**:
+  - Built `AttachmentStore` saving bounded JPEG (`<= 1280px`, 2-pass `inSampleSize` + `ExifInterface` orientation) and lightweight thumbnail under `filesDir/attachments/<conversationId>/`, backed by `ConversationStore` attachment metadata.
+  - Added graceful missing-file handling after restart (`attachmentMissing = true` placeholder card instead of crash — `I05`), conversation-delete disk cleanup (`H06`), and explicit follow-up image reference resolver (`resolveFollowUpAttachment`) attaching ONLY the latest valid image when the user refers back to `"ảnh trên"`/`"nút đó"` on a vision-capable mode (`F4-05`/`I06`).
+- **Pre-Send Image Preview & Editor (`ImagePreviewEditorDialog.kt`, `ChatComponents.kt`, `ChatScreen.kt`, `ChatViewModel.kt`, `ChatUiState.kt`)**:
+  - Added `ImagePreviewEditorDialog` with 90° rotation, 5 crop presets (`Toàn ảnh`, `Vuông 1:1`, `Nửa trên`, `Nửa dưới`, `Phóng giữa`), resolution display, and honest mode capability feedback before sending (`F4-01/02`, `I03`).
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **623/623** pass (`63` suites, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **623/623** pass (`63` suites, `0` fail/error/skip — includes `VisionAttachmentTest.kt`).
+
 ## 2026-12-03 13:23 — Plan v2 Slice R3 Complete: Streaming Sentence TTS, Natural Voice & Redesigned Live Call (`620/620` Tests)
 
 - **Vietnamese `SpeechSegmenter` & Bounded Voice Queue (`SpeechSegmenter.kt`, `AuraVoiceManager.kt`, `DeviceSettings.kt`, `SettingsStore.kt`, `VoiceSection.kt`, `HubViewModel.kt`)**:

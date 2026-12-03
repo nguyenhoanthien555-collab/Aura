@@ -67,6 +67,7 @@ class ChatViewModel(
     private val isOnline: () -> Boolean = { true },
     private val context: Context? = null,
     private val voiceManager: AuraVoiceManager? = null,
+    private val attachmentStore: com.aura.companion.data.chat.AttachmentStore? = null,
 ) : ViewModel() {
 
     private val conversationStore: ConversationStore? get() = transcript as? ConversationStore
@@ -247,9 +248,28 @@ class ChatViewModel(
      * is nothing.
      */
     private fun restored(): List<ChatMessage> = try {
-        transcript.read().messages.map { it.rendered() }
+        val raw = transcript.read().messages.map { it.rendered() }
+        annotateAttachments(conversationStore?.currentConversation()?.id, raw)
     } catch (error: Exception) {
         emptyList()
+    }
+
+    private fun annotateAttachments(conversationId: String?, messages: List<ChatMessage>): List<ChatMessage> {
+        val store = conversationStore ?: return messages
+        val attStore = attachmentStore ?: return messages
+        val convId = conversationId?.takeIf { it.isNotBlank() } ?: return messages
+        val byMessageId = store.listAttachments(convId)
+            .filter { !it.messageId.isNullOrBlank() }
+            .associateBy { it.messageId!! }
+        if (byMessageId.isEmpty()) return messages
+        return messages.map { msg ->
+            val rec = byMessageId[msg.id] ?: return@map msg
+            val exists = attStore.existsOnDisk(rec)
+            msg.copy(
+                attachmentId = rec.id,
+                attachmentMissing = !exists,
+            )
+        }
     }
 
     /**
@@ -513,6 +533,14 @@ class ChatViewModel(
         val store = conversationStore ?: return
         if (conversationId == _state.value.activeConversationId && _state.value.isSending) {
             cancelCurrentTurn()
+        }
+        val removedAttachments = if (scope == DeleteConversationScope.LOCAL_HISTORY_AND_ATTACHMENTS) {
+            store.deleteAttachments(conversationId)
+        } else {
+            emptyList()
+        }
+        if (removedAttachments.isNotEmpty() || scope == DeleteConversationScope.LOCAL_HISTORY_AND_ATTACHMENTS) {
+            attachmentStore?.deleteConversationFiles(conversationId, removedAttachments)
         }
         store.deleteConversation(conversationId, scope)
         repository.syncSessionFromStore()
@@ -1091,16 +1119,30 @@ class ChatViewModel(
 
         val messageText = if (text.isNotBlank()) text else "Phân tích và cho tôi biết về hình ảnh này."
 
+        val outgoingId = UUID.randomUUID().toString()
+        val activeConvId = _state.value.activeConversationId
+        val savedAttachment = if (attachedImageB64 != null && activeConvId.isNotBlank()) {
+            attachmentStore?.saveBase64Image(
+                conversationId = activeConvId,
+                messageId = outgoingId,
+                base64Jpeg = attachedImageB64,
+                store = conversationStore,
+            )
+        } else {
+            null
+        }
+
         val outgoing = ChatMessage(
-            id = UUID.randomUUID().toString(),
+            id = outgoingId,
             text = messageText,
             author = ChatMessage.Author.USER,
             imageBitmap = attachedImageBmp,
+            attachmentId = savedAttachment?.id,
         )
 
         val turnToken = UUID.randomUUID().toString()
         activeTurnToken = turnToken
-        conversationStore?.updateLastMode(_state.value.activeConversationId, settings.current.intelligenceMode)
+        conversationStore?.updateLastMode(activeConvId, settings.current.intelligenceMode)
 
         _state.update {
             it.copy(
@@ -1139,10 +1181,27 @@ class ChatViewModel(
                 }
             }
 
+            // Follow-up image reference within active conversation/branch (Plan F4-05 / I06):
+            // Attach ONLY the latest valid attachment when user explicitly refers back to it on a vision mode.
+            val effectiveImageB64 = attachedImageB64 ?: run {
+                val store = conversationStore
+                val attStore = attachmentStore
+                if (caps.supportsImageInput && store != null && attStore != null && activeConvId.isNotBlank()) {
+                    val ref = attStore.resolveFollowUpAttachment(messageText, activeConvId, store)
+                    val b64 = ref?.let { attStore.readAttachmentBase64(it) }
+                    if (b64 != null) {
+                        showInfoNotice("Đã tham chiếu lại ảnh gần nhất trong cuộc trò chuyện này.")
+                    }
+                    b64
+                } else {
+                    null
+                }
+            }
+
             // The phone knows which app is in front of the owner; the
             // server does not unless this message says so. Built once per
             // turn and used by whichever transport answers.
-            val context = conversationContext(attachedImageB64)
+            val context = conversationContext(effectiveImageB64)
 
             val streamed = streamReply(messageText, slowNotice, outgoing.id, context)
 
@@ -1836,11 +1895,12 @@ class ChatViewModel(
             isOnline: () -> Boolean = { true },
             context: Context? = null,
             voiceManager: AuraVoiceManager? = null,
+            attachmentStore: com.aura.companion.data.chat.AttachmentStore? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
 
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                ChatViewModel(repository, settings, transcript, isOnline, context, voiceManager) as T
+                ChatViewModel(repository, settings, transcript, isOnline, context, voiceManager, attachmentStore) as T
         }
     }
 }

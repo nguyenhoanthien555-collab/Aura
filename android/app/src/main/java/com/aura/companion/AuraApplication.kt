@@ -122,6 +122,10 @@ class AppContainer(application: Application) {
         SqliteConversationStore(application, legacyTranscript)
     }
 
+    val attachmentStore: com.aura.companion.data.chat.AttachmentStore by lazy {
+        com.aura.companion.data.chat.AttachmentStore(application.filesDir)
+    }
+
     val transcript: Transcript get() = conversationStore
 
     val localLlm: com.aura.companion.data.local.LocalLlmManager by lazy {
