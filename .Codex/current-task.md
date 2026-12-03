@@ -1,4 +1,24 @@
-# Current Task: Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — COMPLETE & VERIFIED LIVE (`631/631` Tests, Signed APKs/AAB Ready) (2026-12-03 14:16)
+# Current Task: Web Adapter Yuna Personality + TrustedHTML Multi-Line Bridge Fix — COMPLETE & VERIFIED LIVE (`632/632` Tests, Installed on OPPO `CPH2251`) (2026-12-03 18:30)
+
+Fixed why **Gemini Web** and **ChatGPT Web** produced generic chatbot replies (and why ChatGPT Web leaked `"Thinking"` / Gemini Web hit `TrustedHTML` CSP), verified live on both adapters with `0` crashes, and installed the final signed APK onto physical OPPO `CPH2251` via Wireless Debugging (`192.168.100.4:45081`):
+
+- **Key Fixes**:
+  - `PersonaPreferences.kt`, `SharedContextBuilder.kt`, `YunaReplyStylizer.kt`, `AuraRepository.kt`: canonical `"tớ"`/`"cậu"` defaults, authentic `prompts/personality.md` identity + anti-chatbot rules + few-shot examples, end-of-prompt `[Nhắc giọng Yuna: ...]` recency anchor for Web UIs, and code-block-preserving `YunaReplyStylizer` (stripping corporate openers/closers & Gemini `+1` badges).
+  - `GeminiWebViewBridge.kt`, `ChatGPTWebViewBridge.kt`: fixed `execCommand('insertText')` truncating multi-line prompts after the first `\n` via 3-stage length-verified (`hasFullPrompt >= 85%`) insertion (`ClipboardEvent('paste')` -> TrustedHTML-safe `createElement('p')` + `textContent` + `replaceChildren()` -> single-line fallback), eliminated `.innerHTML` (`TrustedHTML` CSP safe), and added `isThinkingPlaceholder` + prefix-safe streaming (`curText.startsWith(fullText)`).
+  - `strings.xml`: updated `empty_body` to honestly reflect on-device conversation/memory storage across standalone modes.
+- **Verification**:
+  - `node --check`: both bridge JS scripts `RC=0`.
+  - `:app:testStandardDebugUnitTest` & `:app:testAutomationDebugUnitTest`: **632/632** pass (`64` suites, `0` failed/skipped).
+  - Python regression (`tests/test_memory_integration.py`, `tests/test_persona.py`): **63/63** pass.
+  - Signed Release artifacts (`apksigner` verified `CN=Yuna Companion`, SHA-256 `dae21475...`):
+    - `android/app/build/outputs/apk/automation/release/app-automation-release.apk` (`61,326,069` B)
+    - `android/app/build/outputs/apk/standard/release/app-standard-release.apk` (`61,325,729` B)
+    - `android/app/build/outputs/bundle/standardRelease/app-standard-release.aab` (`84,723,842` B)
+  - Live visual verification (`persona_01_gemini_web.png` `10.0s`, `persona_02_chatgpt_web.png` `10.8s`, `0` crashes): authentic warm/witty Yuna `tớ – cậu` replies on both Gemini Web and ChatGPT Web; emulator shut down cleanly afterward; final signed APK installed onto OPPO `CPH2251`.
+
+---
+
+# Previous Task: Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — COMPLETE & VERIFIED LIVE (`631/631` Tests, Signed APKs/AAB Ready) (2026-12-03 14:16)
 
 All 6 release slices (**R1 -> R6**) covering Functional Pillars **F1–F7** and Mobile UI/UX Redesign **UX-01..UX-14** are implemented, unit-tested, signed, and visually verified live on `Yuna_API35` (Light + Dark Mode, `0` crashes):
 

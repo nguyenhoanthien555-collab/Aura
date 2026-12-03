@@ -441,7 +441,7 @@ class AuraRepository(
         return res.fold(
             onSuccess = { reply ->
                 adopt(sid)
-                AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
+                AuraResult.Ok(ChatReply(sessionId = sid, reply = com.aura.companion.data.chat.YunaReplyStylizer.clean(reply), messageId = mid))
             },
             onFailure = { err ->
                 // Never drop an image silently when falling back to text-only Web mode (F4-03 / R07)
@@ -549,6 +549,7 @@ class AuraRepository(
                                 onSuccess = { fullText ->
                                     val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
                                     adopt(sid)
+                                    val styled = com.aura.companion.data.chat.YunaReplyStylizer.clean(fullText)
                                     trySend(
                                         StreamEvent.Complete(
                                             sessionId = sid,
@@ -556,7 +557,7 @@ class AuraRepository(
                                             totalChunks = chunkIdx,
                                             elapsedSeconds = elapsed,
                                             firstChunkSeconds = firstChunkSec,
-                                            text = fullText,
+                                            text = styled,
                                             provider = "chatgpt_web_fallback",
                                         )
                                     )
@@ -623,7 +624,7 @@ class AuraRepository(
         return res.fold(
             onSuccess = { reply ->
                 adopt(sid)
-                AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
+                AuraResult.Ok(ChatReply(sessionId = sid, reply = com.aura.companion.data.chat.YunaReplyStylizer.clean(reply), messageId = mid))
             },
             onFailure = { err ->
                 AuraResult.Failed(AuraError.Unavailable(directWebErrorMessage(err)))
@@ -679,6 +680,7 @@ class AuraRepository(
                     onSuccess = { fullText ->
                         val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
                         adopt(sid)
+                        val styled = com.aura.companion.data.chat.YunaReplyStylizer.clean(fullText)
                         trySend(
                             StreamEvent.Complete(
                                 sessionId = sid,
@@ -686,7 +688,7 @@ class AuraRepository(
                                 totalChunks = chunkIdx,
                                 elapsedSeconds = elapsed,
                                 firstChunkSeconds = firstChunkSec,
-                                text = fullText,
+                                text = styled,
                                 provider = "chatgpt_web_direct",
                             )
                         )
@@ -736,7 +738,7 @@ class AuraRepository(
         return res.fold(
             onSuccess = { reply ->
                 adopt(sid)
-                AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
+                AuraResult.Ok(ChatReply(sessionId = sid, reply = com.aura.companion.data.chat.YunaReplyStylizer.clean(reply), messageId = mid))
             },
             onFailure = { err ->
                 AuraResult.Failed(AuraError.Unavailable(directGeminiWebErrorMessage(err)))
@@ -792,6 +794,7 @@ class AuraRepository(
                     onSuccess = { fullText ->
                         val elapsed = (System.nanoTime() - startNano) / 1_000_000_000.0
                         adopt(sid)
+                        val styled = com.aura.companion.data.chat.YunaReplyStylizer.clean(fullText)
                         trySend(
                             StreamEvent.Complete(
                                 sessionId = sid,
@@ -799,7 +802,7 @@ class AuraRepository(
                                 totalChunks = chunkIdx,
                                 elapsedSeconds = elapsed,
                                 firstChunkSeconds = firstChunkSec,
-                                text = fullText,
+                                text = styled,
                                 provider = "gemini_web_direct",
                             )
                         )

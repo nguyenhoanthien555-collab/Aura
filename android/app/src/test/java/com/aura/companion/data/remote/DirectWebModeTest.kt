@@ -370,6 +370,18 @@ class DirectWebModeTest {
         assertTrue(script.contains("model-response message-content .markdown"))
         assertTrue(script.contains("__yunaGeminiFetchHooked"))
         assertTrue(script.contains("AuraGeminiBridge"))
+        assertTrue(script.contains("isThinkingPlaceholder"))
+        assertTrue(script.contains("curText.startsWith(fullText)"))
+        assertTrue(script.contains("hasFullPrompt"))
+        assertTrue(script.contains("ClipboardEvent"))
+        assertFalse("Gemini enforces TrustedHTML CSP; never assign innerHTML", script.contains(".innerHTML"))
+
+        val gptScript = ChatGPTWebViewBridge.buildStreamConversationScript("\"c1\"", "\"Xin chào ChatGPT\"")
+        assertTrue(gptScript.contains("isThinkingPlaceholder"))
+        assertTrue(gptScript.contains("curText.startsWith(fullText)"))
+        assertTrue(gptScript.contains("hasFullPrompt"))
+        assertTrue(gptScript.contains("ClipboardEvent"))
+        assertFalse("Avoid innerHTML for TrustedHTML safety", gptScript.contains(".innerHTML"))
 
         val cleaned = GeminiWebViewBridge.cleanGeminiResponse(
             "Show thinking\nChào anh! Yuna dùng Gemini 1M context.\nGemini can make mistakes, so double-check it."

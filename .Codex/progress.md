@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-03 18:30 — Authentic Yuna Web Personality, TrustedHTML Multi-Line Bridge Fix & OPPO Wireless Debugging Install Verified Live (`632/632` Tests)
+
+- **Multi-Line Prompt Delivery & TrustedHTML CSP Fix (`GeminiWebViewBridge.kt`, `ChatGPTWebViewBridge.kt`, `DirectWebModeTest.kt`)**:
+  - Diagnosed live why Gemini Web replied *"có vẻ bạn lỡ gửi tin nhắn khi chưa kịp viết nội dung"*: `document.execCommand('insertText', false, text)` truncated multi-line prompts at the first `\n` in Quill/ProseMirror (dropping the persona block, memories, and user message), while the old fallback only ran on `length === 0` and `.innerHTML` failed under `gemini.google.com` `TrustedHTML` CSP.
+  - Replaced with a 3-stage `hasFullPrompt` (>= 85% compact length) TrustedHTML-safe pipeline (`ClipboardEvent('paste')` -> `replaceChildren()` + `createElement('p')` + `textContent` -> single-line `insertText`), added `isThinkingPlaceholder()` + prefix-safe `curText.startsWith(fullText)` streaming to prevent GPT-5/Gemini `"Thinking"` leaks, and added unit-test guards banning `.innerHTML`.
+- **Authentic Yuna Personality & Code-Preserving Post-Filter (`PersonaPreferences.kt`, `SharedContextBuilder.kt`, `YunaReplyStylizer.kt`, `AuraRepository.kt`, `strings.xml`, `MultiConversationAndPersonaTest.kt`)**:
+  - Aligned default pronouns to `"tớ"` / `"cậu"` (`prompts/personality.md`), distilled canonical Yuna traits/anti-chatbot bans/few-shot voice examples into `SharedContextBuilder` (privacy-safe in Private Chat), added end-of-prompt `[Nhắc giọng Yuna: ...]` recency anchor for Web adapters, wired `YunaReplyStylizer` across Web/OpenAI paths, and updated `empty_body` for standalone honesty.
+- **Verification**:
+  - `node --check` passed on both ChatGPT & Gemini bridge scripts; **632/632** JVM unit tests pass on both `standard` and `automation` (`64` suites, `0` fail); **63/63** Python persona/memory tests pass.
+  - Signed Release outputs verified via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae21475...`): `app-automation-release.apk` (`61,326,069` B), `app-standard-release.apk` (`61,325,729` B), `app-standard-release.aab` (`84,723,842` B).
+  - Live E2E proof inspected via `read_file`: **Gemini Web** (`10.0s`, `persona_01_gemini_web.png`) & **ChatGPT Web** (`10.8s`, `persona_02_chatgpt_web.png`), both replying in authentic warm/witty Yuna `tớ – cậu` voice with `0` crashes; paired OPPO `CPH2251` via Wireless Debugging (`192.168.100.4:39925` -> `192.168.100.4:45081`) and installed final signed `app-automation-release.apk` cleanly.
+
 ## 2026-12-03 14:16 — Plan v2 Slice R6 Complete, Signed Releases Built & Live `Yuna_API35` E2E Visual Audit Verified (`631/631` Tests)
 
 - **Edit-Branching, Regenerate & Final Polish (`ChatViewModel.kt`, `ChatComponents.kt`, `ChatScreen.kt`, `FloatingChatService.kt`, `GeneralSection.kt`, `ModelsSection.kt`, `PersonaPreferences.kt`, `AlarmScheduler.kt`, `AlarmSection.kt`)**:

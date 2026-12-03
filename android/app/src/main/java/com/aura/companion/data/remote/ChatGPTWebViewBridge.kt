@@ -724,6 +724,12 @@ object ChatGPTWebViewBridge {
                     return [];
                 }
 
+                function isThinkingPlaceholder(txt) {
+                    const t = (txt || '').trim();
+                    if (!t) return true;
+                    return /^(thinking|reasoning|searching(?:\s+the\s+web)?|analyzing|thought\s+for\s+\d+[^.\n]*|show\s+thinking|đang\s+suy\s+nghĩ|đang\s+tìm\s+kiếm)[.\u2026\s]*$/i.test(t);
+                }
+
                 function extractCleanAssistantText(node) {
                     if (!node) return '';
                     // Prefer semantic markdown child if present
@@ -762,6 +768,7 @@ object ChatGPTWebViewBridge {
                     walk(root);
                     return parts.join('')
                         .replace(/\r/g, '')
+                        .replace(/^Thought\s+for\s+[^\n]+\n+/i, '')
                         .replace(/\n{3,}/g, '\n\n')
                         .replace(/ChatGPT is AI and can make mistakes\.?/gi, '')
                         .replace(/ChatGPT can make mistakes\.?/gi, '')
@@ -802,7 +809,7 @@ object ChatGPTWebViewBridge {
                         while (sib) {
                             if (!isInsideExcludedChrome(sib) && !sib.querySelector('textarea, [contenteditable="true"]')) {
                                 const sibText = extractCleanAssistantText(sib);
-                                if (sibText.length > 0 && !sibText.includes(anchorText)) {
+                                if (sibText.length > 0 && !isThinkingPlaceholder(sibText) && !sibText.includes(anchorText)) {
                                     return sib;
                                 }
                             }
@@ -854,12 +861,12 @@ object ChatGPTWebViewBridge {
 
                     function insertPromptIntoComposer(composerEl, text) {
                         composerEl.focus();
-                        if (composerEl.tagName === 'TEXTAREA') {
-                            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
-                            if (setter) setter.call(composerEl, text); else composerEl.value = text;
-                            composerEl.dispatchEvent(new Event('input', { bubbles: true }));
-                        } else {
-                            // Clear any stale draft before inserting fresh prompt
+                        const expectedCompactLen = (text || '').replace(/\s+/g, ' ').trim().length;
+                        function hasFullPrompt() {
+                            const actualCompactLen = getComposerText(composerEl).replace(/\s+/g, ' ').trim().length;
+                            return expectedCompactLen === 0 || actualCompactLen >= Math.max(1, Math.floor(expectedCompactLen * 0.85));
+                        }
+                        function clearEditable() {
                             try {
                                 const range = document.createRange();
                                 range.selectNodeContents(composerEl);
@@ -871,16 +878,51 @@ object ChatGPTWebViewBridge {
                                 document.execCommand('selectAll', false, null);
                                 document.execCommand('delete', false, null);
                             } catch (e) {}
+                        }
+                        if (composerEl.tagName === 'TEXTAREA') {
+                            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+                            if (setter) setter.call(composerEl, text); else composerEl.value = text;
+                            composerEl.dispatchEvent(new Event('input', { bubbles: true }));
+                        } else {
+                            clearEditable();
+                            // 1. Try ClipboardEvent paste first (ProseMirror parses multi-line text into paragraphs cleanly)
                             try {
-                                document.execCommand('insertText', false, text);
+                                if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
+                                    const dt = new DataTransfer();
+                                    dt.setData('text/plain', text);
+                                    composerEl.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+                                }
                             } catch (e) {}
-                            if (getComposerText(composerEl).length === 0) {
-                                const lines = text.split('\n');
+                            // 2. Fallback: write TrustedTypes-safe <p> nodes via createElement/textContent
+                            if (!hasFullPrompt()) {
+                                clearEditable();
                                 try {
-                                    composerEl.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
+                                    const lines = text.split(/\r?\n/);
+                                    if (typeof composerEl.replaceChildren === 'function') {
+                                        composerEl.replaceChildren();
+                                    } else {
+                                        while (composerEl.firstChild) composerEl.removeChild(composerEl.firstChild);
+                                    }
+                                    for (const line of lines) {
+                                        const p = document.createElement('p');
+                                        if (line.length > 0) {
+                                            p.textContent = line;
+                                        } else {
+                                            p.appendChild(document.createElement('br'));
+                                        }
+                                        composerEl.appendChild(p);
+                                    }
+                                    composerEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
                                 } catch (e) {}
-                                composerEl.innerHTML = lines.map(l => '<p>' + (l.length > 0 ? l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '<br>') + '</p>').join('');
-                                composerEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+                            }
+                            // 3. Final guaranteed fallback: single-line insertText so newlines can NEVER truncate the prompt
+                            if (!hasFullPrompt()) {
+                                clearEditable();
+                                const flat = text.replace(/\r?\n+/g, '  ');
+                                try {
+                                    document.execCommand('insertText', false, flat);
+                                    composerEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: flat }));
+                                } catch (e) {}
                             }
                         }
                         composerEl.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1064,12 +1106,28 @@ object ChatGPTWebViewBridge {
                             }
 
                             const curText = extractCleanAssistantText(target);
-                            if (curText.length > lastLen) {
+                            if (isThinkingPlaceholder(curText)) {
+                                if (lastLen === 0) {
+                                    waitAssistantTicks++;
+                                    const maxWaitTicks = sawStop ? 1000 : 500;
+                                    if (waitAssistantTicks > maxWaitTicks) {
+                                        clearInterval(intervalId);
+                                        delete window.__auraIntervals[$escapedTurnId];
+                                        window.AuraBridge.sendError($escapedTurnId, "Hết thời gian chờ ChatGPT hoàn tất suy nghĩ. Vui lòng thử lại hoặc mở ChatGPT Web để chọn model nhanh hơn.");
+                                    }
+                                    return;
+                                }
+                                idleTicks++;
+                            } else if (curText.length > lastLen && (lastLen === 0 || curText.startsWith(fullText))) {
                                 const delta = curText.substring(lastLen);
                                 lastLen = curText.length;
                                 fullText = curText;
                                 idleTicks = 0;
                                 window.AuraBridge.sendChunk($escapedTurnId, delta);
+                            } else if (curText.length > 0 && curText !== fullText) {
+                                fullText = curText;
+                                lastLen = curText.length;
+                                idleTicks = 0;
                             } else {
                                 idleTicks++;
                             }

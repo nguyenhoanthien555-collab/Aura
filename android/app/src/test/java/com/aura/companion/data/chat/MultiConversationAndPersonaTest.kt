@@ -380,6 +380,31 @@ class MultiConversationAndPersonaTest {
         assertEquals("Phản hồi phiên bản 3", vm.state.value.messages.last().text)
     }
 
+    @Test
+    fun `Web adapter prompt anchors authentic Yuna personality and YunaReplyStylizer strips chatbot filler while preserving code`() {
+        val defaultPersona = PersonaPreferences()
+        assertEquals("tớ", defaultPersona.selfAddress)
+        assertEquals("cậu", defaultPersona.userAddress)
+
+        val webPrompt = SharedContextBuilder.formatForWebAdapter(
+            SharedContextSpec(
+                userMessage = "Nay mệt quá Yuna ơi",
+                persona = defaultPersona,
+            )
+        )
+        assertTrue(webPrompt.contains("Bạn thân & đồng đội"))
+        assertTrue(webPrompt.contains("Nhắc giọng Yuna"))
+        assertTrue(webPrompt.indexOf("Nhắc giọng Yuna") > webPrompt.indexOf("Nay mệt quá Yuna ơi"))
+
+        val raw = "Chắc chắn rồi! Nghỉ tay chút đi cậu, đừng cố cày nữa.\n+1\n```kotlin\nval filler = \"Chắc chắn rồi!\"\n```\nNếu cậu cần mình giúp thêm điều gì khác, hãy cho mình biết nhé!"
+        val cleaned = YunaReplyStylizer.clean(raw)
+        assertFalse(cleaned.startsWith("Chắc chắn rồi"))
+        assertFalse(cleaned.contains("\n+1\n"))
+        assertFalse(cleaned.contains("giúp thêm điều gì khác"))
+        assertTrue(cleaned.contains("Nghỉ tay chút đi cậu"))
+        assertTrue("Code blocks must never be altered", cleaned.contains("val filler = \"Chắc chắn rồi!\""))
+    }
+
     private fun fakeImageBitmap(): ImageBitmap = object : ImageBitmap {
         override val width: Int = 4
         override val height: Int = 4

@@ -121,13 +121,13 @@ data class PersonaPreferences(
 
     companion object {
         const val CURRENT_VERSION = 1
-        const val DEFAULT_USER_ADDRESS = "anh"
-        const val DEFAULT_SELF_ADDRESS = "em"
+        const val DEFAULT_USER_ADDRESS = "cậu"
+        const val DEFAULT_SELF_ADDRESS = "tớ"
 
         val PRONOUN_PRESETS: List<Pair<String, String>> = listOf(
+            "tớ" to "cậu",
             "em" to "anh",
             "em" to "chị",
-            "tớ" to "cậu",
             "Yuna" to "bạn",
         )
     }
