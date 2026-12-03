@@ -292,13 +292,6 @@ fun HubScreen(
                             )
                         }
                     }
-
-                    item(key = "thought_sparks") {
-                        CompanionThoughtSparksSection(
-                            onOpenChat = onOpenChat,
-                            onOpenMemory = { onOpenSection(HubRoutes.MEMORY) },
-                        )
-                    }
                 }
 
                 items(HUB_GROUPS, key = { it.title }) { group ->
@@ -735,86 +728,102 @@ private data class HubGroup(
  */
 private val HUB_GROUPS = listOf(
     HubGroup(
-        title = "01 · Trí tuệ & Ký ức",
-        subtitle = "Cách Yuna suy nghĩ, ghi nhớ và giao tiếp",
+        title = "Yuna của bạn",
+        subtitle = "Chế độ AI, cách trò chuyện và giọng nói",
         entries = listOf(
             HubEntry(
-                "AI & Mô hình", "Nhà cung cấp, model, API key",
+                "AI & Mô hình", "Chọn chế độ AI, model và tài khoản",
                 AuraIcons.Brain, HubRoutes.MODELS,
             ),
             HubEntry(
-                "Trí nhớ & Tri thức", "Hồi tưởng, hồ sơ, lịch sử",
-                AuraIcons.Memory, HubRoutes.MEMORY,
+                "Cách Yuna trò chuyện", "Xưng hô, độ chi tiết, giọng điệu và emoji",
+                AuraIcons.Face, HubRoutes.PERSONA,
             ),
             HubEntry(
-                "Thị giác", "Nhận diện và phân tích ảnh",
-                AuraIcons.Vision, HubRoutes.VISION,
-            ),
-            HubEntry(
-                "Giọng nói", "Chuyển văn bản thành giọng nói & STT",
+                "Giọng nói", "Gọi Yuna, đọc câu trả lời và wake word",
                 AuraIcons.VolumeUp, HubRoutes.VOICE,
             ),
         ),
     ),
     HubGroup(
-        title = "02 · Hiện diện & Chủ động",
-        subtitle = "Quyền quan sát màn hình và nhắc việc tự động",
+        title = "Ngữ cảnh & Chủ động",
+        subtitle = "Thị giác, quan sát màn hình và nhắc việc tự động",
         entries = listOf(
             HubEntry(
-                "Nhận thức ngữ cảnh", "Quan sát màn hình (theo quyền)",
-                AuraIcons.Vision, HubRoutes.AWARENESS,
+                "Thị giác", "Gửi ảnh và phân tích hình ảnh",
+                AuraIcons.Vision, HubRoutes.VISION,
             ),
             HubEntry(
-                "Chủ động", "Tin nhắn nhắc nhẹ",
+                "Nhận thức ngữ cảnh", "Quan sát màn hình theo quyền Android",
+                AuraIcons.Monitor, HubRoutes.AWARENESS,
+            ),
+            HubEntry(
+                "Chủ động", "Nhắc nhẹ theo lịch và giờ yên lặng",
                 AuraIcons.Bolt, HubRoutes.PROACTIVE,
-            ),
-            HubEntry(
-                "Báo thức Yuna", "Giờ thức dậy & Morning Briefing",
-                AuraIcons.Alarm, HubRoutes.ALARMS,
-            ),
-            HubEntry(
-                "Thông báo", "Tin nhắn đồng hành",
-                AuraIcons.Notifications, HubRoutes.NOTIFICATIONS,
             ),
         ),
     ),
     HubGroup(
-        title = "03 · Công cụ & Bảo mật",
-        subtitle = "Những gì Yuna được phép làm và cần hỏi duyệt",
+        title = "Thiết bị & Thông báo",
+        subtitle = "Thông báo và quyền trên điện thoại",
         entries = listOf(
             HubEntry(
-                "Agent & Công cụ", "Phê duyệt thao tác thiết bị",
-                AuraIcons.Build, HubRoutes.TOOLS,
+                "Thông báo", "Kênh thông báo và quyền hệ thống",
+                AuraIcons.Notifications, HubRoutes.NOTIFICATIONS,
             ),
             HubEntry(
-                "Đồng bộ P4", "Sự kiện phân tán, cursor, outbox",
-                AuraIcons.Sync, HubRoutes.SYNC,
+                "Báo thức Yuna", "Giờ nhắc và lịch lặp trên máy",
+                AuraIcons.Alarm, HubRoutes.ALARMS,
+            ),
+        ),
+    ),
+    HubGroup(
+        title = "Dữ liệu & Quyền riêng tư",
+        subtitle = "Trí nhớ, luồng dữ liệu và quyền công cụ",
+        entries = listOf(
+            HubEntry(
+                "Trí nhớ & Tri thức", "Xem, sửa và quên điều Yuna đang nhớ",
+                AuraIcons.Memory, HubRoutes.MEMORY,
             ),
             HubEntry(
-                "Quyền riêng tư", "Dữ liệu rời thiết bị & bảo mật",
+                "Quyền riêng tư", "Dữ liệu lưu ở đâu và gửi tới đâu theo chế độ AI",
                 AuraIcons.Shield, HubRoutes.PRIVACY,
             ),
             HubEntry(
-                "Chẩn đoán", "Kiểm tra khả năng kết nối",
-                AuraIcons.MonitorHeart, HubRoutes.DIAGNOSTICS,
+                "Yuna được phép làm gì?", "Phê duyệt thao tác thiết bị và công cụ",
+                AuraIcons.Build, HubRoutes.TOOLS,
+            ),
+            HubEntry(
+                "Đồng bộ dữ liệu", "Trạng thái đồng bộ nhiều thiết bị",
+                AuraIcons.Sync, HubRoutes.SYNC,
             ),
         ),
     ),
     HubGroup(
-        title = "04 · Kết nối & Giao diện",
-        subtitle = null,
+        title = "Giao diện",
+        subtitle = "Chế độ sáng/tối và thiết lập chung",
         entries = listOf(
             HubEntry(
-                "Trạng thái Yuna", "Kết nối, provider, phiên bản",
-                AuraIcons.Face, HubRoutes.AURA,
+                "Giao diện & Chung", "Theo hệ thống, sáng/tối và quản lý cài đặt",
+                AuraIcons.Palette, HubRoutes.GENERAL,
+            ),
+        ),
+    ),
+    HubGroup(
+        title = "Nâng cao & Trợ giúp",
+        subtitle = "Máy chủ tùy chọn, trạng thái và chẩn đoán",
+        entries = listOf(
+            HubEntry(
+                "Trạng thái Yuna", "Chế độ đang dùng, khả năng và phiên bản",
+                AuraIcons.Info, HubRoutes.AURA,
             ),
             HubEntry(
-                "Kết nối máy chủ", "Địa chỉ Server URL, token",
+                "Máy chủ tùy chọn (Server Core)", "Địa chỉ Server URL và mã xác thực",
                 AuraIcons.WifiTethering, HubRoutes.CONNECTION,
             ),
             HubEntry(
-                "Giao diện & Chung", "Sáng/Tối, màu hệ thống, nâng cao",
-                AuraIcons.Tune, HubRoutes.GENERAL,
+                "Chẩn đoán kết nối", "Kiểm tra thành phần và bước khắc phục",
+                AuraIcons.MonitorHeart, HubRoutes.DIAGNOSTICS,
             ),
         ),
     ),
@@ -1244,6 +1253,7 @@ object HubRoutes {
     const val HUB = "hub"
     const val AURA = "hub/aura"
     const val MODELS = "hub/models"
+    const val PERSONA = "hub/persona"
     const val AWARENESS = "hub/awareness"
     const val MEMORY = "hub/memory"
     const val PROACTIVE = "hub/proactive"

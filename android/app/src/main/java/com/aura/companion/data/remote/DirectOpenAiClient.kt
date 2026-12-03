@@ -1,8 +1,15 @@
 package com.aura.companion.data.remote
 
 import com.aura.companion.data.chat.Author
+import com.aura.companion.data.chat.ContextMemoryRef
+import com.aura.companion.data.chat.PersonaOverride
+import com.aura.companion.data.chat.PersonaPreferences
+import com.aura.companion.data.chat.SharedContextBuilder
+import com.aura.companion.data.chat.SharedContextSpec
 import com.aura.companion.data.chat.StoredMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -20,16 +27,15 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
  * Direct standalone OpenAI Chat Completions streaming client (zero Render/PC server).
  *
- * Calls `POST /v1/chat/completions` directly from Android using the user's OpenAI API key,
- * defaulting to OpenAI's lowest-cost chat model (`gpt-5-nano`).
+ * Consumes [SharedContextBuilder] for unified persona, memory, summary, and history
+ * budgets, supports multimodal `image_url` payloads on vision-capable models, and
+ * propagates coroutine cancellation straight to OkHttp `Call.cancel()`.
  */
 object DirectOpenAiClient {
 
@@ -78,41 +84,84 @@ object DirectOpenAiClient {
         model: String,
         stream: Boolean = true,
         nowMillis: Long = System.currentTimeMillis(),
+        persona: PersonaPreferences = PersonaPreferences(),
+        perChatOverride: PersonaOverride? = null,
+        summaryText: String? = null,
+        memories: List<ContextMemoryRef> = emptyList(),
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg",
     ): JsonObject {
-        val timeFmt = SimpleDateFormat("EEEE, dd/MM/yyyy HH:mm", Locale("vi", "VN"))
-        val nowText = timeFmt.format(Date(nowMillis))
-        val systemPrompt = buildString {
-            append("Bạn là Yuna — người bạn đồng hành AI thân thiện, tinh tế, ấm áp và tự nhiên của người dùng trên điện thoại. ")
-            append("Xưng hô tự nhiên (em/anh hoặc tớ/cậu theo ngữ cảnh), trả lời trực tiếp, súc tích, không kiểu cách robot, không nói nhảm dài dòng. ")
-            append("Thời gian hiện tại trên thiết bị: $nowText.")
-        }
-
-        val recent = history
-            .filter { !it.failed && it.text.isNotBlank() }
-            .takeLast(10)
+        val built = SharedContextBuilder.build(
+            SharedContextSpec(
+                userMessage = userMessage,
+                recentMessages = history,
+                summaryText = summaryText,
+                memories = memories,
+                persona = persona,
+                perChatOverride = perChatOverride,
+                maxHistoryMessages = 14,
+                maxCharsPerMessage = 1200,
+                totalCharBudget = 20_000,
+                nowMillis = nowMillis,
+            )
+        )
 
         val messages: JsonArray = buildJsonArray {
             add(
                 buildJsonObject {
                     put("role", JsonPrimitive("system"))
-                    put("content", JsonPrimitive(systemPrompt))
+                    put("content", JsonPrimitive(built.systemPrompt))
                 }
             )
-            for (turn in recent) {
+            for (turn in built.includedHistory) {
                 val role = if (turn.author == Author.USER) "user" else "assistant"
                 add(
                     buildJsonObject {
                         put("role", JsonPrimitive(role))
-                        put("content", JsonPrimitive(turn.text.trim().take(1200)))
+                        put("content", JsonPrimitive(turn.text))
                     }
                 )
             }
-            add(
-                buildJsonObject {
-                    put("role", JsonPrimitive("user"))
-                    put("content", JsonPrimitive(userMessage.trim()))
-                }
-            )
+            val cleanImage = imageBase64?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanImage != null) {
+                val mime = imageMimeType.trim().ifBlank { "image/jpeg" }
+                val dataUrl = if (cleanImage.startsWith("data:")) cleanImage else "data:$mime;base64,$cleanImage"
+                add(
+                    buildJsonObject {
+                        put("role", JsonPrimitive("user"))
+                        put(
+                            "content",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", JsonPrimitive("text"))
+                                        put("text", JsonPrimitive(userMessage.trim()))
+                                    }
+                                )
+                                add(
+                                    buildJsonObject {
+                                        put("type", JsonPrimitive("image_url"))
+                                        put(
+                                            "image_url",
+                                            buildJsonObject {
+                                                put("url", JsonPrimitive(dataUrl))
+                                                put("detail", JsonPrimitive("auto"))
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+            } else {
+                add(
+                    buildJsonObject {
+                        put("role", JsonPrimitive("user"))
+                        put("content", JsonPrimitive(userMessage.trim()))
+                    }
+                )
+            }
         }
 
         val resolvedModel = model.trim().ifBlank { DEFAULT_MODEL }
@@ -166,6 +215,12 @@ object DirectOpenAiClient {
         history: List<StoredMessage>,
         baseUrl: String = DEFAULT_BASE_URL,
         httpClient: OkHttpClient = defaultHttpClient,
+        persona: PersonaPreferences = PersonaPreferences(),
+        perChatOverride: PersonaOverride? = null,
+        summaryText: String? = null,
+        memories: List<ContextMemoryRef> = emptyList(),
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg",
         onChunk: (String) -> Unit,
     ): Result<String> = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
@@ -180,6 +235,12 @@ object DirectOpenAiClient {
             history = history,
             model = resolvedModel,
             stream = true,
+            persona = persona,
+            perChatOverride = perChatOverride,
+            summaryText = summaryText,
+            memories = memories,
+            imageBase64 = imageBase64,
+            imageMimeType = imageMimeType,
         )
         val request = Request.Builder()
             .url(baseUrl)
@@ -189,55 +250,77 @@ object DirectOpenAiClient {
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        runCatching {
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body
-                if (!response.isSuccessful) {
-                    val errText = body?.string().orEmpty()
-                    throw IllegalStateException(formatHttpError(response.code, errText, resolvedModel))
-                }
-                if (body == null) {
-                    throw IllegalStateException("OpenAI API trả về phản hồi rỗng.")
-                }
+        val call = httpClient.newCall(request)
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
 
-                val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
-                if (!contentType.contains("text/event-stream")) {
-                    // Handle standard non-streaming JSON fallback gracefully
-                    val raw = body.string()
-                    val parsed = json.parseToJsonElement(raw).jsonObject
-                    val text = parsed["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                        ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
-                        .orEmpty()
-                        .trim()
-                    if (text.isBlank()) throw IllegalStateException("OpenAI API không trả về nội dung.")
-                    onChunk(text)
-                    return@use text
-                }
+        try {
+            runCatching {
+                call.execute().use { response ->
+                    val body = response.body
+                    if (!response.isSuccessful) {
+                        val errText = body?.string().orEmpty()
+                        throw IllegalStateException(formatHttpError(response.code, errText, resolvedModel))
+                    }
+                    if (body == null) {
+                        throw IllegalStateException("OpenAI API trả về phản hồi rỗng.")
+                    }
 
-                val full = StringBuilder()
-                BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data.isEmpty() || data == "[DONE]") break
-                        val delta = runCatching {
-                            val obj = json.parseToJsonElement(data).jsonObject
-                            obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                                ?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
-                        }.getOrNull()
-                        if (!delta.isNullOrEmpty()) {
-                            full.append(delta)
-                            onChunk(delta)
+                    val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
+                    if (!contentType.contains("text/event-stream")) {
+                        val raw = body.string()
+                        val parsed = json.parseToJsonElement(raw).jsonObject
+                        val text = parsed["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                            ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                            .orEmpty()
+                            .trim()
+                        if (text.isBlank()) throw IllegalStateException("OpenAI API không trả về nội dung.")
+                        if (isActive) onChunk(text)
+                        return@use text
+                    }
+
+                    val full = StringBuilder()
+                    var sawDone = false
+                    BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
+                        while (isActive) {
+                            val line = reader.readLine() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val data = line.removePrefix("data:").trim()
+                            if (data.isEmpty()) continue
+                            if (data == "[DONE]") {
+                                sawDone = true
+                                break
+                            }
+                            val delta = runCatching {
+                                val obj = json.parseToJsonElement(data).jsonObject
+                                val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                                if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull != null) {
+                                    sawDone = true
+                                }
+                                choice?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                            }.getOrNull()
+                            if (!delta.isNullOrEmpty() && isActive) {
+                                full.append(delta)
+                                onChunk(delta)
+                            }
                         }
                     }
+                    val resultText = full.toString().trim()
+                    if (!isActive) {
+                        throw kotlinx.coroutines.CancellationException("OpenAI stream cancelled")
+                    }
+                    if (resultText.isBlank()) {
+                        throw IllegalStateException("OpenAI API không trả về nội dung.")
+                    }
+                    if (!sawDone) {
+                        throw IllegalStateException("Luồng phản hồi bị ngắt giữa chừng trước khi hoàn tất.")
+                    }
+                    resultText
                 }
-                val resultText = full.toString().trim()
-                if (resultText.isBlank()) {
-                    throw IllegalStateException("OpenAI API không trả về nội dung.")
-                }
-                resultText
             }
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 }

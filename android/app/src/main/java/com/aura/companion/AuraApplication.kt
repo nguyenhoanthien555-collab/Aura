@@ -8,6 +8,9 @@ import com.aura.companion.accessibility.DeviceActionLifecycle
 import com.aura.companion.accessibility.DeviceActionLimits
 import com.aura.companion.accessibility.FileDeviceActionStateStore
 import com.aura.companion.data.AuraRepository
+import com.aura.companion.data.chat.ConversationStore
+import com.aura.companion.data.chat.SqliteConversationStore
+import com.aura.companion.data.chat.Transcript
 import com.aura.companion.data.chat.TranscriptStore
 import com.aura.companion.data.settings.SettingsStore
 import com.aura.companion.sync.CursorStore
@@ -107,13 +110,25 @@ class AppContainer(application: Application) {
      * avoiding - a restored transcript beside a session the server has never
      * heard of.
      */
-    val transcript: TranscriptStore by lazy { TranscriptStore(application) }
+    private val legacyTranscript: TranscriptStore by lazy { TranscriptStore(application) }
+
+    /**
+     * Authoritative SQLite multi-conversation store with idempotent migration from
+     * [legacyTranscript] (which stays intact as recovery backup). Serves [ConversationStore],
+     * [Transcript], and [SessionStore] as ONE singleton across ChatScreen, FloatingChatService,
+     * LiveDuplexCallActivity, and AuraRepository.
+     */
+    val conversationStore: ConversationStore by lazy {
+        SqliteConversationStore(application, legacyTranscript)
+    }
+
+    val transcript: Transcript get() = conversationStore
 
     val localLlm: com.aura.companion.data.local.LocalLlmManager by lazy {
         com.aura.companion.data.local.LocalLlmManager(application, settings)
     }
 
-    val repository: AuraRepository by lazy { AuraRepository(settings, transcript, localLlm) }
+    val repository: AuraRepository by lazy { AuraRepository(settings, conversationStore, localLlm) }
 
     val syncOutbox: EventOutbox by lazy {
         FileEventOutbox(File(application.filesDir, "sync/outbox"))

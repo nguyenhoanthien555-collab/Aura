@@ -161,6 +161,23 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
             ?: com.aura.companion.BuildConfig.DEFAULT_OPENAI_API_KEY.trim(),
         directOpenAiModel = prefs.getString(KEY_DIRECT_OPENAI_MODEL, DEFAULT_DIRECT_OPENAI_MODEL)
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_DIRECT_OPENAI_MODEL,
+        persona = com.aura.companion.data.chat.PersonaPreferences(
+            userAddress = prefs.getString(KEY_PERSONA_USER_ADDRESS, null)
+                ?.trim()?.takeIf { it.isNotBlank() }
+                ?: com.aura.companion.data.chat.PersonaPreferences.DEFAULT_USER_ADDRESS,
+            selfAddress = prefs.getString(KEY_PERSONA_SELF_ADDRESS, null)
+                ?.trim()?.takeIf { it.isNotBlank() }
+                ?: com.aura.companion.data.chat.PersonaPreferences.DEFAULT_SELF_ADDRESS,
+            detailLevel = com.aura.companion.data.chat.DetailLevel.from(
+                prefs.getString(KEY_PERSONA_DETAIL_LEVEL, null)
+            ),
+            tone = com.aura.companion.data.chat.PersonaTone.from(
+                prefs.getString(KEY_PERSONA_TONE, null)
+            ),
+            emojiLevel = com.aura.companion.data.chat.EmojiLevel.from(
+                prefs.getString(KEY_PERSONA_EMOJI_LEVEL, null)
+            ),
+        ),
     )
 
     /**
@@ -282,6 +299,21 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         _settings.value = read()
     }
 
+    override fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences) {
+        val userAddr = persona.userAddress.trim().take(24)
+            .ifBlank { com.aura.companion.data.chat.PersonaPreferences.DEFAULT_USER_ADDRESS }
+        val selfAddr = persona.selfAddress.trim().take(24)
+            .ifBlank { com.aura.companion.data.chat.PersonaPreferences.DEFAULT_SELF_ADDRESS }
+        prefs.edit()
+            .putString(KEY_PERSONA_USER_ADDRESS, userAddr)
+            .putString(KEY_PERSONA_SELF_ADDRESS, selfAddr)
+            .putString(KEY_PERSONA_DETAIL_LEVEL, persona.detailLevel.stored)
+            .putString(KEY_PERSONA_TONE, persona.tone.stored)
+            .putString(KEY_PERSONA_EMOJI_LEVEL, persona.emojiLevel.stored)
+            .apply()
+        _settings.value = read()
+    }
+
     fun clear() {
         prefs.edit()
             .remove("trusted_core_profiles").remove("trusted_core_id")
@@ -320,6 +352,11 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         private const val KEY_DIRECT_OPENAI_API_KEY = "direct_openai_api_key"
         private const val KEY_DIRECT_OPENAI_MODEL = "direct_openai_model"
         private const val KEY_TOKEN_SEED = "token_seed_v4"
+        private const val KEY_PERSONA_USER_ADDRESS = "persona_user_address"
+        private const val KEY_PERSONA_SELF_ADDRESS = "persona_self_address"
+        private const val KEY_PERSONA_DETAIL_LEVEL = "persona_detail_level"
+        private const val KEY_PERSONA_TONE = "persona_tone"
+        private const val KEY_PERSONA_EMOJI_LEVEL = "persona_emoji_level"
 
         /**
          * Accept what a human would type.
@@ -367,9 +404,9 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
  * reordering this enum later must not silently repaint everyone's app.
  */
 enum class ThemeMode(val stored: String, val label: String) {
-    System("system", "Follow system"),
-    Light("light", "Light"),
-    Dark("dark", "Dark");
+    System("system", "Theo hệ thống"),
+    Light("light", "Sáng"),
+    Dark("dark", "Tối");
 
     companion object {
         fun from(stored: String?): ThemeMode =
@@ -400,6 +437,7 @@ data class AuraSettings(
     val chatgptSessionToken: String = "",
     val directOpenAiApiKey: String = "",
     val directOpenAiModel: String = SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL,
+    val persona: com.aura.companion.data.chat.PersonaPreferences = com.aura.companion.data.chat.PersonaPreferences(),
 ) {
     val isOnDevice: Boolean get() = intelligenceMode == "on_device"
 

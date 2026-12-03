@@ -1,4 +1,30 @@
-# Current Task: Full-Stack ChatGPT Web Upgrade + Direct Gemini Web (1M Context) Built & Signed (`599/599` Tests) (2026-12-03 08:12)
+# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slice R1 Complete (`609/609` Tests), Proceeding to Slice R2 (2026-12-03 10:22)
+
+Active implementation of approved Plan v2 across Slices R1 -> R6 (Functional Pillars F1–F7 + Native Android Mobile UI/UX Redesign UX-01..UX-14):
+
+- **Done — P0 Baseline + Slice R1 (Multi-Conversation Store, Persona/Context, Level-A UX-01/02/04/05/06/07/08)**:
+  - Implemented `SqliteConversationStore` (SQLite WAL + FTS4 + legacy migration + `(conversationId, modeId)` provider bindings), `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, real multimodal `image_url` + cancel-safe SSE in `DirectOpenAiClient`, `Mutex` + `cancelActiveTurn()` in Web bridges, and redesigned `ChatScreen`, `HubScreen`, `AuraSection`, `ModelsSection`, `PrivacySection`, `VoiceSection` (eliminating fake `1ms` ping and Server-Core-only assumptions).
+  - Verified **609/609** JVM unit tests pass on both `standard` and `automation` (`60` suites, `0` failed, `0` skipped) + **63/63** Python baseline memory/persona tests.
+- **Next — Slice R2 (F1 Cross-Conversation Memory + UX-03/UX-09)**:
+  - Explicit remember/correct/forget parser (with ambiguity & secret/hypothetical guards), deterministic working summaries with watermark/invalidation, message-level `"Nhớ điều này"`, Private Chat memory guard, upgraded `MemoryHubViewModel` (honest error/loading/empty states, never masking failures), and natural-language `"Yuna đang nhớ"` `MemorySection`.
+- **Remaining — Slices R3 (F2/F3 Streaming + Natural Voice + LiveDuplexCall redesign), R4 (F4 Persistent AttachmentStore + Crop/Rotate + Follow-up Vision), R5 (F5 Verified Phone Actions + AlarmSection redesign), R6 (F6 Edit/Branch/Regenerate + Remaining Polish + Signed Release APKs/AAB + Live `Yuna_API35` Light/Dark E2E Visual Audit)**.
+
+---
+
+# Previous Task: Mobile UI/UX Audit and Experience Plan v2 — Documentation Complete (2026-12-03)
+
+The user asked to rewrite the existing Markdown plan after narrowing the audit/redesign scope to Android mobile. Updated `docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md` in place: preserved F1–F7 and added sections 18–25 for the audit, 27 existing screenshot links, 14 prioritized findings, visual tokens/Liquid Glass constraints, navigation, per-surface specifications, native Compose technology mapping, phased roadmap and acceptance matrix.
+
+- Documentation only. No app/backend source, dependencies, permissions, build/install or runtime settings changed in this writing task.
+- Existing evidence: `artifacts/ui-audit-20261203/android-*.png`; screenshots were taken during the preceding audit, not regenerated for the Markdown update.
+- Validation: UTF-8, all 34 relative links and internal anchors resolve, all 27 Android PNGs are linked, code fences balanced. Functional tests and profiling were not run for this document-only change.
+- UI UX Pro Max/unslop guidance was read remotely in the audit; neither generator/detector was installed or executed. Do not claim a complete tool-generated audit.
+- Unverified: physical-device behavior, dark/large-font/TalkBack/IME, widget, floating overlay, actual notifications and lock-screen alarm. Screenshot APK/source parity has not been rebuilt/reverified.
+- No implementation is authorized by completion of this document. Continue with the user's next instruction; do not resume older implementation tasks automatically.
+
+---
+
+# Previous Task: Full-Stack ChatGPT Web Upgrade + Direct Gemini Web (1M Context) Built & Signed (`599/599` Tests) (2026-12-03 08:12)
 
 On 2026-12-03 07:43–08:12, diagnosed why logged-in `startup-v2` ChatGPT Web on physical OPPO (`Hey, emberr. Ready to dive in?`) inserted the prompt cleanly into ProseMirror without triggering submit, upgraded the entire WebView bridge stack, and added standalone **Direct Gemini Web (`direct_gemini_web` · `https://gemini.google.com/app` · 1M context · 0 Server / 0 Key)**:
 
@@ -13,7 +39,10 @@ On 2026-12-03 07:43–08:12, diagnosed why logged-in `startup-v2` ChatGPT Web on
 - **Verification**:
   - `node --check` validated both generated bridge scripts (`NODE_JS_SYNTAX_OK_V2`, `NODE_GEMINI_JS_SYNTAX_OK`).
   - `:app:testStandardDebugUnitTest` & `:app:testAutomationDebugUnitTest`: **599/599** pass (`59` files, `0` failed, `0` skipped — includes new Gemini Web + ChatGPT React submit tests in `DirectWebModeTest.kt`).
-  - Signed `app-automation-release.apk` verified via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae21475...`). Laptop battery preserved (`0` running emulator/gradle/llama/adb background processes; `standard` APK/AAB rebuild deferred until user plugs in AC power). Ready to copy & install directly on OPPO `CPH2251`.
+  - Signed `app-automation-release.apk` (`61,172,486` B) verified via `apksigner` (`CN=Yuna Companion`, SHA-256 `dae21475...`).
+  - **Live Runtime Verification on `Yuna_API35` (`emulator-5554`, signed `cad6ca0` APK, `0` crashes)**:
+    - **ChatGPT Web (Window-attached `PassiveBridgeHostLayout` + `OpenAI 429` auto-fallback)**: confirmed `Attached bridge WebView to Activity window host`, single-line unclipped header (`rt_01_launch.png`), and **1,234-char** live Vietnamese reply in **12.3s** + clean `/uc/` pre-reset (`rt_02_chatgpt_reply.png`).
+    - **Gemini Web (`1M Context`, Window-attached)**: confirmed unclipped `GeminiWebLoginDialog` loading `https://gemini.google.com/app` (`rt_03_gemini_dialog.png`), Turn 1 live reply (**218 chars in 6.3s**, `rt_04_gemini_reply.png`), and consecutive Turn 2 live reply (**~5s** with continuous context, `rt_05_gemini_turn2.png`), all with `0` `AndroidRuntime:E` crashes. Emulator & `adb` cleanly shut down afterward (`REMAINING_HEAVY=0`).
 
 ---
 
@@ -1024,3 +1053,10 @@ mixed results for other calls. The later transport phase remains separate.
 Audit only; no application source changed by this audit. Report: `docs/AUDIT_2026-12-03.md` (HEAD b8267e5 plus dirty working tree). Confirmed local default API key embedded in both existing release APK DEX files; no key value logged. Priorities: remove release key seeding, disable release WebView debugging, triage 11 pip-audit flagged packages, repair contract tests/Android CI, harden SSE cancellation and completion, bounded FastAPI upload, explicit Web fallback choice, consistent context/memory.
 
 Verification: default Rust workspace 99 passed / 0 failed / 5 ignored; focused Python 124 passed / 2 failed / 1 skipped. Failures are stale expected route count and chat response keys, not demonstrated auth bypass or duplicate action execution. Broad Python run interrupted at ~29% with 9 failure markers; no complete-suite result. Android blocked by Kotlin build file lock, not a diagnosed source compile error. pip check passed. CodeGraph status fails with missing status column; no rebuild performed. Existing application changes preserved. Logs: `artifacts/audit_20261203_*`. No fixes implemented; pending upgrade work is listed in report.
+
+
+## 2026-12-03 - Detailed experience upgrade plan (planning only)
+
+User explicitly requested a detailed Markdown plan only. Created `docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md` against HEAD `cad6ca0`: all seven experience areas, existing architecture/reuse map, proposed data and adapter contracts, 10 phases, 63 work items, 46 mapped functional requirements and 46 acceptance scenarios, metrics, migration/sync strategy, rollout/rollback and unresolved decisions. Verified section links, referenced source paths, requirement/scenario traceability, Markdown fences and whitespace. CodeGraph status remains unusable (missing status column); no index rebuild.
+
+No application source/config changes, dependency installation, builds, migrations, functional test runs or deployment performed for this planning task. Plan is a review draft, not implementation authorization. Next action: wait for the user to review or explicitly request implementation of a selected slice. Existing project architecture/status is unchanged.

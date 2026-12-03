@@ -23,6 +23,8 @@ import android.widget.FrameLayout
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -59,6 +61,34 @@ object GeminiWebViewBridge {
 
     private var activeCallbacks: StreamCallbacks? = null
     @Volatile private var activeTurnId: String? = null
+    @Volatile private var activeDeferred: CompletableDeferred<Result<String>>? = null
+    private val turnMutex = Mutex()
+
+    /**
+     * Immediately invalidates any in-flight Gemini Web turn so late JS callbacks
+     * cannot corrupt another conversation or resume after cancellation (Plan P1.5 / F2-04).
+     */
+    fun cancelActiveTurn() {
+        val prevTurn = activeTurnId
+        activeTurnId = null
+        activeCallbacks = null
+        activeDeferred?.let { deferred ->
+            if (!deferred.isCompleted) {
+                deferred.complete(Result.failure(kotlinx.coroutines.CancellationException("Gemini Web turn cancelled")))
+            }
+        }
+        activeDeferred = null
+        if (prevTurn != null) {
+            val escaped = JsonPrimitive(prevTurn).toString()
+            mainHandler.post {
+                webView?.evaluateJavascript(
+                    "window.__auraGeminiIntervals && window.__auraGeminiIntervals[$escaped] && " +
+                        "(clearInterval(window.__auraGeminiIntervals[$escaped]), delete window.__auraGeminiIntervals[$escaped]);",
+                    null,
+                )
+            }
+        }
+    }
 
     private class PassiveGeminiHostLayout(context: Context) : FrameLayout(context) {
         override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
@@ -322,8 +352,10 @@ object GeminiWebViewBridge {
     suspend fun streamConversation(
         prompt: String,
         onChunk: (String) -> Unit,
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = turnMutex.withLock {
+        withContext(Dispatchers.IO) {
         val deferredResult = CompletableDeferred<Result<String>>()
+        activeDeferred = deferredResult
         val turnId = UUID.randomUUID().toString()
         val escapedTurnId = JsonPrimitive(turnId).toString()
         Log.i(TAG, "streamConversation called (prompt length: ${prompt.length})")
@@ -444,6 +476,7 @@ object GeminiWebViewBridge {
                 if (activeTurnId == turnId) {
                     activeTurnId = null
                     activeCallbacks = null
+                    activeDeferred = null
                 }
                 val finalUrl = wv?.url.orEmpty()
                 if (wv != null && (!succeeded || !finalUrl.contains("gemini.google.com"))) {
@@ -452,6 +485,7 @@ object GeminiWebViewBridge {
                     wv.loadUrl(GEMINI_URL)
                 }
             }
+        }
         }
     }
 

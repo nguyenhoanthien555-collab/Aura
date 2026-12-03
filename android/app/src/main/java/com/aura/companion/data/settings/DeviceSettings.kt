@@ -44,4 +44,6 @@ interface DeviceSettings : SettingsProvider {
     fun setDirectOpenAiApiKey(apiKey: String)
 
     fun setDirectOpenAiModel(model: String)
+
+    fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences)
 }

@@ -2,11 +2,11 @@ package com.aura.companion.ui.hub
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import com.aura.companion.ui.theme.AuraIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.aura.companion.BuildConfig
+import com.aura.companion.data.chat.ModeCapabilities
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.NavigationRow
 import com.aura.companion.ui.components.NoticeCard
@@ -15,33 +15,10 @@ import com.aura.companion.ui.components.SettingsSection
 import com.aura.companion.ui.components.StatusRow
 import com.aura.companion.ui.components.StatusTone
 import com.aura.companion.ui.components.ToggleRow
+import com.aura.companion.ui.theme.AuraIcons
 
 /**
- * Settings → Privacy.
- *
- * WHAT THIS SCREEN IS FOR
- * -----------------------
- * One place that answers "what does Aura know about me, and how did it
- * get there". The two switches at the top are the only two things in this
- * app that cause data to leave the phone, so they belong on the privacy
- * screen even though Awareness also has them - they write the same
- * [com.aura.companion.data.settings.SettingsStore], so there is one value
- * and two ways to reach it, not two settings that can disagree.
- *
- * Everything below the switches is a fact, and the facts are checked
- * rather than reassuring. The transport row reads the actual scheme of
- * the saved URL; the key-storage row reads what the server said about its
- * own ability to persist a key.
- *
- * WHAT IS DELIBERATELY MISSING
- * ----------------------------
- * There is no "delete everything Yuna remembers" button, because there is
- * no endpoint behind it. `DELETE /api/sessions/{id}` exists but, as
- * `server/session.py` says itself, a session is metadata only - the
- * conversation lives in `memory/`, so a button wired to it would report
- * success having erased nothing. That is the fake control this phase
- * forbids, so the screen says plainly where the data is instead, and the
- * actions that do exist link to the screen that owns them.
+ * Settings → Quyền riêng tư (UX-04: honest data flow & local/remote storage per active AI mode).
  */
 @Composable
 fun PrivacySection(
@@ -51,12 +28,15 @@ fun PrivacySection(
     onBack: () -> Unit,
 ) {
     val device = state.device
-
     val server = state.server
+    val caps = ModeCapabilities.resolve(
+        settings = device,
+        accessibilityAutomationBuild = BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION,
+    )
 
     HubSection(
-        title = "Privacy",
-        subtitle = "What leaves this phone, and what Yuna keeps",
+        title = "Quyền riêng tư",
+        subtitle = "Dữ liệu lưu trên máy và nơi tin nhắn được gửi tới",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -67,13 +47,77 @@ fun PrivacySection(
         val standardLockedReason = if (accessibilitySupported) null else "Đã tắt trong bản Standard (Play Protect)"
 
         SettingsSection(
-            title = "What this phone sends",
-            subtitle = "Stored on the phone. Nothing here is sent to Yuna.",
+            title = "Luồng dữ liệu của chế độ đang dùng",
+            subtitle = "Phụ thuộc chế độ AI hiện tại (${caps.displayName})",
         ) {
+            StatusRow(
+                title = "Đích nhận tin nhắn",
+                value = caps.dataDestinationLabel,
+                subtitle = caps.dataDestinationDetail,
+                icon = AuraIcons.Cloud,
+                tone = if (!caps.requiresNetwork) StatusTone.Good else StatusTone.Neutral,
+            )
 
+            RowDivider()
+
+            val encryptedInTransit = when {
+                !caps.requiresNetwork -> true
+                caps.isStandalone -> true
+                else -> device.isSecure
+            }
+            StatusRow(
+                title = "Bảo mật đường truyền",
+                value = when {
+                    !caps.requiresNetwork -> "Ngoại tuyến"
+                    encryptedInTransit -> "HTTPS"
+                    device.serverUrl.isBlank() -> "Chưa cấu hình"
+                    else -> "HTTP (không mã hóa)"
+                },
+                subtitle = when {
+                    !caps.requiresNetwork -> "Xử lý ngay trên điện thoại, không gửi qua mạng"
+                    encryptedInTransit -> "Mã hóa đầu cuối trong quá trình truyền tải"
+                    device.serverUrl.isBlank() -> "Chưa có địa chỉ máy chủ"
+                    else -> "Kết nối nội bộ không mã hóa; chỉ nên dùng trong mạng riêng"
+                },
+                icon = AuraIcons.Lock,
+                tone = when {
+                    !caps.requiresNetwork || encryptedInTransit -> StatusTone.Good
+                    device.serverUrl.isBlank() -> StatusTone.Neutral
+                    else -> StatusTone.Warning
+                },
+            )
+        }
+
+        SettingsSection(
+            title = "Lưu trữ trên điện thoại này",
+            subtitle = "Lịch sử hội thoại, trí nhớ cục bộ và khóa cấu hình",
+        ) {
+            StatusRow(
+                title = "Lịch sử hội thoại & trí nhớ cục bộ",
+                value = "Lưu trên máy",
+                subtitle = "Lưu trong cơ sở dữ liệu cục bộ của ứng dụng; bạn có thể xóa từng cuộc trò chuyện hoặc từng mục trí nhớ",
+                icon = AuraIcons.ChatBubble,
+                tone = StatusTone.Good,
+            )
+
+            RowDivider()
+
+            StatusRow(
+                title = "API key & mã xác thực",
+                value = "Mã hóa Keystore",
+                subtitle = "Lưu trong EncryptedSharedPreferences trên điện thoại, không đưa vào log",
+                icon = AuraIcons.Key,
+                tone = StatusTone.Good,
+            )
+        }
+
+        SettingsSection(
+            title = "Quan sát màn hình & ảnh chụp",
+            subtitle = "Chỉ hoạt động khi bạn bật và cấp quyền Android",
+        ) {
             ToggleRow(
-                title = "Screen text",
-                subtitle = "What is on screen, as text, so Yuna has context",
+                title = "Đọc ngữ cảnh màn hình",
+                subtitle = "Đọc văn bản trên ứng dụng đang mở để hỗ trợ ngữ cảnh",
                 icon = AuraIcons.Vision,
                 checked = accessibilitySupported && device.screenObservationEnabled,
                 enabled = accessibilitySupported,
@@ -84,148 +128,64 @@ fun PrivacySection(
             RowDivider()
 
             ToggleRow(
-                title = "Screenshots",
-                subtitle = "The image itself, not just the text",
+                title = "Gửi ảnh chụp màn hình",
+                subtitle = "Cho phép gửi ảnh màn hình khi có yêu cầu hoặc khi bật quan sát",
                 icon = AuraIcons.Camera,
                 checked = accessibilitySupported && device.uploadScreenshots,
                 enabled = accessibilitySupported && device.screenObservationEnabled,
                 lockedReason = standardLockedReason ?: if (device.screenObservationEnabled) {
                     null
                 } else {
-                    "Screen text is off, so nothing is sent at all"
+                    "Cần bật đọc ngữ cảnh màn hình trước"
                 },
                 onCheckedChange = viewModel::setUploadScreenshots,
             )
         }
 
-        if (device.screenObservationEnabled) {
-            Spacer(Modifier.height(12.dp))
-            NoticeCard(
-                text = if (device.uploadScreenshots) {
-                    "Yuna receives both the text on your screen and the images " +
-                        "themselves, while the app you are using is in the " +
-                        "foreground. Turning either switch off stops it at once."
-                } else {
-                    "Yuna receives the text on your screen while the app you are " +
-                        "using is in the foreground. No images are sent."
-                },
-                tone = StatusTone.Neutral,
-            )
+        if (!caps.isStandalone || state.connected) {
+            SettingsSection(
+                title = "Dữ liệu trên Server Core",
+                subtitle = "Chỉ áp dụng khi kết nối máy chủ Yuna riêng",
+            ) {
+                StatusRow(
+                    title = "Khóa API trên máy chủ",
+                    value = when {
+                        !state.settingsAvailable -> "Chưa xác định"
+                        server.keysPersistent -> "Lưu có mã hóa"
+                        else -> "Chỉ trong bộ nhớ tạm"
+                    },
+                    subtitle = when {
+                        !state.settingsAvailable -> "Chưa đọc được thông tin từ máy chủ"
+                        server.keysPersistent -> "Mã hóa tại máy chủ, không gửi ngược về điện thoại"
+                        else -> server.keyStorageNote.ifBlank { "Khóa sẽ mất khi máy chủ khởi động lại" }
+                    },
+                    icon = AuraIcons.Key,
+                    tone = when {
+                        !state.settingsAvailable -> StatusTone.Neutral
+                        server.keysPersistent -> StatusTone.Good
+                        else -> StatusTone.Warning
+                    },
+                )
+
+                RowDivider()
+
+                StatusRow(
+                    title = "Trí nhớ trên máy chủ",
+                    value = if (!state.settingsAvailable) "Chưa xác định" else if (server.config.memory.pipeline) "Đang bật" else "Đang tắt",
+                    subtitle = "Quản lý và xóa trực tiếp tại tab Trí nhớ hoặc trên máy chủ",
+                    icon = AuraIcons.Memory,
+                    tone = if (state.settingsAvailable && server.config.memory.pipeline) StatusTone.Good else StatusTone.Neutral,
+                )
+            }
         }
 
         SettingsSection(
-            title = "How it travels",
-            subtitle = "Between this phone and your Yuna",
+            title = "Quản lý nhanh",
+            subtitle = "Mở đúng nơi quản lý từng loại dữ liệu",
         ) {
-
-            StatusRow(
-                title = "Encryption",
-                value = if (device.isSecure) "HTTPS" else "HTTP",
-                subtitle = if (device.isSecure) {
-                    "Encrypted in transit"
-                } else {
-                    "Not encrypted - anything on the path can read it"
-                },
-                icon = AuraIcons.Lock,
-                tone = when {
-                    !device.isConfigured -> StatusTone.Neutral
-                    device.isSecure -> StatusTone.Good
-                    else -> StatusTone.Warning
-                },
-            )
-
-            RowDivider()
-
-            StatusRow(
-                title = "Destination",
-                value = if (device.isConfigured) "Your server" else "None",
-                subtitle = device.serverUrl.ifBlank {
-                    "No server address, so nothing is sent anywhere"
-                },
-                icon = AuraIcons.Cloud,
-            )
-        }
-
-        SettingsSection(
-            title = "Kept on this phone",
-            subtitle = "In Android's encrypted preferences, backed by the keystore",
-        ) {
-
-            StatusRow(
-                title = "Server address and token",
-                value = "Encrypted",
-                subtitle = "Removed when you disconnect",
-                icon = AuraIcons.DeviceMobile,
-                tone = StatusTone.Good,
-            )
-
-            RowDivider()
-
-            // Worth stating because people assume the opposite: the chat
-            // list is state in memory, not a database. Nothing survives the
-            // app being killed except the eight preference keys.
-            StatusRow(
-                title = "Your conversation",
-                value = "Not stored here",
-                subtitle = "Messages live on the Yuna server, not in this app",
-                icon = AuraIcons.ChatBubble,
-            )
-        }
-
-        SettingsSection(
-            title = "Kept on the server",
-            subtitle = "Where Yuna runs, not on this phone",
-        ) {
-
-            StatusRow(
-                title = "API keys",
-                value = when {
-                    !state.settingsAvailable -> "Unknown"
-                    server.keysPersistent -> "Stored encrypted"
-                    else -> "Until restart only"
-                },
-                subtitle = when {
-                    !state.settingsAvailable ->
-                        "This server did not report how it stores keys"
-                    server.keysPersistent ->
-                        "Encrypted on the server. Never sent back to this phone."
-                    else -> server.keyStorageNote.ifBlank {
-                        "The server has no secret to encrypt them with, so keys " +
-                            "are held in memory only."
-                    }
-                },
-                icon = AuraIcons.Key,
-                tone = when {
-                    !state.settingsAvailable -> StatusTone.Neutral
-                    server.keysPersistent -> StatusTone.Good
-                    else -> StatusTone.Warning
-                },
-            )
-
-            RowDivider()
-
-            StatusRow(
-                title = "What Yuna remembers",
-                value = if (server.config.memory.pipeline) "On" else "Off",
-                subtitle = "Conversations and what it has learned about you, " +
-                    "held where Yuna is deployed",
-                icon = AuraIcons.Memory,
-                tone = if (server.config.memory.pipeline) {
-                    StatusTone.Good
-                } else {
-                    StatusTone.Neutral
-                },
-            )
-        }
-
-        SettingsSection(
-            title = "Change or remove",
-            subtitle = "Each of these lives on the screen that owns it",
-        ) {
-
             NavigationRow(
-                title = "API keys",
-                subtitle = "Replace or delete a stored key",
+                title = "Chế độ AI & API Key",
+                subtitle = "Đổi đích gửi dữ liệu hoặc cập nhật khóa",
                 icon = AuraIcons.Key,
                 onClick = { onOpenSection(HubRoutes.MODELS) },
             )
@@ -233,8 +193,8 @@ fun PrivacySection(
             RowDivider()
 
             NavigationRow(
-                title = "Memory",
-                subtitle = "Turn recall and the profile off",
+                title = "Trí nhớ của Yuna",
+                subtitle = "Xem, sửa hoặc quên những điều đã lưu",
                 icon = AuraIcons.Memory,
                 onClick = { onOpenSection(HubRoutes.MEMORY) },
             )
@@ -242,29 +202,17 @@ fun PrivacySection(
             RowDivider()
 
             NavigationRow(
-                title = "Disconnect",
-                subtitle = "Erase the address and token from this phone",
+                title = "Kết nối máy chủ tùy chọn",
+                subtitle = "Sửa hoặc ngắt địa chỉ và token Server Core",
                 icon = AuraIcons.DeviceMobile,
                 onClick = { onOpenSection(HubRoutes.CONNECTION) },
             )
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        NoticeCard(
-            text = "Turning memory off stops Yuna learning anything new, but it " +
-                "does not erase what it already has - no part of Yuna exposes a " +
-                "way to do that over the network, so this app cannot offer one. " +
-                "It is deleted where Yuna is deployed.",
-            tone = StatusTone.Neutral,
-        )
-
-        if (device.isConfigured && !device.isSecure) {
+        if (!caps.isStandalone && device.serverUrl.isNotBlank() && !device.isSecure) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "This connection is plain HTTP. Your token, your messages " +
-                    "and anything read from your screen travel unencrypted. Use " +
-                    "HTTPS for anything beyond your own network.",
+                text = "Kết nối tới Server Core đang dùng HTTP thường. Hãy chuyển sang HTTPS nếu kết nối qua Internet công cộng.",
                 tone = StatusTone.Warning,
             )
         }

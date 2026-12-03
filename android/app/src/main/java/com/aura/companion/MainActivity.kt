@@ -34,6 +34,7 @@ import com.aura.companion.ui.hub.MemoryHubViewModel
 import com.aura.companion.ui.hub.MemorySection
 import com.aura.companion.ui.hub.ModelsSection
 import com.aura.companion.ui.hub.NotificationsSection
+import com.aura.companion.ui.hub.PersonaSection
 import com.aura.companion.ui.hub.PrivacySection
 import com.aura.companion.ui.hub.ProactiveSection
 import com.aura.companion.ui.hub.SyncSection
@@ -169,6 +170,8 @@ class MainActivity : ComponentActivity() {
                             viewModel = chatViewModel,
                             onOpenSettings = { navController.navigate(HubRoutes.HUB) },
                             onOpenAlarms = { navController.navigate(HubRoutes.ALARMS) },
+                            onOpenPersona = { navController.navigate(HubRoutes.PERSONA) },
+                            onOpenModels = { navController.navigate(HubRoutes.MODELS) },
                             bottomBar = {
                                 AuraCyberDock(
                                     currentRoute = ROUTE_CHAT,
@@ -216,6 +219,10 @@ class MainActivity : ComponentActivity() {
 
                     composable(HubRoutes.MODELS) {
                         ModelsSection(hubState, hubViewModel, back)
+                    }
+
+                    composable(HubRoutes.PERSONA) {
+                        PersonaSection(hubState, hubViewModel, back)
                     }
 
                     composable(HubRoutes.AWARENESS) {

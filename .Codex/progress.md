@@ -1,5 +1,21 @@
 # Progress
 
+## 2026-12-03 10:22 — Plan v2 Slice R1 Complete: Multi-Conversation SQLite Store, Shared Persona/Context & Level-A UX Fixes (`609/609` Tests)
+
+- **Durable Multi-Conversation Architecture (`ConversationModels.kt`, `ConversationStore.kt`, `SqliteConversationStore.kt`, `InMemoryConversationStore.kt`, `AuraApplication.kt`)**:
+  - Replaced single-transcript storage with SQLite WAL + FTS4 (`conversations`, `messages`, `messages_fts`, `provider_bindings`, `summaries`, `memory_items`, `attachments`, `meta`) with diacritic-tolerant Vietnamese search (`VietnameseTextNormalizer`), idempotent transactional migration from legacy `TranscriptStore`, pin/rename/archive/private-chat/scoped-delete, and separated `(conversationId, modeId) -> providerSessionId` bindings.
+- **Verified Capability Matrix, Unified Persona & Honest Multimodal/SSE Contracts (`ModeCapabilities.kt`, `PersonaPreferences.kt`, `SharedContextBuilder.kt`, `DirectOpenAiClient.kt`, `DirectWebPromptBuilder.kt`, `ChatGPTWebViewBridge.kt`, `GeminiWebViewBridge.kt`, `AuraRepository.kt`, `SettingsStore.kt`)**:
+  - Added single source of truth `ModeCapabilities`, unified `PersonaPreferences` + `SharedContextBuilder`, genuine multimodal `image_url` encoding + coroutine-to-OkHttp cancellation + strict SSE terminator validation in `DirectOpenAiClient`, `Mutex` turn serialization + `cancelActiveTurn()` in both WebView bridges, pre-send non-vision image blocking (preserving draft + attachment), and fixed `AuraRepository.adopt()` cross-mode session overwrite.
+- **Level-A Mobile UI/UX Redesign (`ChatScreen.kt`, `ChatViewModel.kt`, `ChatUiState.kt`, `ChatComponents.kt`, `AuraCyberCore.kt`, `ConversationHistorySheet.kt`, `AiModePickerSheet.kt`, `HubScreen.kt`, `HubViewModel.kt`, `PersonaSection.kt`, `AuraSection.kt`, `ModelsSection.kt`, `PrivacySection.kt`, `VoiceSection.kt`, `MainActivity.kt`)**:
+  - Fixed **UX-01** (active mode vs optional Server Core in `AuraSection`), **UX-02** (removed all fake `pingMs = 1L` telemetry), **UX-04** (truthful per-mode data destinations in `PrivacySection`), **UX-05** (honest phone-side voice copy in `VoiceSection`), **UX-06** (clean grounded Chat header + clickable `AiModePickerSheet` + History button opening `ConversationHistorySheet`, moved `DualDeviceTelemetrySheet` into overflow menu), **UX-07** (removed duplicate `CompanionThoughtSparksSection` & regrouped Hub into 6 user-centered sections), **UX-08** (mode-aware progressive disclosure in `ModelsSection`), and added `"Cách Yuna trò chuyện"` (`PersonaSection`).
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **609/609** pass (`60` suites, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **609/609** pass (`60` suites, `0` fail/error/skip — includes 10 new R1 tests in `MultiConversationAndPersonaTest.kt`).
+  - Baseline Python suite: `tests/test_memory_integration.py` + `tests/test_persona.py` (**63/63** passed).
+
+## 2026-12-03 — Yuna Mobile Experience Plan v2 Updated (Documentation Only)
+
+Revised `docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md` at the user's request. Scoped the plan to native Android, preserved F1–F7, removed the earlier exclusion of full Android UI redesign, and added sections 18–25: screenshot inventory, 14 prioritized findings, visual/navigation guidance, per-surface designs, Compose equivalents for proposed React libraries, UI UX Pro Max/unslop limitations, phased roadmap and acceptance criteria. Linked all 27 existing Android screenshots and explicitly recorded unverified external surfaces and accessibility/device scenarios. Validated all 34 relative links, internal anchors, UTF-8 and balanced code fences. No implementation, package/skill install, app settings/permissions, build or functional tests performed in this document-writing task; architecture unchanged.
+
 ## 2026-12-03 08:12 — Full-Stack ChatGPT Web Upgrade & Direct Gemini Web (1M Context) Built (`599/599` Tests)
 
 - **ChatGPT Web `startup-v2` Deep Upgrade (`ChatGPTWebViewBridge.kt`, `MainActivity.kt`, `proguard-rules.pro`, `ChatComponents.kt`, `ChatScreen.kt`)**:
@@ -3704,3 +3720,10 @@ accepted.
 Audit only; no application source changed by this audit. Report: `docs/AUDIT_2026-12-03.md` (HEAD b8267e5 plus dirty working tree). Confirmed local default API key embedded in both existing release APK DEX files; no key value logged. Priorities: remove release key seeding, disable release WebView debugging, triage 11 pip-audit flagged packages, repair contract tests/Android CI, harden SSE cancellation and completion, bounded FastAPI upload, explicit Web fallback choice, consistent context/memory.
 
 Verification: default Rust workspace 99 passed / 0 failed / 5 ignored; focused Python 124 passed / 2 failed / 1 skipped. Failures are stale expected route count and chat response keys, not demonstrated auth bypass or duplicate action execution. Broad Python run interrupted at ~29% with 9 failure markers; no complete-suite result. Android blocked by Kotlin build file lock, not a diagnosed source compile error. pip check passed. CodeGraph status fails with missing status column; no rebuild performed. Existing application changes preserved. Logs: `artifacts/audit_20261203_*`. No fixes implemented; pending upgrade work is listed in report.
+
+
+## 2026-12-03 - Detailed experience upgrade plan (planning only)
+
+User explicitly requested a detailed Markdown plan only. Created `docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md` against HEAD `cad6ca0`: all seven experience areas, existing architecture/reuse map, proposed data and adapter contracts, 10 phases, 63 work items, 46 mapped functional requirements and 46 acceptance scenarios, metrics, migration/sync strategy, rollout/rollback and unresolved decisions. Verified section links, referenced source paths, requirement/scenario traceability, Markdown fences and whitespace. CodeGraph status remains unusable (missing status column); no index rebuild.
+
+No application source/config changes, dependency installation, builds, migrations, functional test runs or deployment performed for this planning task. Plan is a review draft, not implementation authorization. Next action: wait for the user to review or explicitly request implementation of a selected slice. Existing project architecture/status is unchanged.

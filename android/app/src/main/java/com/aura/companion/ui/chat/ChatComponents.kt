@@ -238,6 +238,16 @@ fun MessageBubble(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (message.interrupted) {
+                        Text(
+                            text = "Phản hồi bị gián đoạn",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (message.verified == true) {
                         val verifiedTint = if (fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.tertiary
                         Icon(

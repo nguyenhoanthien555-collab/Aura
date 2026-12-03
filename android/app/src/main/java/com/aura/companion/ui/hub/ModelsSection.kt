@@ -36,6 +36,7 @@ import com.aura.companion.ui.components.ApiKeyField
 import com.aura.companion.ui.components.ChatGptWebLoginDialog
 import com.aura.companion.ui.components.ChoiceDialog
 import com.aura.companion.ui.components.DirectOpenAiKeyDialog
+import com.aura.companion.ui.components.ExpandableSection
 import com.aura.companion.ui.components.GeminiWebLoginDialog
 import com.aura.companion.ui.components.NoticeCard
 import com.aura.companion.ui.components.ProviderCard
@@ -183,7 +184,12 @@ fun ModelsSection(
             }
         }
 
-        SettingsSection(title = "AI Độc lập (0 Server)") {
+        var showOtherModes by remember { mutableStateOf(false) }
+
+        SettingsSection(
+            title = "Chế độ AI đang dùng",
+            subtitle = "Chọn chế độ trước — chỉ cấu hình phần liên quan",
+        ) {
 
             SelectRow(
                 title = "Chế độ AI",
@@ -195,11 +201,11 @@ fun ModelsSection(
                     else -> "Server Core"
                 },
                 subtitle = when {
-                    isDirectOpenAi -> "Gọi thẳng api.openai.com (${state.device.directOpenAiModel}) · tự fallback Web khi hết credit"
-                    isDirectGeminiWeb -> "Chạy thẳng Gemini Web (ngữ cảnh lớn 1M token) — 0 Render, 0 Key"
-                    isDirectWeb -> "Chạy thẳng ChatGPT Web trên điện thoại — không cần Render, không key"
-                    isOnDevice -> "Tự host offline bằng llama.cpp + file .gguf"
-                    else -> "Kết nối tới Rust/Python Core server"
+                    isDirectOpenAi -> "Gọi trực tiếp api.openai.com (${state.device.directOpenAiModel}); tự dự phòng ChatGPT Web nếu hết credit (khi không gửi ảnh)"
+                    isDirectGeminiWeb -> "Dùng tài khoản Google trên Gemini Web trong trình duyệt tích hợp"
+                    isDirectWeb -> "Dùng tài khoản ChatGPT trên trình duyệt tích hợp"
+                    isOnDevice -> "Chạy ngoại tuyến bằng llama.cpp và tệp .gguf trên máy"
+                    else -> "Kết nối tới máy chủ Yuna (PC / Cloud)"
                 },
                 icon = AuraIcons.Bolt,
                 onClick = { picking = Picker.IntelligenceMode },
@@ -207,82 +213,150 @@ fun ModelsSection(
 
             RowDivider()
 
-            SelectRow(
-                title = "OpenAI API Key (0 Server)",
-                value = DirectOpenAiClient.maskApiKey(state.device.directOpenAiApiKey),
-                subtitle = "Chạm để nhập / đổi API key GPT (lưu mã hóa trên máy, model mặc định: ${state.device.directOpenAiModel})",
-                icon = AuraIcons.Key,
-                onClick = { showDirectOpenAiDialog = true },
-            )
+            when {
+                isDirectOpenAi -> {
+                    SelectRow(
+                        title = "OpenAI API Key",
+                        value = DirectOpenAiClient.maskApiKey(state.device.directOpenAiApiKey),
+                        subtitle = "Lưu mã hóa trên máy, không gửi tới máy chủ trung gian",
+                        icon = AuraIcons.Key,
+                        onClick = { showDirectOpenAiDialog = true },
+                    )
+                    RowDivider()
+                    SelectRow(
+                        title = "Model OpenAI",
+                        value = state.device.directOpenAiModel,
+                        subtitle = "Chạm để đổi model (mặc định gpt-5-nano; hỗ trợ gửi ảnh trên dòng gpt-5 / gpt-4o)",
+                        icon = AuraIcons.ChatGPT,
+                        onClick = { picking = Picker.DirectOpenAiModel },
+                    )
+                }
 
-            RowDivider()
+                isDirectGeminiWeb -> {
+                    SelectRow(
+                        title = "Tài khoản Gemini Web",
+                        value = if (hasGeminiSession) "Đã có phiên" else "Chưa đăng nhập",
+                        subtitle = "Mở trình duyệt tích hợp để đăng nhập Google hoặc kiểm tra phiên hiện tại",
+                        icon = AuraIcons.Gemini,
+                        onClick = { showGeminiLoginDialog = true },
+                    )
+                }
 
-            SelectRow(
-                title = "Model OpenAI trực tiếp",
-                value = state.device.directOpenAiModel,
-                subtitle = "Mặc định dùng model rẻ nhất (gpt-5-nano · chạm để đổi model khác)",
-                icon = AuraIcons.ChatGPT,
-                onClick = { picking = Picker.DirectOpenAiModel },
-            )
+                isDirectWeb -> {
+                    SelectRow(
+                        title = "Tài khoản ChatGPT Web",
+                        value = if (hasWebSession) "Đã có phiên" else "Chưa đăng nhập",
+                        subtitle = "Mở trình duyệt tích hợp để đăng nhập ChatGPT hoặc làm mới phiên",
+                        icon = AuraIcons.ChatGPT,
+                        onClick = { showWebLoginDialog = true },
+                    )
+                }
 
-            RowDivider()
+                isOnDevice -> {
+                    SelectRow(
+                        title = "Mô hình On-Device (.gguf)",
+                        value = when {
+                            importingModel -> "Đang chép..."
+                            modelExists -> "Đã nạp"
+                            else -> "Chọn .gguf"
+                        },
+                        subtitle = modelImportMessage ?: if (modelExists) {
+                            "${resolvedModel?.name} ($modelSizeMb MB) · Chạm để thay tệp qua bộ chọn Android"
+                        } else {
+                            "Chạm để chọn tệp mô hình .gguf từ máy qua trình chọn tệp Android (SAF)"
+                        },
+                        icon = AuraIcons.Tune,
+                        onClick = {
+                            if (!importingModel) {
+                                pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                            }
+                        },
+                    )
+                    RowDivider()
+                    ToggleRow(
+                        title = "Cho phép Cloud Fallback",
+                        subtitle = "Dự phòng sang máy chủ khi cần xử lý tác vụ nặng",
+                        checked = state.device.allowCloudFallback,
+                        onCheckedChange = { viewModel.setAllowCloudFallback(it) },
+                        icon = AuraIcons.Cloud,
+                    )
+                }
 
-            SelectRow(
-                title = "Gemini Web trực tiếp (1M)",
-                value = if (hasGeminiSession) "Đã có phiên" else "Mở Web",
-                subtitle = "Đăng nhập Google vào Gemini Web — cửa sổ ngữ cảnh lớn 1M token, 0 Key",
-                icon = AuraIcons.Cloud,
-                onClick = { showGeminiLoginDialog = true },
-            )
+                else -> {
+                    SelectRow(
+                        title = "Trạng thái Server Core",
+                        value = if (state.connected) "Đã kết nối" else "Chưa kết nối",
+                        subtitle = "Cấu hình provider, model và chuỗi dự phòng ở các mục bên dưới",
+                        icon = AuraIcons.Server,
+                        onClick = { viewModel.refresh() },
+                    )
+                }
+            }
+        }
 
-            RowDivider()
+        Spacer(Modifier.height(8.dp))
 
-            SelectRow(
-                title = "ChatGPT Web trực tiếp",
-                value = if (hasWebSession) "Đã có phiên" else "Mở Web",
-                subtitle = "Đăng nhập ChatGPT Free trong WebView để dùng khi không dùng API key",
-                icon = AuraIcons.ChatGPT,
-                onClick = { showWebLoginDialog = true },
-            )
-
-            RowDivider()
-
-            ToggleRow(
-                title = "Cho phép Cloud Fallback",
-                subtitle = "Dự phòng cloud model khi cần xử lý tác vụ phức tạp",
-                checked = state.device.allowCloudFallback,
-                onCheckedChange = { viewModel.setAllowCloudFallback(it) },
-                icon = AuraIcons.Cloud,
-            )
-
-            RowDivider()
-
-            SelectRow(
-                title = "Mô hình On-Device",
-                value = when {
-                    importingModel -> "Đang chép..."
-                    modelExists -> "Aura-VL-2B"
-                    else -> "Chọn .gguf"
-                },
-                subtitle = modelImportMessage ?: if (modelExists) {
-                    "${resolvedModel?.name} ($modelSizeMb MB) · Chạm để thay tệp qua SAF"
-                } else {
-                    "Chạm để chọn file Aura-VL-2B-Q8_0.gguf qua trình chọn tệp Android (SAF)"
-                },
-                icon = AuraIcons.Tune,
-                onClick = {
-                    if (!importingModel) {
-                        pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
-                    }
-                },
-            )
+        ExpandableSection(
+            title = "Cấu hình các chế độ khác",
+            subtitle = "Quản lý sẵn tài khoản Web, API key hoặc tệp .gguf mà không cần đổi chế độ ngay",
+            expanded = showOtherModes,
+            onExpandedChange = { showOtherModes = it },
+        ) {
+            if (!isDirectOpenAi) {
+                SelectRow(
+                    title = "OpenAI API Key & Model",
+                    value = DirectOpenAiClient.maskApiKey(state.device.directOpenAiApiKey),
+                    subtitle = "Model đã chọn: ${state.device.directOpenAiModel}",
+                    icon = AuraIcons.Key,
+                    onClick = { showDirectOpenAiDialog = true },
+                )
+                RowDivider()
+            }
+            if (!isDirectGeminiWeb) {
+                SelectRow(
+                    title = "Gemini Web",
+                    value = if (hasGeminiSession) "Đã có phiên" else "Mở Web",
+                    subtitle = "Đăng nhập Google vào Gemini Web",
+                    icon = AuraIcons.Gemini,
+                    onClick = { showGeminiLoginDialog = true },
+                )
+                RowDivider()
+            }
+            if (!isDirectWeb) {
+                SelectRow(
+                    title = "ChatGPT Web",
+                    value = if (hasWebSession) "Đã có phiên" else "Mở Web",
+                    subtitle = "Đăng nhập tài khoản ChatGPT trong WebView",
+                    icon = AuraIcons.ChatGPT,
+                    onClick = { showWebLoginDialog = true },
+                )
+                RowDivider()
+            }
+            if (!isOnDevice) {
+                SelectRow(
+                    title = "Mô hình On-Device (.gguf)",
+                    value = when {
+                        importingModel -> "Đang chép..."
+                        modelExists -> "Đã nạp ($modelSizeMb MB)"
+                        else -> "Chọn .gguf"
+                    },
+                    subtitle = modelImportMessage ?: "Chọn tệp .gguf qua bộ chọn tệp Android (SAF)",
+                    icon = AuraIcons.Tune,
+                    onClick = {
+                        if (!importingModel) {
+                            pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        }
+                    },
+                )
+            }
         }
 
         Spacer(Modifier.height(12.dp))
 
         // ------------------------------------------------------------------
-        // Active configuration
+        // Active Server Core configuration (shown prominently when Server Core is active)
         // ------------------------------------------------------------------
+        if (!state.device.isStandalone || state.connected) {
 
         SettingsSection(title = "Cloud Configuration") {
 
@@ -484,6 +558,7 @@ fun ModelsSection(
                 )
             }
         }
+        } // end Server Core configuration block
 
         Spacer(Modifier.height(32.dp))
     }

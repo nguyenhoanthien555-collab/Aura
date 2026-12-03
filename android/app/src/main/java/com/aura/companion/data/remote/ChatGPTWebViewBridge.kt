@@ -24,6 +24,8 @@ import android.widget.FrameLayout
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -157,6 +159,34 @@ object ChatGPTWebViewBridge {
 
     private var activeCallbacks: StreamCallbacks? = null
     @Volatile private var activeTurnId: String? = null
+    @Volatile private var activeDeferred: CompletableDeferred<Result<String>>? = null
+    private val turnMutex = Mutex()
+
+    /**
+     * Immediately invalidates any in-flight ChatGPT Web turn so late JS callbacks
+     * cannot leak into another conversation or after a user tap on Stop (Plan P1.5 / F2-04).
+     */
+    fun cancelActiveTurn() {
+        val prevTurn = activeTurnId
+        activeTurnId = null
+        activeCallbacks = null
+        activeDeferred?.let { deferred ->
+            if (!deferred.isCompleted) {
+                deferred.complete(Result.failure(kotlinx.coroutines.CancellationException("ChatGPT Web turn cancelled")))
+            }
+        }
+        activeDeferred = null
+        if (prevTurn != null) {
+            val escaped = JsonPrimitive(prevTurn).toString()
+            mainHandler.post {
+                webView?.evaluateJavascript(
+                    "window.__auraIntervals && window.__auraIntervals[$escaped] && " +
+                        "(clearInterval(window.__auraIntervals[$escaped]), delete window.__auraIntervals[$escaped]);",
+                    null,
+                )
+            }
+        }
+    }
 
     /**
      * Initializes the WebView on the main thread and loads https://chatgpt.com.
@@ -430,8 +460,10 @@ object ChatGPTWebViewBridge {
         sessionToken: String,
         model: String = "auto",
         onChunk: (String) -> Unit
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = turnMutex.withLock {
+        withContext(Dispatchers.IO) {
         val deferredResult = CompletableDeferred<Result<String>>()
+        activeDeferred = deferredResult
         val turnId = UUID.randomUUID().toString()
         val escapedTurnId = JsonPrimitive(turnId).toString()
         Log.i(TAG, "streamConversation called (prompt length: ${prompt.length})")
@@ -551,6 +583,7 @@ object ChatGPTWebViewBridge {
                 if (activeTurnId == turnId) {
                     activeTurnId = null
                     activeCallbacks = null
+                    activeDeferred = null
                 }
                 // Pre-reset guest /uc/ threads (or recover after timeout/error) so the next turn is immediately ready
                 val finalUrl = wv?.url.orEmpty()
@@ -560,6 +593,7 @@ object ChatGPTWebViewBridge {
                     wv.loadUrl(CHATGPT_URL)
                 }
             }
+        }
         }
     }
 

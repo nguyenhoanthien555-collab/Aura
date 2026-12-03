@@ -285,7 +285,12 @@ fun AuraCyberCoreCapsule(
             val host = state.hostTelemetry
             val isWindows = host?.os?.contains("Windows", ignoreCase = true) == true
             val hostIcon = if (isWindows) AuraIcons.Laptop else AuraIcons.Cloud
-            val hostLabel = if (state.pingMs > 0) "${state.pingMs}ms" else if (isWindows) "PC" else "Cloud"
+            val hostLabel = when {
+                state.pingMs > 0 -> "${state.pingMs}ms"
+                state.capabilities.isStandalone -> "Sẵn sàng"
+                isWindows -> "PC"
+                else -> "Server"
+            }
             CyberMiniBadge(
                 icon = hostIcon,
                 text = hostLabel,
@@ -749,14 +754,15 @@ fun PhoneHardwareCard(
                         )
                     }
 
-                    // Ping badge
+                    // Ping badge (honest: never display 0ms or fake 1ms in standalone)
                     val pingColor = when {
+                        pingMs <= 0L -> MaterialTheme.colorScheme.onSurfaceVariant
                         pingMs < 150 -> MaterialTheme.colorScheme.tertiary
                         pingMs < 600 -> Color(0xFFD97706)
                         else -> MaterialTheme.colorScheme.error
                     }
                     Text(
-                        text = "Độ trễ: ${pingMs}ms",
+                        text = if (pingMs > 0L) "Độ trễ: ${pingMs}ms" else "Độ trễ máy chủ: Không dùng",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,

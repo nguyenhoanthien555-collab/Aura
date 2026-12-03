@@ -956,6 +956,9 @@ class HubViewModel(
 
     fun setIntelligenceMode(mode: String) = settings.setIntelligenceMode(mode)
 
+    fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences) =
+        settings.setPersonaPreferences(persona)
+
     fun saveDirectWebSession(extractedCookie: String?) {
         if (!extractedCookie.isNullOrBlank()) {
             settings.setChatgptSessionToken(extractedCookie)

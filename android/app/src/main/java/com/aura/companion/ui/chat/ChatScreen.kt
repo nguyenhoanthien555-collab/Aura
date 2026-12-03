@@ -1,43 +1,44 @@
 package com.aura.companion.ui.chat
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import com.aura.companion.ui.theme.AuraIcons
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Color
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.text.font.FontWeight
-import com.aura.companion.ui.theme.auraBackgroundBrush
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,23 +48,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import android.util.Log
-import android.widget.Toast
 import com.aura.companion.R
+import com.aura.companion.ui.theme.AuraIcons
+import com.aura.companion.ui.theme.auraBackgroundBrush
 
 /**
- * The conversation.
+ * The conversation screen (Plan §6 F2, §10 F6, §21.1 UX-06/UX-13).
  *
- * A pure function of [ChatUiState]. Every branch the user can end up in -
- * empty, sending, offline, unconfigured, waking up, a message that failed -
- * is a value in that state rather than a flag hidden in a Composable, which
- * is what makes each of them reachable in a test.
+ * Clean, calm header with:
+ * - History drawer button on left (multi-conversation switcher + search)
+ * - "Yuna" + clickable grounded AI mode status chip (opens AiModePickerSheet)
+ * - "Gọi Yuna", TTS toggle, and clean conversation overflow menu on right
+ *
+ * Removes the redundant always-on telemetry bar from daily chat; full dual-device
+ * telemetry remains one tap away inside the overflow menu.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,28 +73,67 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     onOpenSettings: () -> Unit,
     onOpenAlarms: () -> Unit = {},
+    onOpenPersona: () -> Unit = onOpenSettings,
+    onOpenModels: () -> Unit = onOpenSettings,
     bottomBar: @Composable () -> Unit = {},
 ) {
 
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var showModePickerSheet by remember { mutableStateOf(false) }
+    var showTelemetrySheet by remember { mutableStateOf(false) }
     var showDirectWebDialog by remember { mutableStateOf(false) }
     var showDirectGeminiWebDialog by remember { mutableStateOf(false) }
     var showDirectOpenAiDialog by remember { mutableStateOf(false) }
 
-    // Follow the conversation as it grows - including a reply streaming in
-    // token-by-token (keyed on the last message's length, not just the count) -
-    // but never yank the user back down while they've scrolled up to read
-    // history. Instant scrollToItem, not animate, so a fast stream doesn't
-    // queue a stutter of competing scroll animations.
+    // Scroll to jumped search hit when requested
+    LaunchedEffect(state.highlightedMessageId, state.messages.size) {
+        val targetId = state.highlightedMessageId ?: return@LaunchedEffect
+        val idx = state.messages.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            listState.scrollToItem(idx)
+            viewModel.clearHighlightedMessage()
+        }
+    }
+
+    // Follow active stream only when user is already near the bottom (sticky scroll guard)
     val lastLen = state.messages.lastOrNull()?.text?.length ?: 0
     LaunchedEffect(state.messages.size, lastLen) {
-        if (state.messages.isEmpty()) return@LaunchedEffect
+        if (state.messages.isEmpty() || state.highlightedMessageId != null) return@LaunchedEffect
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
         if (lastVisible >= state.messages.lastIndex - 1) {
             listState.scrollToItem(state.messages.lastIndex)
         }
+    }
+
+    val statusText = remember(state.connection, state.capabilities, state.turnPhase, state.excludeFromMemory) {
+        val modeName = state.capabilities.displayName
+        val phaseSuffix = when (state.turnPhase) {
+            TurnPhase.PREPARING -> "Đang chuẩn bị..."
+            TurnPhase.WAITING_FIRST_CONTENT -> "Đang chờ phản hồi..."
+            TurnPhase.STREAMING -> "Đang trả lời..."
+            else -> when (val c = state.connection) {
+                is ConnectionState.Connected -> "Sẵn sàng"
+                is ConnectionState.OnDevice -> "Ngoại tuyến"
+                ConnectionState.Connecting -> "Đang kết nối..."
+                ConnectionState.WakingUp -> "Đang đánh thức..."
+                is ConnectionState.Unavailable -> c.reason
+                ConnectionState.Unknown -> "Đang kiểm tra..."
+            }
+        }
+        val privateTag = if (state.excludeFromMemory) " · Riêng tư" else ""
+        "$modeName · $phaseSuffix$privateTag"
+    }
+
+    val statusColor = when {
+        state.connection is ConnectionState.Unavailable -> MaterialTheme.colorScheme.error
+        state.turnPhase == TurnPhase.STREAMING || state.turnPhase == TurnPhase.WAITING_FIRST_CONTENT ->
+            MaterialTheme.colorScheme.primary
+        state.connection is ConnectionState.Connected || state.connection is ConnectionState.OnDevice ->
+            MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Scaffold(
@@ -102,14 +143,46 @@ fun ChatScreen(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
+                navigationIcon = {
+                    IconButton(onClick = { showHistorySheet = true }) {
+                        Icon(
+                            imageVector = AuraIcons.ChatBubbleOutline,
+                            contentDescription = "Lịch sử hội thoại",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
                 title = {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .clickable { showModePickerSheet = true }
+                            .padding(vertical = 2.dp),
+                    ) {
                         Text(
                             text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
                         )
-                        ConnectionLabel(state.connection)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = AuraIcons.ChevronDown,
+                                contentDescription = "Chọn chế độ AI",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -119,14 +192,14 @@ fun ChatScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        border = androidx.compose.foundation.BorderStroke(
+                        border = BorderStroke(
                             0.75.dp,
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
                         ),
                         modifier = Modifier.padding(end = 2.dp),
                         onClick = {
                             context.startActivity(
-                                android.content.Intent(
+                                Intent(
                                     context,
                                     com.aura.companion.voice.LiveDuplexCallActivity::class.java,
                                 )
@@ -136,37 +209,26 @@ fun ChatScreen(
                         Text(
                             text = "Gọi Yuna",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                fontWeight = FontWeight.SemiBold,
                             ),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
 
-                    // 1. Hands-Free (Walkie-talkie) Toggle
-                    IconButton(onClick = viewModel::toggleHandsFreeMode) {
-                        Icon(
-                            imageVector = AuraIcons.Headset,
-                            contentDescription = if (state.isHandsFreeMode) "Tắt chế độ rảnh tay" else "Bật chế độ rảnh tay",
-                            tint = if (state.isHandsFreeMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    // 2. TTS Voice Reading Toggle
                     IconButton(onClick = viewModel::toggleTts) {
                         Icon(
                             imageVector = if (state.isTtsEnabled) AuraIcons.VolumeUp else AuraIcons.VolumeOff,
                             contentDescription = if (state.isTtsEnabled) "Tắt đọc giọng nói" else "Bật đọc giọng nói",
-                            tint = if (state.isTtsEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (state.isTtsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
-                    // 3. Overflow Menu (New chat, Floating bubble, Alarms, Settings)
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(
                                 imageVector = AuraIcons.MoreVert,
-                                contentDescription = "Tùy chọn khác",
+                                contentDescription = "Tùy chọn hội thoại",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -175,22 +237,106 @@ fun ChatScreen(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
                         ) {
-                            if (state.messages.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text("Đoạn chat mới") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = AuraIcons.Refresh,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        viewModel.newConversation()
-                                    },
-                                )
-                            }
+                            DropdownMenuItem(
+                                text = { Text("Cuộc trò chuyện mới") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.Add,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.newConversation()
+                                },
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (state.excludeFromMemory) "Tắt chat riêng tư"
+                                        else "Bật chat riêng tư (không lưu trí nhớ)"
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.Lock,
+                                        contentDescription = null,
+                                        tint = if (state.excludeFromMemory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.togglePrivateMemoryMode()
+                                },
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text("Chọn chế độ AI (${state.capabilities.displayName})") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.Brain,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showModePickerSheet = true
+                                },
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text("Cách Yuna trò chuyện") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.Face,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenPersona()
+                                },
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (state.isHandsFreeMode) "Tắt chế độ rảnh tay"
+                                        else "Chế độ rảnh tay"
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.Headset,
+                                        contentDescription = null,
+                                        tint = if (state.isHandsFreeMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.toggleHandsFreeMode()
+                                },
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text("Trạng thái & thông số thiết bị") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AuraIcons.MonitorHeart,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.refreshTelemetry()
+                                    showTelemetrySheet = true
+                                },
+                            )
 
                             DropdownMenuItem(
                                 text = { Text("Bong bóng chat nổi") },
@@ -198,7 +344,7 @@ fun ChatScreen(
                                     Icon(
                                         imageVector = AuraIcons.ChatBubble,
                                         contentDescription = null,
-                                        tint = Color(0xFF00E5FF),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 },
                                 onClick = {
@@ -226,67 +372,7 @@ fun ChatScreen(
                             )
 
                             DropdownMenuItem(
-                                text = { Text("Nhập OpenAI API Key") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = AuraIcons.Key,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    showDirectOpenAiDialog = true
-                                },
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Mở Gemini Web (1M)") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = AuraIcons.Cloud,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    showDirectGeminiWebDialog = true
-                                },
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Mở ChatGPT Web") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = AuraIcons.ChatGPT,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    showDirectWebDialog = true
-                                },
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Báo thức Yuna") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = AuraIcons.Alarm,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenAlarms()
-                                },
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Trung tâm điều khiển") },
+                                text = { Text("Trung tâm cài đặt") },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = AuraIcons.Settings,
@@ -317,9 +403,12 @@ fun ChatScreen(
 
             AnimatedVisibility(visible = state.error != null) {
                 state.error?.let { error ->
-                    val needsOpenAiKey = error.userMessage.contains("OpenAI API", ignoreCase = true)
-                    val needsGeminiLogin = !needsOpenAiKey && error.userMessage.contains("Gemini Web", ignoreCase = true)
-                    val needsWebLogin = !needsOpenAiKey && !needsGeminiLogin && (
+                    val needsModeSwitch = error.userMessage.contains("chưa hỗ trợ gửi ảnh", ignoreCase = true) ||
+                        error.userMessage.contains("chưa hỗ trợ đính kèm ảnh", ignoreCase = true) ||
+                        error.userMessage.contains("chỉ hỗ trợ văn bản", ignoreCase = true)
+                    val needsOpenAiKey = !needsModeSwitch && error.userMessage.contains("OpenAI API", ignoreCase = true)
+                    val needsGeminiLogin = !needsModeSwitch && !needsOpenAiKey && error.userMessage.contains("Gemini Web", ignoreCase = true)
+                    val needsWebLogin = !needsModeSwitch && !needsOpenAiKey && !needsGeminiLogin && (
                         error.userMessage.contains("ChatGPT Web", ignoreCase = true) ||
                             error.userMessage.contains("assistant response in DOM", ignoreCase = true) ||
                             error.userMessage.contains("DOM Bridge", ignoreCase = true)
@@ -328,6 +417,7 @@ fun ChatScreen(
                         message = error.userMessage,
                         onDismiss = viewModel::dismissError,
                         onAction = when {
+                            needsModeSwitch -> ({ showModePickerSheet = true })
                             needsOpenAiKey -> ({ showDirectOpenAiDialog = true })
                             needsGeminiLogin -> ({ showDirectGeminiWebDialog = true })
                             needsWebLogin -> ({ showDirectWebDialog = true })
@@ -335,12 +425,37 @@ fun ChatScreen(
                             else -> null
                         },
                         actionLabel = when {
+                            needsModeSwitch -> "Đổi chế độ AI"
                             needsOpenAiKey -> "Đổi API Key"
                             needsGeminiLogin -> "Mở Gemini Web"
                             needsWebLogin -> "Mở ChatGPT Web"
                             else -> null
                         },
                     )
+                }
+            }
+
+            AnimatedVisibility(visible = state.infoNotice != null) {
+                state.infoNotice?.let { notice ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        ) {
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = viewModel::dismissInfoNotice) {
+                                Text("Đóng")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -365,12 +480,6 @@ fun ChatScreen(
                 }
             }
 
-            // Aura Cyber-Core Capsule: dual-device live telemetry, pulsing core, and detailed HUD sheet
-            AuraCyberCoreCapsule(
-                state = state,
-                onRefreshTelemetry = viewModel::refreshTelemetry,
-            )
-
             AnimatedVisibility(visible = state.isHandsFreeMode) {
                 Row(
                     modifier = Modifier
@@ -392,7 +501,7 @@ fun ChatScreen(
                     )
                     Text(
                         text = if (state.isListening) "Đang lắng nghe bạn nói..." else if (state.isSpeaking) "Yuna đang trả lời..." else "Chế độ rảnh tay sẵn sàng",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f),
                     )
@@ -423,8 +532,6 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(items = state.messages, key = { it.id }) { message ->
-                            // animateItem() gives new bubbles a smooth fade+slide-in
-                            // and animates reflow, instead of popping in.
                             Box(modifier = Modifier.fillMaxWidth().animateItem()) {
                                 MessageBubble(
                                     message = message,
@@ -437,7 +544,7 @@ fun ChatScreen(
                     }
                 }
 
-                if (state.isSending) {
+                if (state.isSending && state.messages.none { it.streaming }) {
                     TypingIndicator(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -474,6 +581,51 @@ fun ChatScreen(
                 onClearAttachment = viewModel::clearAttachment,
             )
         }
+    }
+
+    if (showHistorySheet) {
+        ConversationHistorySheet(
+            conversations = state.conversations,
+            activeConversationId = state.activeConversationId,
+            onDismiss = { showHistorySheet = false },
+            onNewConversation = { privateMode -> viewModel.newConversation(excludeFromMemory = privateMode) },
+            onSelectConversation = { convId, msgId -> viewModel.switchConversation(convId, msgId) },
+            onRenameConversation = viewModel::renameConversation,
+            onSetPinned = viewModel::setConversationPinned,
+            onSetArchived = viewModel::setConversationArchived,
+            onDeleteConversation = viewModel::deleteConversation,
+            onSearchMessages = viewModel::searchConversationHistory,
+        )
+    }
+
+    if (showModePickerSheet) {
+        val hostActivity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+        AiModePickerSheet(
+            activeMode = state.capabilities.modeId,
+            activeCapabilities = state.capabilities,
+            openAiModel = viewModel.currentDirectOpenAiModel(),
+            onDismiss = { showModePickerSheet = false },
+            onSelectMode = { chosen ->
+                if (chosen == "direct_gemini_web") {
+                    hostActivity?.let { com.aura.companion.data.remote.GeminiWebViewBridge.attachToActivity(it) }
+                } else if (chosen == "direct_web") {
+                    hostActivity?.let { com.aura.companion.data.remote.ChatGPTWebViewBridge.attachToActivity(it) }
+                }
+                viewModel.selectIntelligenceMode(chosen)
+            },
+            onOpenGeminiWebLogin = { showDirectGeminiWebDialog = true },
+            onOpenChatGptWebLogin = { showDirectWebDialog = true },
+            onOpenOpenAiKeyDialog = { showDirectOpenAiDialog = true },
+            onOpenModelsSettings = onOpenModels,
+        )
+    }
+
+    if (showTelemetrySheet) {
+        DualDeviceTelemetrySheet(
+            state = state,
+            onDismiss = { showTelemetrySheet = false },
+            onRefresh = viewModel::refreshTelemetry,
+        )
     }
 
     if (showDirectWebDialog) {

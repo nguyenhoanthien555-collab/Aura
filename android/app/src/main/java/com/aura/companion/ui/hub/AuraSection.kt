@@ -2,23 +2,21 @@ package com.aura.companion.ui.hub
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import com.aura.companion.ui.theme.AuraIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.aura.companion.BuildConfig
+import com.aura.companion.data.chat.ModeCapabilities
 import com.aura.companion.ui.components.AnimatedNotice
 import com.aura.companion.ui.components.NoticeCard
 import com.aura.companion.ui.components.RowDivider
 import com.aura.companion.ui.components.SettingsSection
 import com.aura.companion.ui.components.StatusRow
 import com.aura.companion.ui.components.StatusTone
+import com.aura.companion.ui.theme.AuraIcons
 
 /**
- * Settings → Aura.
- *
- * Read-only, and that is the point: everything here is a fact the server
- * reported. It is the screen to open when the question is "what is Aura
- * actually running", before changing anything.
+ * Settings → Trạng thái Yuna (UX-01: truthful active mode vs optional Server Core status).
  */
 @Composable
 fun AuraSection(
@@ -26,51 +24,88 @@ fun AuraSection(
     onRefresh: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val caps = ModeCapabilities.resolve(
+        settings = state.device,
+        accessibilityAutomationBuild = BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION,
+    )
+    val server = state.server
+
     HubSection(
-        title = "Yuna",
-        subtitle = "Status and connection",
+        title = "Trạng thái Yuna",
+        subtitle = "Chế độ đang dùng, khả năng và kết nối",
         onBack = onBack,
         onRefresh = onRefresh,
     ) {
+        AnimatedNotice(text = state.notice?.text, tone = state.notice.tone())
 
-        val server = state.server
+        SettingsSection(
+            title = "Chế độ đang hoạt động",
+            subtitle = "Phản ánh đúng cấu hình đang dùng trong khung chat",
+        ) {
+            StatusRow(
+                title = "Chế độ AI",
+                value = caps.displayName,
+                subtitle = caps.shortSummary,
+                tone = StatusTone.Good,
+                icon = AuraIcons.Brain,
+            )
 
-        AnimatedNotice(
-            text = state.notice?.text,
-            tone = state.notice.tone(),
-        )
-
-        SettingsSection(title = "Status") {
+            RowDivider()
 
             StatusRow(
-                title = "Connection",
+                title = "Gửi ảnh & thị giác",
+                value = if (caps.supportsImageInput) "Hỗ trợ" else "Chưa hỗ trợ",
+                subtitle = caps.unsupportedImageReason
+                    ?: "Chế độ hiện tại hỗ trợ gửi ảnh để phân tích",
+                tone = if (caps.supportsImageInput) StatusTone.Good else StatusTone.Neutral,
+                icon = AuraIcons.Vision,
+            )
+
+            RowDivider()
+
+            StatusRow(
+                title = "Bản cài đặt",
+                value = if (BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION) "Automation" else "Standard",
+                subtitle = if (BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION) {
+                    "Hỗ trợ công cụ tự động hóa khi bạn cấp quyền Android"
+                } else {
+                    "Tối ưu gọn nhẹ, chỉ dùng API/Intent chuẩn của Android"
+                },
+                tone = StatusTone.Neutral,
+                icon = AuraIcons.Info,
+            )
+        }
+
+        SettingsSection(
+            title = if (caps.isStandalone) "Máy chủ tùy chọn (Server Core)" else "Kết nối Server Core",
+            subtitle = if (caps.isStandalone) {
+                "Không bắt buộc khi đang dùng ${caps.displayName}"
+            } else {
+                "Trạng thái kết nối tới máy chủ Yuna"
+            },
+        ) {
+            StatusRow(
+                title = "Trạng thái máy chủ",
                 value = when {
-                    state.connected -> "Connected"
-                    state.loading -> "Connecting"
-                    // The address answered, but not as Aura accepting this
-                    // token. A different verdict from nothing answering.
-                    server.reach == ServerReach.Connected -> "Not authenticated"
-                    state.device.isConfigured -> "Unreachable"
-                    else -> "Not configured"
+                    state.connected -> "Đã kết nối"
+                    state.loading -> "Đang kết nối..."
+                    server.reach == ServerReach.Connected -> "Chưa xác thực token"
+                    caps.isStandalone -> "Không sử dụng (đang chạy độc lập)"
+                    state.device.serverUrl.isNotBlank() -> "Không thể kết nối"
+                    else -> "Chưa cấu hình"
                 },
                 tone = when {
                     state.connected -> StatusTone.Good
                     state.loading -> StatusTone.Neutral
+                    caps.isStandalone -> StatusTone.Neutral
                     else -> StatusTone.Bad
                 },
                 icon = AuraIcons.WifiTethering,
             )
 
-            RowDivider()
-
-            // Present only when it is the answer to a question the user
-            // would otherwise ask: the server is up, so why is everything
-            // below read-only? The row names the actual failure - a rate
-            // limit and a missing endpoint are not the same news.
             if (state.connected && server.settingsError != null) {
-
+                RowDivider()
                 val access = state.settingsAccess
-
                 StatusRow(
                     title = "Settings API",
                     value = access.label,
@@ -78,103 +113,96 @@ fun AuraSection(
                     tone = access.tone,
                     icon = AuraIcons.Info,
                 )
-
-                RowDivider()
             }
 
-            StatusRow(
-                title = "Transport",
-                value = if (state.device.isSecure) "HTTPS" else "HTTP",
-                tone = if (state.device.isSecure) StatusTone.Good else StatusTone.Warning,
-                icon = AuraIcons.Lock,
-            )
-
-            RowDivider()
-
-            StatusRow(
-                title = "Version",
-                // `/api/health` carries a version even where `/api/settings`
-                // does not, so the row is filled on an older server too.
-                value = server.config.app.version
-                    .ifBlank { server.version }
-                    .ifBlank { "—" },
-                icon = AuraIcons.Info,
-            )
-        }
-
-        SettingsSection(
-            title = "Provider",
-            subtitle = "Which model is answering right now",
-        ) {
-
-            StatusRow(
-                title = "Requested",
-                value = server.health.requested.ifBlank { server.config.llm.provider }
-                    .ifBlank { "—" },
-                icon = AuraIcons.Brain,
-            )
-
-            RowDivider()
-
-            StatusRow(
-                title = "Answering",
-                value = server.health.active.ifBlank { "—" },
-                tone = when {
-                    // Keyed on the health document, not on the settings
-                    // one: `/api/providers/health` is a separate request
-                    // and can answer when settings does not.
-                    server.health.active.isBlank() -> StatusTone.Neutral
-                    server.health.inFallback -> StatusTone.Warning
-                    server.health.ready -> StatusTone.Good
-                    else -> StatusTone.Bad
-                },
-                icon = AuraIcons.Bolt,
-            )
-
-            RowDivider()
-
-            StatusRow(
-                title = "Model",
-                // The primary provider's model, not `llm.gemini_model`. That
-                // field is Gemini's, so reading it directly showed a Gemini
-                // model name on a phone whose primary was Claude - a fact about
-                // Aura that was simply untrue. See `ModelSettingTest`.
-                value = state.activeModel.ifBlank { "—" },
-                icon = AuraIcons.Cloud,
-            )
-
-            if (server.health.chain.size > 1) {
+            if (state.connected || !caps.isStandalone) {
+                RowDivider()
+                StatusRow(
+                    title = "Giao thức",
+                    value = if (state.device.isSecure) "HTTPS" else if (state.device.serverUrl.isNotBlank()) "HTTP" else "—",
+                    tone = when {
+                        state.device.serverUrl.isBlank() -> StatusTone.Neutral
+                        state.device.isSecure -> StatusTone.Good
+                        else -> StatusTone.Warning
+                    },
+                    icon = AuraIcons.Lock,
+                )
 
                 RowDivider()
-
                 StatusRow(
-                    title = "Fallback chain",
-                    value = server.health.chain.joinToString(" → "),
+                    title = "Phiên bản máy chủ",
+                    value = server.config.app.version
+                        .ifBlank { server.version }
+                        .ifBlank { "—" },
+                    icon = AuraIcons.Info,
                 )
             }
         }
 
-        if (server.health.inFallback) {
+        if (state.connected) {
+            SettingsSection(
+                title = "Provider phía máy chủ",
+                subtitle = "Mô hình máy chủ đang sử dụng để trả lời",
+            ) {
+                StatusRow(
+                    title = "Được yêu cầu",
+                    value = server.health.requested.ifBlank { server.config.llm.provider }
+                        .ifBlank { "—" },
+                    icon = AuraIcons.Brain,
+                )
+
+                RowDivider()
+
+                StatusRow(
+                    title = "Đang trả lời",
+                    value = server.health.active.ifBlank { "—" },
+                    tone = when {
+                        server.health.active.isBlank() -> StatusTone.Neutral
+                        server.health.inFallback -> StatusTone.Warning
+                        server.health.ready -> StatusTone.Good
+                        else -> StatusTone.Bad
+                    },
+                    icon = AuraIcons.Bolt,
+                )
+
+                RowDivider()
+
+                StatusRow(
+                    title = "Model",
+                    value = state.activeModel.ifBlank { "—" },
+                    icon = AuraIcons.Cloud,
+                )
+
+                if (server.health.chain.size > 1) {
+                    RowDivider()
+                    StatusRow(
+                        title = "Chuỗi dự phòng",
+                        value = server.health.chain.joinToString(" → "),
+                    )
+                }
+            }
+        }
+
+        if (state.connected && server.health.inFallback) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Yuna is answering from ${server.health.active} because " +
-                    "${server.health.chain.firstOrNull() ?: "the primary provider"} " +
-                    "is not available. Check its API key under AI & Models.",
+                text = "Yuna đang trả lời qua ${server.health.active} vì " +
+                    "${server.health.chain.firstOrNull() ?: "provider chính"} hiện không sẵn sàng.",
                 tone = StatusTone.Warning,
             )
         }
 
-        server.health.problems.forEach { problem ->
-            Spacer(Modifier.height(12.dp))
-            NoticeCard(text = problem, tone = StatusTone.Bad)
+        if (state.connected) {
+            server.health.problems.forEach { problem ->
+                Spacer(Modifier.height(12.dp))
+                NoticeCard(text = problem, tone = StatusTone.Bad)
+            }
         }
 
         if (server.restartRequired) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Some saved settings need an Yuna restart before they " +
-                    "take effect. Restart it where it is deployed - the app " +
-                    "cannot restart the server.",
+                text = "Một số cấu hình máy chủ cần khởi động lại máy chủ Yuna để có hiệu lực.",
                 tone = StatusTone.Warning,
             )
         }

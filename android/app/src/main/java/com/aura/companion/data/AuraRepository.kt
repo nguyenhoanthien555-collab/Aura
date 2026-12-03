@@ -45,7 +45,17 @@ import com.aura.companion.data.remote.MemoryOverviewDto
 import com.aura.companion.data.remote.PurgeMemoryRequestDto
 import com.aura.companion.data.remote.RelationCreateRequestDto
 import com.aura.companion.data.remote.StreamEvent
+import com.aura.companion.BuildConfig
+import com.aura.companion.data.chat.Author
+import com.aura.companion.data.chat.ContextMemoryRef
+import com.aura.companion.data.chat.ConversationStore
+import com.aura.companion.data.chat.ModeCapabilities
+import com.aura.companion.data.chat.PersonaOverride
+import com.aura.companion.data.chat.PersonaPreferences
 import com.aura.companion.data.chat.SessionStore
+import com.aura.companion.data.chat.SharedContextBuilder
+import com.aura.companion.data.chat.StoredMessage
+import com.aura.companion.data.chat.Transcript
 import com.aura.companion.data.chat.TranscriptStore
 import com.aura.companion.data.local.LocalLlmManager
 import com.aura.companion.data.settings.SettingsProvider
@@ -102,24 +112,33 @@ class AuraRepository(
     ) -> Result<String> = { prompt, onChunk ->
         GeminiWebViewBridge.streamConversation(prompt, onChunk)
     },
-    private val directOpenAiChat: suspend (
+    private val directOpenAiChat: (suspend (
         apiKey: String,
         model: String,
         userMessage: String,
         history: List<com.aura.companion.data.chat.StoredMessage>,
         onChunk: (String) -> Unit,
-    ) -> Result<String> = { apiKey, model, message, history, onChunk ->
-        DirectOpenAiClient.streamChat(
-            apiKey = apiKey,
-            model = model,
-            userMessage = message,
-            history = history,
-            onChunk = onChunk,
-        )
-    },
+    ) -> Result<String>)? = null,
 ) {
 
     fun isLocalModelAvailable(): Boolean = localLlm?.isModelAvailable == true
+
+    fun capabilities(): ModeCapabilities = ModeCapabilities.resolve(
+        settings = settings.current,
+        localModelAvailable = isLocalModelAvailable(),
+        accessibilityAutomationBuild = BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION,
+    )
+
+    fun syncSessionFromStore() {
+        _sessionId.set(
+            runCatching { session.sessionId }.getOrNull()
+        )
+    }
+
+    fun cancelActiveDirectTurns() {
+        ChatGPTWebViewBridge.cancelActiveTurn()
+        GeminiWebViewBridge.cancelActiveTurn()
+    }
 
     private val cached = AtomicReference<Pair<String, AuraApi>?>(null)
 
@@ -215,22 +234,132 @@ class AuraRepository(
     // Chat
     // ------------------------------------------------------------------
 
+    private data class DirectTurnContext(
+        val conversationId: String?,
+        val recentHistory: List<StoredMessage>,
+        val summaryText: String?,
+        val memories: List<ContextMemoryRef>,
+        val persona: PersonaPreferences,
+        val perChatOverride: PersonaOverride?,
+        val capabilities: ModeCapabilities,
+    )
+
+    private fun buildDirectTurnContext(userMessage: String): DirectTurnContext {
+        val convStore = session as? ConversationStore
+        val rawHistory = when {
+            convStore != null -> convStore.read().messages
+            session is Transcript -> session.read().messages
+            else -> emptyList()
+        }
+        val trimmedUser = userMessage.trim()
+        val dedupedHistory = if (
+            rawHistory.lastOrNull()?.author == Author.USER &&
+            rawHistory.lastOrNull()?.text?.trim() == trimmedUser
+        ) {
+            rawHistory.dropLast(1)
+        } else {
+            rawHistory
+        }
+        val activeConv = convStore?.currentConversation()
+        val summaryText = if (convStore != null && activeConv != null) {
+            convStore.getWorkingSummary(activeConv.id)?.summaryText
+        } else {
+            null
+        }
+        val memories = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
+            convStore.searchRelevantMemories(query = userMessage, conversationId = activeConv.id, limit = 8)
+                .map { item ->
+                    ContextMemoryRef(
+                        id = item.id,
+                        kind = item.kind.label,
+                        label = item.label,
+                        value = item.value,
+                        revision = item.revision,
+                        sourceConversationId = item.sourceConversationId,
+                    )
+                }
+        } else {
+            emptyList()
+        }
+        return DirectTurnContext(
+            conversationId = activeConv?.id,
+            recentHistory = dedupedHistory,
+            summaryText = summaryText,
+            memories = memories,
+            persona = settings.current.persona,
+            perChatOverride = activeConv?.personaOverride,
+            capabilities = capabilities(),
+        )
+    }
+
+    private fun extractImageAttachment(context: JsonObject): Pair<String, String>? {
+        val b64 = context["image"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val mime = context["image_mime"]?.jsonPrimitive?.contentOrNull?.trim()?.ifBlank { "image/jpeg" }
+            ?: "image/jpeg"
+        return b64 to mime
+    }
+
+    private suspend fun invokeDirectOpenAi(
+        apiKey: String,
+        model: String,
+        message: String,
+        turnContext: DirectTurnContext,
+        image: Pair<String, String>?,
+        onChunk: (String) -> Unit,
+    ): Result<String> {
+        val custom = directOpenAiChat
+        if (custom != null) {
+            return custom(apiKey, model, message, turnContext.recentHistory, onChunk)
+        }
+        return DirectOpenAiClient.streamChat(
+            apiKey = apiKey,
+            model = model,
+            userMessage = message,
+            history = turnContext.recentHistory,
+            persona = turnContext.persona,
+            perChatOverride = turnContext.perChatOverride,
+            summaryText = turnContext.summaryText,
+            memories = turnContext.memories,
+            imageBase64 = image?.first,
+            imageMimeType = image?.second ?: "image/jpeg",
+            onChunk = onChunk,
+        )
+    }
+
     suspend fun send(message: String, context: JsonObject = JsonObject(emptyMap())): AuraResult<ChatReply> {
         if (settings.current.isDirectOpenAi) {
-            return sendDirectOpenAi(message)
+            return sendDirectOpenAi(message, context)
         }
         if (settings.current.isDirectGeminiWeb) {
-            return sendDirectGeminiWeb(message)
+            return sendDirectGeminiWeb(message, context)
         }
         if (settings.current.isDirectWeb) {
-            return sendDirectWeb(message)
+            return sendDirectWeb(message, context)
         }
         if (settings.current.isOnDevice && localLlm != null) {
+            val image = extractImageAttachment(context)
+            if (image != null && !capabilities().supportsImageInput) {
+                return AuraResult.Failed(
+                    AuraError.Unavailable(
+                        capabilities().unsupportedImageReason
+                            ?: "Chế độ On-Device hiện chưa hỗ trợ gửi ảnh."
+                    )
+                )
+            }
             val result = localLlm.send(message, _sessionId.get(), context)
             if (result is AuraResult.Ok) {
                 adopt(result.value.sessionId)
             }
             return result
+        }
+
+        val convStore = session as? ConversationStore
+        val activeConv = convStore?.currentConversation()
+        val metadataEntries = buildMap<String, JsonElement> {
+            put("client", JsonPrimitive("android"))
+            activeConv?.id?.let { put("conversation_id", JsonPrimitive(it)) }
+            putAll(SharedContextBuilder.personaMetadata(settings.current.persona, activeConv?.personaOverride))
         }
 
         val result = call {
@@ -239,14 +368,12 @@ class AuraRepository(
                     sessionId = _sessionId.get(),
                     message = message,
                     context = context,
-                    metadata = JsonObject(mapOf("client" to JsonPrimitive("android"))),
+                    metadata = JsonObject(metadataEntries),
                 )
             )
         }
 
         return result.map { dto ->
-            // Adopt whatever session the server used, so a server that
-            // generated one becomes the conversation this app continues.
             adopt(dto.sessionId)
 
             ChatReply(
@@ -266,20 +393,46 @@ class AuraRepository(
             msg.contains("quota")
     }
 
-    private suspend fun sendDirectOpenAi(message: String): AuraResult<ChatReply> {
+    private suspend fun sendDirectOpenAi(
+        message: String,
+        context: JsonObject = JsonObject(emptyMap()),
+    ): AuraResult<ChatReply> {
         val current = settings.current
-        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val turnContext = buildDirectTurnContext(message)
+        val image = extractImageAttachment(context)
+        if (image != null && !turnContext.capabilities.supportsImageInput) {
+            return AuraResult.Failed(
+                AuraError.Unavailable(
+                    turnContext.capabilities.unsupportedImageReason
+                        ?: "Model hiện tại chưa hỗ trợ gửi ảnh."
+                )
+            )
+        }
         val sid = _sessionId.get()?.ifBlank { "direct-openai-session" } ?: "direct-openai-session"
         val mid = "msg_${System.currentTimeMillis()}"
-        val res = directOpenAiChat(current.directOpenAiApiKey, current.directOpenAiModel, message, recent) {}
+        val res = invokeDirectOpenAi(
+            apiKey = current.directOpenAiApiKey,
+            model = current.directOpenAiModel,
+            message = message,
+            turnContext = turnContext,
+            image = image,
+        ) {}
         return res.fold(
             onSuccess = { reply ->
                 adopt(sid)
                 AuraResult.Ok(ChatReply(sessionId = sid, reply = reply, messageId = mid))
             },
             onFailure = { err ->
-                if (shouldFallbackToDirectWeb(err)) {
-                    val prompt = DirectWebPromptBuilder.build(message, recent)
+                // Never drop an image silently when falling back to text-only Web mode (F4-03 / R07)
+                if (image == null && shouldFallbackToDirectWeb(err)) {
+                    val prompt = DirectWebPromptBuilder.build(
+                        userMessage = message,
+                        recentMessages = turnContext.recentHistory,
+                        persona = turnContext.persona,
+                        perChatOverride = turnContext.perChatOverride,
+                        summaryText = turnContext.summaryText,
+                        memories = turnContext.memories,
+                    )
                     val fbRes = directWebChat(prompt, current.chatgptSessionToken) {}
                     fbRes.fold(
                         onSuccess = { reply ->
@@ -297,9 +450,25 @@ class AuraRepository(
         )
     }
 
-    private fun streamDirectOpenAi(message: String): Flow<StreamEvent> = callbackFlow {
+    private fun streamDirectOpenAi(
+        message: String,
+        context: JsonObject = JsonObject(emptyMap()),
+    ): Flow<StreamEvent> = callbackFlow {
         val current = settings.current
-        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+        val turnContext = buildDirectTurnContext(message)
+        val image = extractImageAttachment(context)
+        if (image != null && !turnContext.capabilities.supportsImageInput) {
+            trySend(
+                StreamEvent.Failed(
+                    AuraError.Unavailable(
+                        turnContext.capabilities.unsupportedImageReason
+                            ?: "Model hiện tại chưa hỗ trợ gửi ảnh."
+                    )
+                )
+            )
+            close()
+            return@callbackFlow
+        }
         val sid = _sessionId.get()?.ifBlank { "direct-openai-session" } ?: "direct-openai-session"
         val mid = "msg_${System.currentTimeMillis()}"
         val model = current.directOpenAiModel.ifBlank { DirectOpenAiClient.DEFAULT_MODEL }
@@ -311,7 +480,13 @@ class AuraRepository(
 
         val job = launch(Dispatchers.IO) {
             try {
-                val res = directOpenAiChat(current.directOpenAiApiKey, model, message, recent) { delta ->
+                val res = invokeDirectOpenAi(
+                    apiKey = current.directOpenAiApiKey,
+                    model = model,
+                    message = message,
+                    turnContext = turnContext,
+                    image = image,
+                ) { delta ->
                     if (firstChunkSec == null) {
                         firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
                     }
@@ -334,8 +509,15 @@ class AuraRepository(
                         )
                     },
                     onFailure = { err ->
-                        if (chunkIdx == 0 && shouldFallbackToDirectWeb(err)) {
-                            val prompt = DirectWebPromptBuilder.build(message, recent)
+                        if (chunkIdx == 0 && image == null && shouldFallbackToDirectWeb(err)) {
+                            val prompt = DirectWebPromptBuilder.build(
+                                userMessage = message,
+                                recentMessages = turnContext.recentHistory,
+                                persona = turnContext.persona,
+                                perChatOverride = turnContext.perChatOverride,
+                                summaryText = turnContext.summaryText,
+                                memories = turnContext.memories,
+                            )
                             val fbRes = directWebChat(prompt, current.chatgptSessionToken) { delta ->
                                 if (firstChunkSec == null) {
                                     firstChunkSec = (System.nanoTime() - startNano) / 1_000_000_000.0
@@ -390,9 +572,30 @@ class AuraRepository(
         return AuraError.Unavailable(msg)
     }
 
-    private suspend fun sendDirectWeb(message: String): AuraResult<ChatReply> {
-        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
-        val prompt = DirectWebPromptBuilder.build(message, recent)
+    private suspend fun sendDirectWeb(
+        message: String,
+        context: JsonObject = JsonObject(emptyMap()),
+    ): AuraResult<ChatReply> {
+        val turnContext = buildDirectTurnContext(message)
+        if (extractImageAttachment(context) != null && !turnContext.capabilities.supportsImageInput) {
+            return AuraResult.Failed(
+                AuraError.Unavailable(
+                    turnContext.capabilities.unsupportedImageReason
+                        ?: "ChatGPT Web chưa hỗ trợ gửi ảnh."
+                )
+            )
+        }
+        val prompt = DirectWebPromptBuilder.build(
+            userMessage = message,
+            recentMessages = turnContext.recentHistory,
+            maxHistoryTurns = turnContext.capabilities.historyBudgetMessages,
+            maxCharsPerTurn = turnContext.capabilities.historyBudgetCharsPerMessage,
+            persona = turnContext.persona,
+            perChatOverride = turnContext.perChatOverride,
+            summaryText = turnContext.summaryText,
+            memories = turnContext.memories,
+            totalCharBudget = turnContext.capabilities.totalContextCharBudget,
+        )
         val sid = _sessionId.get()?.ifBlank { "direct-web-session" } ?: "direct-web-session"
         val mid = "msg_${System.currentTimeMillis()}"
         val res = directWebChat(prompt, settings.current.chatgptSessionToken) {}
@@ -407,9 +610,34 @@ class AuraRepository(
         )
     }
 
-    private fun streamDirectWeb(message: String): Flow<StreamEvent> = callbackFlow {
-        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
-        val prompt = DirectWebPromptBuilder.build(message, recent)
+    private fun streamDirectWeb(
+        message: String,
+        context: JsonObject = JsonObject(emptyMap()),
+    ): Flow<StreamEvent> = callbackFlow {
+        val turnContext = buildDirectTurnContext(message)
+        if (extractImageAttachment(context) != null && !turnContext.capabilities.supportsImageInput) {
+            trySend(
+                StreamEvent.Failed(
+                    AuraError.Unavailable(
+                        turnContext.capabilities.unsupportedImageReason
+                            ?: "ChatGPT Web chưa hỗ trợ gửi ảnh."
+                    )
+                )
+            )
+            close()
+            return@callbackFlow
+        }
+        val prompt = DirectWebPromptBuilder.build(
+            userMessage = message,
+            recentMessages = turnContext.recentHistory,
+            maxHistoryTurns = turnContext.capabilities.historyBudgetMessages,
+            maxCharsPerTurn = turnContext.capabilities.historyBudgetCharsPerMessage,
+            persona = turnContext.persona,
+            perChatOverride = turnContext.perChatOverride,
+            summaryText = turnContext.summaryText,
+            memories = turnContext.memories,
+            totalCharBudget = turnContext.capabilities.totalContextCharBudget,
+        )
         val sid = _sessionId.get()?.ifBlank { "direct-web-session" } ?: "direct-web-session"
         val mid = "msg_${System.currentTimeMillis()}"
         trySend(StreamEvent.Started(sessionId = sid, messageId = mid))
@@ -457,13 +685,29 @@ class AuraRepository(
         awaitClose { job.cancel() }
     }
 
-    private suspend fun sendDirectGeminiWeb(message: String): AuraResult<ChatReply> {
-        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+    private suspend fun sendDirectGeminiWeb(
+        message: String,
+        context: JsonObject = JsonObject(emptyMap()),
+    ): AuraResult<ChatReply> {
+        val turnContext = buildDirectTurnContext(message)
+        if (extractImageAttachment(context) != null && !turnContext.capabilities.supportsImageInput) {
+            return AuraResult.Failed(
+                AuraError.Unavailable(
+                    turnContext.capabilities.unsupportedImageReason
+                        ?: "Gemini Web chưa hỗ trợ gửi ảnh."
+                )
+            )
+        }
         val prompt = DirectWebPromptBuilder.build(
             userMessage = message,
-            recentMessages = recent,
-            maxHistoryTurns = 16,
-            maxCharsPerTurn = 1200,
+            recentMessages = turnContext.recentHistory,
+            maxHistoryTurns = turnContext.capabilities.historyBudgetMessages,
+            maxCharsPerTurn = turnContext.capabilities.historyBudgetCharsPerMessage,
+            persona = turnContext.persona,
+            perChatOverride = turnContext.perChatOverride,
+            summaryText = turnContext.summaryText,
+            memories = turnContext.memories,
+            totalCharBudget = turnContext.capabilities.totalContextCharBudget,
         )
         val sid = _sessionId.get()?.ifBlank { "direct-gemini-web-session" } ?: "direct-gemini-web-session"
         val mid = "msg_${System.currentTimeMillis()}"
@@ -479,13 +723,33 @@ class AuraRepository(
         )
     }
 
-    private fun streamDirectGeminiWeb(message: String): Flow<StreamEvent> = callbackFlow {
-        val recent = (session as? TranscriptStore)?.read()?.messages.orEmpty()
+    private fun streamDirectGeminiWeb(
+        message: String,
+        context: JsonObject = JsonObject(emptyMap()),
+    ): Flow<StreamEvent> = callbackFlow {
+        val turnContext = buildDirectTurnContext(message)
+        if (extractImageAttachment(context) != null && !turnContext.capabilities.supportsImageInput) {
+            trySend(
+                StreamEvent.Failed(
+                    AuraError.Unavailable(
+                        turnContext.capabilities.unsupportedImageReason
+                            ?: "Gemini Web chưa hỗ trợ gửi ảnh."
+                    )
+                )
+            )
+            close()
+            return@callbackFlow
+        }
         val prompt = DirectWebPromptBuilder.build(
             userMessage = message,
-            recentMessages = recent,
-            maxHistoryTurns = 16,
-            maxCharsPerTurn = 1200,
+            recentMessages = turnContext.recentHistory,
+            maxHistoryTurns = turnContext.capabilities.historyBudgetMessages,
+            maxCharsPerTurn = turnContext.capabilities.historyBudgetCharsPerMessage,
+            persona = turnContext.persona,
+            perChatOverride = turnContext.perChatOverride,
+            summaryText = turnContext.summaryText,
+            memories = turnContext.memories,
+            totalCharBudget = turnContext.capabilities.totalContextCharBudget,
         )
         val sid = _sessionId.get()?.ifBlank { "direct-gemini-web-session" } ?: "direct-gemini-web-session"
         val mid = "msg_${System.currentTimeMillis()}"
@@ -560,15 +824,26 @@ class AuraRepository(
         context: JsonObject = JsonObject(emptyMap()),
     ): Flow<StreamEvent> {
         if (settings.current.isDirectOpenAi) {
-            return streamDirectOpenAi(message)
+            return streamDirectOpenAi(message, context)
         }
         if (settings.current.isDirectGeminiWeb) {
-            return streamDirectGeminiWeb(message)
+            return streamDirectGeminiWeb(message, context)
         }
         if (settings.current.isDirectWeb) {
-            return streamDirectWeb(message)
+            return streamDirectWeb(message, context)
         }
         if (settings.current.isOnDevice && localLlm != null) {
+            val image = extractImageAttachment(context)
+            if (image != null && !capabilities().supportsImageInput) {
+                return kotlinx.coroutines.flow.flowOf(
+                    StreamEvent.Failed(
+                        AuraError.Unavailable(
+                            capabilities().unsupportedImageReason
+                                ?: "Chế độ On-Device hiện chưa hỗ trợ gửi ảnh."
+                        )
+                    )
+                )
+            }
             return localLlm.stream(message, _sessionId.get(), context)
                 .onEach { event ->
                     when (event) {
@@ -578,7 +853,18 @@ class AuraRepository(
                     }
                 }
         }
-        return streamClient.stream(message, _sessionId.get(), context)
+        val convStore = session as? ConversationStore
+        val activeConv = convStore?.currentConversation()
+        val enrichedContext = if (context.containsKey("persona_version")) {
+            context
+        } else {
+            JsonObject(
+                context.toMutableMap().apply {
+                    putAll(SharedContextBuilder.personaMetadata(settings.current.persona, activeConv?.personaOverride))
+                }
+            )
+        }
+        return streamClient.stream(message, _sessionId.get(), enrichedContext)
             .onEach { event ->
                 when (event) {
                     is StreamEvent.Started -> adopt(event.sessionId)
@@ -605,10 +891,17 @@ class AuraRepository(
      * store behind it a second writer is a second thing to forget, so both
      * paths now arrive here.
      */
-    private fun adopt(sessionId: String) {
-
+    private fun adopt(sessionId: String, modeId: String = settings.current.intelligenceMode) {
         if (sessionId.isBlank()) return
-
+        val convStore = session as? ConversationStore
+        if (convStore != null) {
+            val activeId = convStore.activeConversationId.value
+            convStore.bindProviderSession(activeId, modeId, sessionId)
+            if (modeId == "cloud" || modeId == "on_device") {
+                _sessionId.set(sessionId)
+            }
+            return
+        }
         _sessionId.set(sessionId)
         remember(sessionId)
     }

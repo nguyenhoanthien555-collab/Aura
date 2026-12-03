@@ -1,5 +1,12 @@
 # Architectural decisions
 
+## 2026-12-03 — Yuna Android Multi-Conversation SQLite Store, Mode Capability Matrix & Unified Context Contract (Plan v2 R1)
+
+- **Conversation vs Provider Session Separation**: Separate stable local `conversationId` from per-mode provider bindings `(conversationId, modeId) -> providerSessionId` inside `SqliteConversationStore` (`provider_bindings`), fixing the cross-mode overwrite where `Direct Web`/`Gemini Web` overwrote Server Core's `sessionId`.
+- **Single Source of Truth for Context & Capabilities**: Centralize mode capabilities in `ModeCapabilities.forMode(modeId, automationEnabled)` and prompt assembly in `SharedContextBuilder` (strict priority order: persona & truthfulness -> current message -> DATA-tagged confirmed memories -> DATA-tagged working summary -> recent non-failed history, UTF-16 surrogate-safe truncation), shared across `DirectOpenAiClient`, `DirectWebPromptBuilder`, and Server Core `persona_*` metadata.
+- **Zero Silent Multimodal Loss**: Non-vision modes reject image attachments before network/DOM dispatch while preserving draft text and attachment in `ChatUiState`, and `OpenAI 429 -> ChatGPT Web` fallback never runs when an image payload is present.
+- **Idempotent Legacy Migration**: `SqliteConversationStore` migrates legacy `TranscriptStore` once inside a transaction with read-back verification (`meta.legacy_migrated_v1`) while keeping `EncryptedSharedPreferences` intact as a read-only backup.
+
 ## 2026-12-01 — Native Rust Agent Approval Fencing, Memory Consolidation, Duplex Echo Gating & Opt-In Yuna Identity
 
 - **Agent (`yuna-agent`)**: Enforce all 5 closed-by-default `ToolPolicy` gates in Rust, bind every durable approval in SQLite to `(task_id, step_id, SHA-256 canonical fingerprint)` with atomic one-use consumption (`consumed = 0 -> 1`), require verified `Postcondition` evidence for mutating tools, fail closed to `UNKNOWN` on ambiguous non-idempotent timeouts, and keep startup recovery strictly non-approving for sensitive/dangerous steps.

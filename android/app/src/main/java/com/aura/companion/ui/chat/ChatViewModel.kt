@@ -10,10 +10,16 @@ import com.aura.companion.accessibility.IntentRouter
 import com.aura.companion.data.AuraError
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.AuraResult
+import com.aura.companion.data.chat.ConversationStore
+import com.aura.companion.data.chat.ConversationSummary
+import com.aura.companion.data.chat.DeleteConversationScope
+import com.aura.companion.data.chat.MessageSearchHit
+import com.aura.companion.data.chat.ModeCapabilities
 import com.aura.companion.data.chat.Transcript
 import com.aura.companion.data.local.DeviceTelemetryProbe
 import com.aura.companion.data.remote.ChatGPTWebClient
 import com.aura.companion.data.remote.ChatGPTWebViewBridge
+import com.aura.companion.data.remote.GeminiWebViewBridge
 import com.aura.companion.data.remote.StreamEvent
 import com.aura.companion.data.settings.SettingsProvider
 import com.aura.companion.voice.AuraVoiceManager
@@ -58,20 +64,33 @@ class ChatViewModel(
     private val voiceManager: AuraVoiceManager? = null,
 ) : ViewModel() {
 
+    private val conversationStore: ConversationStore? get() = transcript as? ConversationStore
+
     private val _state = MutableStateFlow(
-        ChatUiState(
-            messages = restored(),
-            isConfigured = settings.current.isConfigured,
-            connection = ConnectionState.Unknown,
-            isInitialScanning = settings.current.isConfigured,
-            scanStatusText = if (settings.current.isConfigured) "Yuna đang kết nối & nhận diện hệ thống..." else "",
-        )
+        run {
+            val activeConv = (transcript as? ConversationStore)?.currentConversation()
+            ChatUiState(
+                messages = restored(),
+                isConfigured = settings.current.isConfigured,
+                connection = ConnectionState.Unknown,
+                isInitialScanning = settings.current.isConfigured,
+                scanStatusText = if (settings.current.isConfigured) "Yuna đang kết nối & nhận diện hệ thống..." else "",
+                activeConversationId = activeConv?.id.orEmpty(),
+                activeConversationTitle = activeConv?.title ?: ConversationSummary.DEFAULT_TITLE,
+                excludeFromMemory = activeConv?.excludeFromMemory == true,
+                conversations = (transcript as? ConversationStore)?.conversations?.value.orEmpty(),
+                capabilities = repository.capabilities(),
+                persona = settings.current.persona,
+            )
+        }
     )
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var probe: Job? = null
     private var currentSendJob: Job? = null
     private var errorDismissJob: Job? = null
+    private var infoDismissJob: Job? = null
+    @Volatile private var activeTurnToken: String? = null
 
     private fun scheduleErrorAutoDismiss(delayMs: Long = 8000L) {
         errorDismissJob?.cancel()
@@ -81,23 +100,41 @@ class ChatViewModel(
         }
     }
 
+    private fun showInfoNotice(text: String, delayMs: Long = 4000L) {
+        infoDismissJob?.cancel()
+        _state.update { it.copy(infoNotice = text) }
+        infoDismissJob = viewModelScope.launch {
+            delay(delayMs)
+            _state.update { it.copy(infoNotice = null) }
+        }
+    }
+
+    fun dismissInfoNotice() {
+        infoDismissJob?.cancel()
+        _state.update { it.copy(infoNotice = null) }
+    }
+
     fun toggleThinkingMode() {
         _state.update { it.copy(isThinkingEnabled = !it.isThinkingEnabled) }
     }
 
     fun cancelCurrentTurn() {
+        activeTurnToken = null
         currentSendJob?.cancel()
         currentSendJob = null
+        repository.cancelActiveDirectTurns()
         AuraAccessibilityService.stopAgentTask()
         voiceManager?.stopSpeaking()
         voiceManager?.stopListening()
         ChatGPTWebClient.cancelCurrentCall()
         _state.update { current ->
+            val hadStreaming = current.messages.any { it.streaming }
             current.copy(
                 messages = current.messages.map {
-                    if (it.streaming) it.copy(streaming = false) else it
+                    if (it.streaming) it.copy(streaming = false, interrupted = true) else it
                 },
                 isSending = false,
+                turnPhase = if (hadStreaming) TurnPhase.CANCELLED else TurnPhase.IDLE,
                 isAgentRunning = false,
                 isHandsFreeMode = false,
                 agentStatusText = "",
@@ -119,7 +156,28 @@ class ChatViewModel(
     init {
         viewModelScope.launch {
             settings.settings.collect { current ->
-                _state.update { it.copy(isConfigured = current.isConfigured) }
+                _state.update {
+                    it.copy(
+                        isConfigured = current.isConfigured,
+                        capabilities = repository.capabilities(),
+                        persona = current.persona,
+                    )
+                }
+            }
+        }
+        conversationStore?.let { store ->
+            viewModelScope.launch {
+                store.conversations.collect { list ->
+                    val active = store.currentConversation()
+                    _state.update {
+                        it.copy(
+                            conversations = list,
+                            activeConversationId = active.id,
+                            activeConversationTitle = active.title,
+                            excludeFromMemory = active.excludeFromMemory,
+                        )
+                    }
+                }
             }
         }
         keep()
@@ -322,20 +380,52 @@ class ChatViewModel(
         checkConnection()
     }
 
+    fun selectIntelligenceMode(mode: String) {
+        val writable = settings as? com.aura.companion.data.settings.DeviceSettings
+        writable?.setIntelligenceMode(mode)
+        if (mode == "direct_gemini_web") {
+            context?.let { GeminiWebViewBridge.initialize(it) }
+        } else if (mode == "direct_web") {
+            context?.let { ChatGPTWebViewBridge.initialize(it, settings.current.chatgptSessionToken) }
+        }
+        conversationStore?.updateLastMode(_state.value.activeConversationId, mode)
+        dismissError()
+        checkConnection()
+    }
+
     /**
      * Start a fresh conversation.
      *
-     * Clears the session id, so the server allocates a new one and does not
-     * carry the old context forward, and clears the stored transcript.
-     *
-     * Clearing the messages was once cosmetic - the session id was the only
-     * thing that survived the tap. Since §15 it is the opposite: leaving the
-     * store alone would bring the old conversation back at the next launch,
-     * sitting under a session id the server has never heard of. This is also
-     * the only place emptiness is ever written, which is why `keep` refuses
-     * to write it and this says so explicitly.
+     * When backed by multi-conversation [ConversationStore], creates a new conversation
+     * while preserving all previous conversations in history (Plan F6-01).
+     * When backed by a legacy single-conversation [Transcript] (e.g. unit test doubles),
+     * clears the active store to preserve backward compatibility.
      */
-    fun newConversation() {
+    fun newConversation(excludeFromMemory: Boolean = false) {
+        if (_state.value.isSending) {
+            cancelCurrentTurn()
+        }
+        val store = conversationStore
+        if (store != null) {
+            val created = store.createConversation(
+                excludeFromMemory = excludeFromMemory,
+                lastMode = settings.current.intelligenceMode,
+            )
+            repository.syncSessionFromStore()
+            kept = emptyList()
+            _state.update {
+                it.copy(
+                    messages = emptyList(),
+                    error = null,
+                    turnPhase = TurnPhase.IDLE,
+                    activeConversationId = created.id,
+                    activeConversationTitle = created.title,
+                    excludeFromMemory = created.excludeFromMemory,
+                    highlightedMessageId = null,
+                )
+            }
+            return
+        }
 
         repository.resetSession()
 
@@ -346,7 +436,100 @@ class ChatViewModel(
             // Nothing to do but carry on with a fresh screen.
         }
 
-        _state.update { it.copy(messages = emptyList(), error = null) }
+        _state.update { it.copy(messages = emptyList(), error = null, turnPhase = TurnPhase.IDLE) }
+    }
+
+    /**
+     * Switches to an existing conversation, safely stopping any active stream while
+     * preserving partial text in the previous conversation first (Plan §16.1).
+     */
+    fun switchConversation(conversationId: String, highlightMessageId: String? = null) {
+        val store = conversationStore ?: return
+        if (conversationId == _state.value.activeConversationId) {
+            if (highlightMessageId != null) {
+                _state.update { it.copy(highlightedMessageId = highlightMessageId) }
+            }
+            return
+        }
+        if (_state.value.isSending) {
+            cancelCurrentTurn()
+            // Flush settled/partial messages of previous conversation synchronously before switching
+            val currentSettled = _state.value.messages.filterNot { it.streaming }
+            if (currentSettled.isNotEmpty() && currentSettled != kept) {
+                runCatching { store.write(currentSettled.map { it.stored() }) }
+                kept = currentSettled
+            }
+        }
+        if (!store.switchConversation(conversationId)) return
+        repository.syncSessionFromStore()
+        val restoredMessages = store.read().messages.map { it.rendered() }
+        val active = store.currentConversation()
+        kept = restoredMessages
+        _state.update {
+            it.copy(
+                messages = restoredMessages,
+                error = null,
+                turnPhase = TurnPhase.IDLE,
+                activeConversationId = active.id,
+                activeConversationTitle = active.title,
+                excludeFromMemory = active.excludeFromMemory,
+                highlightedMessageId = highlightMessageId,
+            )
+        }
+    }
+
+    fun renameConversation(conversationId: String, newTitle: String) {
+        conversationStore?.renameConversation(conversationId, newTitle)
+    }
+
+    fun setConversationPinned(conversationId: String, pinned: Boolean) {
+        conversationStore?.setPinned(conversationId, pinned)
+    }
+
+    fun setConversationArchived(conversationId: String, archived: Boolean) {
+        conversationStore?.setArchived(conversationId, archived)
+    }
+
+    fun togglePrivateMemoryMode() {
+        val store = conversationStore ?: return
+        val next = !_state.value.excludeFromMemory
+        store.setExcludeFromMemory(_state.value.activeConversationId, next)
+        _state.update { it.copy(excludeFromMemory = next) }
+        showInfoNotice(
+            if (next) "Đã bật chat riêng tư: nội dung cuộc trò chuyện này sẽ không tự động lưu vào trí nhớ dài hạn."
+            else "Đã tắt chat riêng tư: cuộc trò chuyện này có thể sử dụng trí nhớ dài hạn."
+        )
+    }
+
+    fun deleteConversation(
+        conversationId: String,
+        scope: DeleteConversationScope = DeleteConversationScope.LOCAL_HISTORY_ONLY,
+    ) {
+        val store = conversationStore ?: return
+        if (conversationId == _state.value.activeConversationId && _state.value.isSending) {
+            cancelCurrentTurn()
+        }
+        store.deleteConversation(conversationId, scope)
+        repository.syncSessionFromStore()
+        val restoredMessages = store.read().messages.map { it.rendered() }
+        val active = store.currentConversation()
+        kept = restoredMessages
+        _state.update {
+            it.copy(
+                messages = restoredMessages,
+                activeConversationId = active.id,
+                activeConversationTitle = active.title,
+                excludeFromMemory = active.excludeFromMemory,
+                highlightedMessageId = null,
+            )
+        }
+    }
+
+    fun searchConversationHistory(query: String, includeArchived: Boolean = false): List<MessageSearchHit> =
+        conversationStore?.searchMessages(query, includeArchived = includeArchived, limit = 50).orEmpty()
+
+    fun clearHighlightedMessage() {
+        _state.update { it.copy(highlightedMessageId = null) }
     }
 
     // ------------------------------------------------------------------
@@ -369,7 +552,7 @@ class ChatViewModel(
 
         if (current.isOnDevice) {
             probe?.cancel()
-            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 0L) }
             val ready = repository.isLocalModelAvailable()
             _state.update {
                 it.copy(
@@ -379,7 +562,8 @@ class ChatViewModel(
                         ConnectionState.Unavailable("Chưa nạp file .gguf")
                     },
                     phoneTelemetry = phone,
-                    pingMs = 1L,
+                    pingMs = 0L,
+                    capabilities = repository.capabilities(),
                     isInitialScanning = false,
                     scanStatusText = "",
                     error = if (it.messages.any { message -> message.failed }) it.error else null,
@@ -390,12 +574,14 @@ class ChatViewModel(
 
         if (current.isDirectOpenAi) {
             probe?.cancel()
-            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 0L) }
             if (current.directOpenAiApiKey.isBlank()) {
                 _state.update {
                     it.copy(
                         connection = ConnectionState.Unavailable("Chưa nhập OpenAI API Key"),
                         phoneTelemetry = phone,
+                        pingMs = 0L,
+                        capabilities = repository.capabilities(),
                         isInitialScanning = false,
                         scanStatusText = "",
                     )
@@ -407,6 +593,8 @@ class ChatViewModel(
                     it.copy(
                         connection = ConnectionState.Unavailable("Offline"),
                         phoneTelemetry = phone,
+                        pingMs = 0L,
+                        capabilities = repository.capabilities(),
                         isInitialScanning = false,
                         scanStatusText = "",
                     )
@@ -417,7 +605,8 @@ class ChatViewModel(
                 it.copy(
                     connection = ConnectionState.Connected("OpenAI · ${current.directOpenAiModel}"),
                     phoneTelemetry = phone,
-                    pingMs = 1L,
+                    pingMs = 0L,
+                    capabilities = repository.capabilities(),
                     isInitialScanning = false,
                     scanStatusText = "",
                     error = if (it.messages.any { message -> message.failed }) it.error else null,
@@ -429,12 +618,14 @@ class ChatViewModel(
         if (current.isDirectGeminiWeb) {
             probe?.cancel()
             context?.let { com.aura.companion.data.remote.GeminiWebViewBridge.initialize(it) }
-            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 0L) }
             if (!isOnline()) {
                 _state.update {
                     it.copy(
                         connection = ConnectionState.Unavailable("Offline"),
                         phoneTelemetry = phone,
+                        pingMs = 0L,
+                        capabilities = repository.capabilities(),
                         isInitialScanning = false,
                         scanStatusText = "",
                     )
@@ -445,7 +636,8 @@ class ChatViewModel(
                 it.copy(
                     connection = ConnectionState.Connected("Gemini Web · 1M"),
                     phoneTelemetry = phone,
-                    pingMs = 1L,
+                    pingMs = 0L,
+                    capabilities = repository.capabilities(),
                     isInitialScanning = false,
                     scanStatusText = "",
                     error = if (it.messages.any { message -> message.failed }) it.error else null,
@@ -457,12 +649,14 @@ class ChatViewModel(
         if (current.isDirectWeb) {
             probe?.cancel()
             context?.let { ChatGPTWebViewBridge.initialize(it, current.chatgptSessionToken) }
-            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 0L) }
             if (!isOnline()) {
                 _state.update {
                     it.copy(
                         connection = ConnectionState.Unavailable("Offline"),
                         phoneTelemetry = phone,
+                        pingMs = 0L,
+                        capabilities = repository.capabilities(),
                         isInitialScanning = false,
                         scanStatusText = "",
                     )
@@ -473,7 +667,8 @@ class ChatViewModel(
                 it.copy(
                     connection = ConnectionState.Connected("chatgpt-web · 0 server"),
                     phoneTelemetry = phone,
-                    pingMs = 1L,
+                    pingMs = 0L,
+                    capabilities = repository.capabilities(),
                     isInitialScanning = false,
                     scanStatusText = "",
                     error = if (it.messages.any { message -> message.failed }) it.error else null,
@@ -688,6 +883,22 @@ class ChatViewModel(
             return
         }
 
+        // Capability gate for image attachments BEFORE sending (Plan F4-03 / I04):
+        // Never silently strip an image; preserve BOTH draft and attachment so the user can switch mode.
+        val caps = repository.capabilities()
+        if (attachedImageB64 != null && !caps.supportsImageInput) {
+            _state.update {
+                it.copy(
+                    capabilities = caps,
+                    error = AuraError.Unavailable(
+                        caps.unsupportedImageReason
+                            ?: "Chế độ ${caps.displayName} chưa hỗ trợ gửi ảnh. Bạn có thể chuyển sang OpenAI API hoặc Server Core — tin nhắn và ảnh vẫn được giữ nguyên."
+                    ),
+                )
+            }
+            return
+        }
+
         val messageText = if (text.isNotBlank()) text else "Phân tích và cho tôi biết về hình ảnh này."
 
         val outgoing = ChatMessage(
@@ -697,6 +908,10 @@ class ChatViewModel(
             imageBitmap = attachedImageBmp,
         )
 
+        val turnToken = UUID.randomUUID().toString()
+        activeTurnToken = turnToken
+        conversationStore?.updateLastMode(_state.value.activeConversationId, settings.current.intelligenceMode)
+
         _state.update {
             it.copy(
                 messages = it.messages + outgoing,
@@ -704,7 +919,9 @@ class ChatViewModel(
                 attachedImageBase64 = null,
                 attachedImageBitmap = null,
                 isSending = true,
+                turnPhase = TurnPhase.PREPARING,
                 error = null,
+                highlightedMessageId = null,
             )
         }
 
@@ -894,16 +1111,21 @@ class ChatViewModel(
     ): Boolean {
 
         val messageId = UUID.randomUUID().toString()
+        val turnToken = activeTurnToken
+        val startMs = System.nanoTime()
         var reply = ""
         var reacted = false
+        var completedCleanly = false
         var failure: AuraError? = null
 
         repository.stream(message, context).collect { event ->
+            if (turnToken != null && activeTurnToken != turnToken) return@collect
 
             when (event) {
 
                 is StreamEvent.Started -> {
                     slowNotice.cancel()
+                    _state.update { it.copy(turnPhase = TurnPhase.WAITING_FIRST_CONTENT) }
                 }
 
                 is StreamEvent.Reaction -> {
@@ -949,8 +1171,11 @@ class ChatViewModel(
                     }
 
                     if (reply.isNotEmpty()) {
+                        val ttftMs = if (first) ((System.nanoTime() - startMs) / 1_000_000L).coerceAtLeast(1L) else null
                         _state.update { current ->
                             current.copy(
+                                turnPhase = TurnPhase.STREAMING,
+                                lastTtftMs = ttftMs ?: current.lastTtftMs,
                                 messages = if (first && !current.messages.any { it.id == messageId }) {
                                     current.messages + ChatMessage(
                                         id = messageId,
@@ -981,6 +1206,7 @@ class ChatViewModel(
                 }
 
                 is StreamEvent.Complete -> {
+                    completedCleanly = true
                     val isVerified = event.verifier?.let { v ->
                         val dec = (v["decision"] as? JsonPrimitive)?.content
                         dec == "pass" || dec == "repair"
@@ -993,20 +1219,37 @@ class ChatViewModel(
 
                     val reportedProvider = event.provider?.takeIf { it.isNotBlank() }
                     _state.update { current ->
-                        current.copy(
-                            messages = current.messages.map {
+                        val updatedMessages = if (current.messages.any { it.id == messageId }) {
+                            current.messages.map {
                                 if (it.id == messageId) {
                                     it.copy(
                                         text = finalText,
                                         streaming = false,
+                                        interrupted = false,
                                         verified = if (isVerified) true else null,
+                                        providerLabel = reportedProvider ?: it.providerLabel,
                                     )
                                 } else it
-                            },
+                            }
+                        } else if (finalText.isNotBlank()) {
+                            current.messages + ChatMessage(
+                                id = messageId,
+                                author = ChatMessage.Author.AURA,
+                                text = finalText,
+                                streaming = false,
+                                verified = if (isVerified) true else null,
+                                providerLabel = reportedProvider,
+                            )
+                        } else {
+                            current.messages
+                        }
+                        current.copy(
+                            messages = updatedMessages,
                             connection = if (reportedProvider != null) {
                                 ConnectionState.Connected(reportedProvider)
                             } else current.connection,
                             isSending = false,
+                            turnPhase = TurnPhase.COMPLETED,
                             pendingToolConsent = null,
                         )
                     }
@@ -1048,13 +1291,25 @@ class ChatViewModel(
         // Re-asking would put the same question to the model twice and show
         // the user two answers to it.
         val error = failure
+        val interrupted = !completedCleanly && (error != null || reply.isNotEmpty())
 
         _state.update { current ->
             current.copy(
                 messages = current.messages.map {
-                    if (it.id == messageId) it.copy(streaming = false) else it
+                    if (it.id == messageId) {
+                        it.copy(
+                            streaming = false,
+                            interrupted = interrupted || it.interrupted,
+                        )
+                    } else it
                 },
                 isSending = false,
+                turnPhase = when {
+                    completedCleanly -> TurnPhase.COMPLETED
+                    interrupted -> TurnPhase.INTERRUPTED
+                    error != null -> TurnPhase.FAILED
+                    else -> current.turnPhase
+                },
                 error = error ?: current.error,
             )
         }

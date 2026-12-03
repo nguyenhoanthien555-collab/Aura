@@ -116,4 +116,8 @@ class FakeSettings(
             directOpenAiModel = model.trim().ifBlank { SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL }
         )
     }
+
+    override fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences) {
+        current = current.copy(persona = persona)
+    }
 }
