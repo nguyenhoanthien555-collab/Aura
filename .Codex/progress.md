@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-03 13:12 — Plan v2 Slice R2 Complete: Cross-Conversation Memory, Watermarked Summaries & "Yuna đang nhớ" UI (`615/615` Tests)
+
+- **Cross-Conversation Local Memory & Watermarked Summaries (`MemoryCommandParser.kt`, `WorkingSummaryBuilder.kt`, `SharedContextBuilder.kt`, `AuraRepository.kt`, `ChatViewModel.kt`, `ChatComponents.kt`, `ChatScreen.kt`)**:
+  - Added deterministic explicit memory command parser (`"Nhớ giúp anh..."`, `"Sửa lại..."`, `"Quên..."`) with superseding revision updates (`M02`), sensitive secret blocking (`sk-`, `AIzaSy`, passwords/OTPs/cards — `M04`), hypothetical/distractor filtering (`M05`), and multi-project disambiguation hints (`M03`).
+  - Added watermarked deterministic `WorkingSummaryBuilder` (`M09`) with invalidation on branch edits or forgotten terms (`M06`/`M10`), strict Private Chat (`excludeFromMemory`) read/write isolation (`M07`), and message-level `"Nhớ điều này"` action strictly scoped to non-failed user messages (`F1-03`/`F1-04`).
+- **Honest Memory Load States & Natural-Language UI (`MemoryHubViewModel.kt`, `MemorySection.kt`, `MainActivity.kt`)**:
+  - Fixed **UX-03**: introduced `MemoryLoadState` (`LOADING`, `CONFIRMED_EMPTY`, `LOADED`, `CACHED_WITH_ERROR`, `FAILED`) so server failures NEVER masquerade as empty states; standalone modes load local cross-chat memories cleanly without false Server Core errors.
+  - Fixed **UX-09 (§21.3)**: redesigned `MemorySection` as **"Yuna đang nhớ"** with diacritic-tolerant search, category chips, natural-language Add/Edit dialog (`"Bạn muốn Yuna nhớ điều gì?"` with raw `keySlug` hidden under Advanced + live secret blocker), honest `"Trên máy"`/`"Đã đồng bộ"` badges, and moved destructive purge out of primary tabs into `"Quản lý"`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **615/615** pass (`61` suites, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **615/615** pass (`61` suites, `0` fail/error/skip — includes `MemoryExperienceTest.kt` covering M01–M10 & UX-03).
+
 ## 2026-12-03 10:22 — Plan v2 Slice R1 Complete: Multi-Conversation SQLite Store, Shared Persona/Context & Level-A UX Fixes (`609/609` Tests)
 
 - **Durable Multi-Conversation Architecture (`ConversationModels.kt`, `ConversationStore.kt`, `SqliteConversationStore.kt`, `InMemoryConversationStore.kt`, `AuraApplication.kt`)**:

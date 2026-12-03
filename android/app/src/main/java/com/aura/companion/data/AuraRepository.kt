@@ -261,30 +261,51 @@ class AuraRepository(
             rawHistory
         }
         val activeConv = convStore?.currentConversation()
-        val summaryText = if (convStore != null && activeConv != null) {
+        val summaryText = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
             convStore.getWorkingSummary(activeConv.id)?.summaryText
         } else {
             null
         }
-        val memories = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
-            convStore.searchRelevantMemories(query = userMessage, conversationId = activeConv.id, limit = 8)
-                .map { item ->
-                    ContextMemoryRef(
-                        id = item.id,
-                        kind = item.kind.label,
-                        label = item.label,
-                        value = item.value,
-                        revision = item.revision,
-                        sourceConversationId = item.sourceConversationId,
-                    )
-                }
+        val activeLocalMemories = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
+            convStore.listMemories(includeDeleted = false)
         } else {
             emptyList()
+        }
+        val ambiguousProjects = if (activeLocalMemories.isNotEmpty()) {
+            com.aura.companion.data.chat.MemoryCommandParser.detectAmbiguousProjectReference(
+                userText = userMessage,
+                activeMemories = activeLocalMemories,
+            )
+        } else {
+            emptyList()
+        }
+        val memories = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
+            val relevant = convStore.searchRelevantMemories(query = userMessage, conversationId = activeConv.id, limit = 8)
+            val combined = (relevant + ambiguousProjects).distinctBy { it.id }.take(8)
+            combined.map { item ->
+                ContextMemoryRef(
+                    id = item.id,
+                    kind = item.kind.label,
+                    label = item.label,
+                    value = item.value,
+                    revision = item.revision,
+                    sourceConversationId = item.sourceConversationId,
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val effectiveSummary = if (ambiguousProjects.size >= 2) {
+            val projectList = ambiguousProjects.joinToString("; ") { it.value }
+            val note = "Lưu ý: Người dùng có thể đang nhắc mơ hồ giữa nhiều dự án/công việc đang nhớ ($projectList). Hãy hỏi lại ngắn gọn để xác nhận trước khi suy đoán."
+            listOfNotNull(summaryText?.takeIf { it.isNotBlank() }, note).joinToString("\n")
+        } else {
+            summaryText
         }
         return DirectTurnContext(
             conversationId = activeConv?.id,
             recentHistory = dedupedHistory,
-            summaryText = summaryText,
+            summaryText = effectiveSummary,
             memories = memories,
             persona = settings.current.persona,
             perChatOverride = activeConv?.personaOverride,

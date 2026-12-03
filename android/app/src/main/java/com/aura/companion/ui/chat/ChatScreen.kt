@@ -538,6 +538,11 @@ fun ChatScreen(
                                     onRetry = { viewModel.retry(message.id) },
                                     onReact = { emoji -> viewModel.react(message.id, emoji) },
                                     onSpeak = { text -> viewModel.speak(text) },
+                                    onRemember = if (message.author == ChatMessage.Author.USER && !message.failed) {
+                                        { viewModel.rememberMessage(message) }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }

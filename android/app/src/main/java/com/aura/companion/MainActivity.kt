@@ -236,7 +236,11 @@ class MainActivity : ComponentActivity() {
 
                     composable(HubRoutes.MEMORY) {
                         val memoryViewModel: MemoryHubViewModel = viewModel(
-                            factory = MemoryHubViewModel.factory(container.repository)
+                            factory = MemoryHubViewModel.factory(
+                                repository = container.repository,
+                                conversationStore = container.conversationStore,
+                                settings = container.settings,
+                            )
                         )
                         MemorySection(
                             state = hubState,

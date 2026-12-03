@@ -13,9 +13,14 @@ import com.aura.companion.data.AuraResult
 import com.aura.companion.data.chat.ConversationStore
 import com.aura.companion.data.chat.ConversationSummary
 import com.aura.companion.data.chat.DeleteConversationScope
+import com.aura.companion.data.chat.LocalMemoryItem
+import com.aura.companion.data.chat.LocalMemorySyncState
+import com.aura.companion.data.chat.MemoryCommandParser
+import com.aura.companion.data.chat.MemoryCommandResult
 import com.aura.companion.data.chat.MessageSearchHit
 import com.aura.companion.data.chat.ModeCapabilities
 import com.aura.companion.data.chat.Transcript
+import com.aura.companion.data.chat.WorkingSummaryBuilder
 import com.aura.companion.data.local.DeviceTelemetryProbe
 import com.aura.companion.data.remote.ChatGPTWebClient
 import com.aura.companion.data.remote.ChatGPTWebViewBridge
@@ -533,6 +538,191 @@ class ChatViewModel(
     }
 
     // ------------------------------------------------------------------
+    // Cross-conversation memory & working summary (Plan F1)
+    // ------------------------------------------------------------------
+
+    /**
+     * Explicit message-level "Nhớ điều này" action (Plan F1-03 / F1-04).
+     * Strictly accepts only non-failed USER messages and blocks secrets or private chats.
+     */
+    fun rememberMessage(message: ChatMessage) {
+        val store = conversationStore ?: return
+        if (message.author != ChatMessage.Author.USER || message.failed || message.text.isBlank()) {
+            return
+        }
+        val activeConv = store.currentConversation()
+        if (activeConv.excludeFromMemory || _state.value.excludeFromMemory) {
+            showInfoNotice("Cuộc trò chuyện riêng tư đang bật nên Yuna không lưu vào trí nhớ dài hạn.")
+            return
+        }
+        if (MemoryCommandParser.isSensitive(message.text)) {
+            showInfoNotice("Yuna không lưu mật khẩu, mã OTP, khóa API hoặc thông tin nhạy cảm vào trí nhớ.")
+            return
+        }
+        val built = MemoryCommandParser.buildNaturalItem(
+            text = message.text,
+            sourceConversationId = activeConv.id,
+            sourceMessageId = message.id,
+        ) ?: return
+
+        viewModelScope.launch {
+            val saved = persistAndOptionallySyncMemory(store, built)
+            val scopeLabel = if (saved.syncState == LocalMemorySyncState.SYNCED) {
+                "Đã lưu & đồng bộ máy chủ"
+            } else {
+                "Đã lưu trên máy"
+            }
+            showInfoNotice("$scopeLabel: ${saved.value.take(70)}")
+        }
+    }
+
+    private suspend fun handleExplicitMemoryCommand(messageText: String, messageId: String) {
+        val store = conversationStore ?: return
+        val parsed = MemoryCommandParser.parse(messageText)
+        if (parsed is MemoryCommandResult.None || parsed is MemoryCommandResult.IgnoredHypothetical) {
+            return
+        }
+
+        if (parsed is MemoryCommandResult.RejectedSensitive) {
+            showInfoNotice(parsed.reason)
+            return
+        }
+
+        val activeConv = store.currentConversation()
+        if (activeConv.excludeFromMemory || _state.value.excludeFromMemory) {
+            showInfoNotice("Cuộc trò chuyện riêng tư đang bật nên Yuna không lưu hay sửa trí nhớ dài hạn.")
+            return
+        }
+
+        when (parsed) {
+            is MemoryCommandResult.Remember -> {
+                val existing = store.listMemories(includeDeleted = false)
+                val matched = MemoryCommandParser.findMatchingMemory(
+                    existing = existing,
+                    keySlug = parsed.keySlug,
+                    targetHint = parsed.value,
+                    kind = parsed.kind,
+                )
+                val item = LocalMemoryItem(
+                    id = matched?.id ?: UUID.randomUUID().toString(),
+                    kind = parsed.kind,
+                    keySlug = matched?.keySlug ?: parsed.keySlug,
+                    label = matched?.label ?: parsed.label,
+                    value = parsed.value,
+                    confidence = parsed.confidence,
+                    sourceConversationId = activeConv.id,
+                    sourceMessageId = messageId,
+                    revision = (matched?.revision ?: 0) + 1,
+                    syncState = LocalMemorySyncState.LOCAL_ONLY,
+                )
+                val saved = persistAndOptionallySyncMemory(store, item)
+                val scope = if (saved.syncState == LocalMemorySyncState.SYNCED) "Đã nhớ & đồng bộ máy chủ" else "Đã nhớ trên máy"
+                showInfoNotice("$scope: ${saved.value.take(70)}")
+            }
+
+            is MemoryCommandResult.Update -> {
+                val existing = store.listMemories(includeDeleted = false)
+                val matched = MemoryCommandParser.findMatchingMemory(
+                    existing = existing,
+                    keySlug = parsed.keySlug,
+                    targetHint = "${parsed.targetHint} ${parsed.newValue}",
+                    kind = parsed.kind,
+                )
+                val item = LocalMemoryItem(
+                    id = matched?.id ?: UUID.randomUUID().toString(),
+                    kind = matched?.kind ?: parsed.kind,
+                    keySlug = matched?.keySlug ?: parsed.keySlug,
+                    label = matched?.label ?: parsed.label,
+                    value = parsed.newValue,
+                    sourceConversationId = activeConv.id,
+                    sourceMessageId = messageId,
+                    revision = (matched?.revision ?: 0) + 1,
+                    syncState = LocalMemorySyncState.LOCAL_ONLY,
+                )
+                val saved = persistAndOptionallySyncMemory(store, item)
+                // Invalidate working summary if it referenced the superseded value
+                matched?.value?.let { oldVal -> invalidateSummaryIfContains(store, activeConv.id, listOf(oldVal)) }
+                val scope = if (saved.syncState == LocalMemorySyncState.SYNCED) "Đã cập nhật & đồng bộ máy chủ" else "Đã cập nhật trí nhớ trên máy"
+                showInfoNotice("$scope: ${saved.value.take(70)}")
+            }
+
+            is MemoryCommandResult.Forget -> {
+                val existing = store.listMemories(includeDeleted = false)
+                val targets = MemoryCommandParser.findMemoriesToForget(existing, parsed.targetHint)
+                if (targets.isEmpty()) {
+                    showInfoNotice("Không tìm thấy ghi nhớ khớp với \"${parsed.targetHint}\" trên máy.")
+                    return
+                }
+                var remoteSynced = false
+                for (target in targets) {
+                    store.forgetMemory(target.id)
+                    if (!settings.current.isStandalone && settings.current.isConfigured) {
+                        val remoteRes = repository.deleteFact(target.keySlug)
+                        if (remoteRes is AuraResult.Ok) remoteSynced = true
+                    }
+                }
+                invalidateSummaryIfContains(
+                    store = store,
+                    conversationId = activeConv.id,
+                    terms = targets.flatMap { listOf(it.value, it.label) } + parsed.targetHint,
+                )
+                val scope = if (remoteSynced) "Đã quên trên máy và đồng bộ máy chủ" else "Đã quên khỏi trí nhớ trên máy"
+                showInfoNotice("$scope (${targets.size} mục).")
+            }
+
+            else -> Unit
+        }
+    }
+
+    private suspend fun persistAndOptionallySyncMemory(
+        store: ConversationStore,
+        candidate: LocalMemoryItem,
+    ): LocalMemoryItem {
+        val localSaved = store.upsertMemory(candidate.copy(syncState = LocalMemorySyncState.LOCAL_ONLY))
+        if (!settings.current.isStandalone && settings.current.isConfigured) {
+            val remote = repository.upsertFact(
+                key = localSaved.keySlug,
+                value = localSaved.value,
+                category = localSaved.kind.stored,
+            )
+            if (remote is AuraResult.Ok) {
+                return store.upsertMemory(localSaved.copy(syncState = LocalMemorySyncState.SYNCED))
+            }
+        }
+        return localSaved
+    }
+
+    private fun invalidateSummaryIfContains(
+        store: ConversationStore,
+        conversationId: String,
+        terms: List<String>,
+    ) {
+        val summary = store.getWorkingSummary(conversationId) ?: return
+        val messages = store.readMessages(conversationId)
+        if (WorkingSummaryBuilder.isStale(summary, messages, forgottenTerms = terms)) {
+            store.invalidateWorkingSummary(conversationId)
+        }
+    }
+
+    private fun refreshWorkingSummaryIfNeeded() {
+        val store = conversationStore ?: return
+        val active = store.currentConversation()
+        if (active.excludeFromMemory || _state.value.excludeFromMemory) return
+        val settledStored = _state.value.messages
+            .filter { !it.streaming && !it.failed && it.text.isNotBlank() }
+            .map { it.stored() }
+        val existing = store.getWorkingSummary(active.id)
+        val updated = WorkingSummaryBuilder.buildIfNeeded(
+            conversationId = active.id,
+            messages = settledStored,
+            existing = existing,
+        )
+        if (updated != null) {
+            runCatching { store.saveWorkingSummary(updated) }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Connection
     // ------------------------------------------------------------------
 
@@ -928,6 +1118,10 @@ class ChatViewModel(
         currentSendJob?.cancel()
         currentSendJob = viewModelScope.launch {
 
+            // Apply explicit local memory commands ("Nhớ giúp anh...", "Sửa lại...", "Quên...")
+            // before sending so the turn & future conversations share consistent memory state (Plan F1).
+            handleExplicitMemoryCommand(messageText, outgoing.id)
+
             // Only a message that actually asks for something to happen
             // on the phone goes into the agent loop. Deciding this needs
             // a server round-trip, so it happens here rather than in
@@ -1253,6 +1447,7 @@ class ChatViewModel(
                             pendingToolConsent = null,
                         )
                     }
+                    refreshWorkingSummaryIfNeeded()
                 }
 
                 is StreamEvent.Failed -> {
@@ -1345,6 +1540,7 @@ class ChatViewModel(
                         ),
                     )
                 }
+                refreshWorkingSummaryIfNeeded()
             }
 
             is AuraResult.Failed -> {

@@ -118,6 +118,7 @@ fun MessageBubble(
     onRetry: () -> Unit,
     onReact: (String) -> Unit,
     onSpeak: ((String) -> Unit)? = null,
+    onRemember: (() -> Unit)? = null,
 ) {
     val fromUser = message.author == ChatMessage.Author.USER
     val clipboardManager = LocalClipboardManager.current
@@ -305,6 +306,15 @@ fun MessageBubble(
                         Toast.makeText(context, "Đã sao chép", Toast.LENGTH_SHORT).show()
                     }
                 )
+                if (fromUser && !message.failed && message.text.isNotBlank() && onRemember != null) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Nhớ điều này") },
+                        onClick = {
+                            showMenu = false
+                            onRemember()
+                        }
+                    )
+                }
             }
         }
 

@@ -35,6 +35,7 @@ data class SharedContextSpec(
     val recentMessages: List<StoredMessage> = emptyList(),
     val summaryText: String? = null,
     val memories: List<ContextMemoryRef> = emptyList(),
+    val disambiguationHint: String? = null,
     val persona: PersonaPreferences = PersonaPreferences(),
     val perChatOverride: PersonaOverride? = null,
     val maxHistoryMessages: Int = 8,
@@ -113,6 +114,12 @@ object SharedContextBuilder {
             systemBuilder.append("\n\n[TÓM TẮT HỘI THOẠI TRƯỚC ĐÓ — CHỈ LÀ NGỮ CẢNH]\n")
             systemBuilder.append(safeTruncate(summaryClean, summaryLimit))
             summaryIncluded = true
+        }
+
+        val hintClean = spec.disambiguationHint?.trim().orEmpty()
+        if (hintClean.isNotBlank()) {
+            systemBuilder.append("\n\n[LƯU Ý LÀM RÕ NGỮ CẢNH]\n")
+            systemBuilder.append(safeTruncate(hintClean, 360))
         }
 
         val systemPrompt = systemBuilder.toString()
