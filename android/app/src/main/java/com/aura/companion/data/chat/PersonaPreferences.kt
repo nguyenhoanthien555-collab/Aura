@@ -99,15 +99,17 @@ data class PersonaPreferences(
 
     /** Sample line for settings preview (explicitly labeled as illustrative in UI). */
     fun illustrativePreview(): String {
+        val capUser = userAddress.replaceFirstChar { it.uppercaseChar() }
+        val capSelf = selfAddress.replaceFirstChar { it.uppercaseChar() }
         val greeting = when (tone) {
             PersonaTone.WARM -> "Chào $userAddress, $selfAddress đã nắm được việc $userAddress đang làm."
             PersonaTone.CASUAL -> "Ok $userAddress ơi, $selfAddress nhớ vụ này rồi nè."
-            PersonaTone.FOCUSED -> "Chào $userAddress. $selfAddress sẵn sàng xử lý yêu cầu tiếp theo."
+            PersonaTone.FOCUSED -> "Chào $userAddress. $capSelf sẵn sàng xử lý yêu cầu tiếp theo."
         }
         val body = when (detailLevel) {
-            DetailLevel.CONCISE -> " $userAddress muốn bắt đầu từ bước nào trước?"
-            DetailLevel.BALANCED -> " $selfAddress có thể tóm tắt nhanh tình trạng hiện tại rồi cùng $userAddress chốt bước tiếp theo."
-            DetailLevel.DETAILED -> " $selfAddress sẽ liệt kê rõ các mốc đã hoàn thành, điểm còn vướng và đề xuất hai phương án kèm ưu nhược điểm để $userAddress chọn."
+            DetailLevel.CONCISE -> " $capUser muốn bắt đầu từ bước nào trước?"
+            DetailLevel.BALANCED -> " $capSelf có thể tóm tắt nhanh tình trạng hiện tại rồi cùng $userAddress chốt bước tiếp theo."
+            DetailLevel.DETAILED -> " $capSelf sẽ liệt kê rõ các mốc đã hoàn thành, điểm còn vướng và đề xuất hai phương án kèm ưu nhược điểm để $userAddress chọn."
         }
         val emoji = when (emojiLevel) {
             EmojiLevel.NONE -> ""

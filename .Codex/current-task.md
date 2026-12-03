@@ -1,19 +1,23 @@
-# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slices R1–R5 Complete (`630/630` Tests), Proceeding to Slice R6 & Live Visual Audit (2026-12-03 13:41)
+# Current Task: Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — COMPLETE & VERIFIED LIVE (`631/631` Tests, Signed APKs/AAB Ready) (2026-12-03 14:16)
 
-Active implementation of approved Plan v2 across Slices R1 -> R6 (Functional Pillars F1–F7 + Native Android Mobile UI/UX Redesign UX-01..UX-14):
+All 6 release slices (**R1 -> R6**) covering Functional Pillars **F1–F7** and Mobile UI/UX Redesign **UX-01..UX-14** are implemented, unit-tested, signed, and visually verified live on `Yuna_API35` (Light + Dark Mode, `0` crashes):
 
-- **Done — P0 Baseline + Slices R1–R5 (`630/630` tests on both `standard` & `automation`)**:
-  - R1 (`f60b1d4`): Multi-conversation SQLite WAL+FTS4 store, separated `(conversationId, modeId)` provider bindings, `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, multimodal `image_url`, WebView mutex, Level-A UX-01/02/04/05/06/07/08.
-  - R2 (`ce30d3b`): `MemoryCommandParser`, `WorkingSummaryBuilder`, Private Chat memory isolation, message-level `"Nhớ điều này"`, honest `MemoryLoadState` (UX-03), `"Yuna đang nhớ"` UI (UX-09).
-  - R3 (`cc41d05`): `SpeechSegmenter`, bounded sentence TTS queue + partial STT + final dedup + `voiceSpeechRate`, interrupted `"Tiếp tục"`/`"Thử lại"`, `AuraActionDrawer` cleanup (UX-13), redesigned `LiveDuplexCallActivity` unified with `ConversationStore` (UX-12, F3-07).
-  - R4 (`fa131a4`): `AttachmentStore`, `ImagePreviewEditorDialog` (90° rotate + crop), follow-up vision reference.
-  - R5 (`630/630`): `LocalActionPlanner` + `LocalActionExecutor` + `LocalActionTaskCard` (A01–A06) + redesigned `AlarmSection` with Material 3 `TimePicker` & live next-ring summary (UX-10).
-- **Next — Slice R6 (Final Polish, Release Builds & Live `Yuna_API35` Visual Audit)**:
-  - Edit-message branching (`branchFromEditedMessage`, invalidating stale working summary without replaying side effects — `H04`/`M10`) + Regenerate assistant reply in `MessageBubble` & `ChatViewModel`.
-  - Polish `FloatingChatService.kt` (replace `#00E5FF` neon & `"YUNA CYBER CHAT"` with Yuna Warm Silk/Obsidian & Terracotta tokens) + `GeneralSection.kt` Vietnamese polish.
-  - Run full Android JVM tests (`standard` + `automation`) + Python focused tests.
-  - Build & `apksigner`-verify signed Release outputs (`app-automation-release.apk`, `app-standard-release.apk`, `app-standard-release.aab`).
-  - Live `Yuna_API35` emulator E2E verification (Light + Dark modes, `0` crashes) with every screenshot inspected via `read_file` per Quy Tắc Thép.
+- **Slices Committed**:
+  - **R1 (`f60b1d4`)**: Multi-conversation SQLite WAL+FTS4 store + legacy migration, separated `(conversationId, modeId)` bindings, `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, multimodal `image_url`, WebView turn mutex, Level-A UX-01/02/04/05/06/07/08.
+  - **R2 (`ce30d3b`)**: Cross-conversation local memory (`MemoryCommandParser`), watermarked `WorkingSummaryBuilder`, Private Chat isolation, message-level `"Nhớ điều này"`, honest `MemoryLoadState` (UX-03), natural-language `"Yuna đang nhớ"` UI (UX-09).
+  - **R3 (`cc41d05`)**: Vietnamese `SpeechSegmenter`, bounded sentence TTS queue + partial STT + final dedup + `voiceSpeechRate`, interrupted `"Tiếp tục"`/`"Thử lại"`, `AuraActionDrawer` cleanup (UX-13), redesigned `LiveDuplexCallActivity` unified with `ConversationStore` (UX-12, F3-07).
+  - **R4 (`fa131a4`)**: Persistent `AttachmentStore` (EXIF + thumbnail + missing-file resilience + delete cleanup + follow-up vision reference), `ImagePreviewEditorDialog` (90° rotate + crop).
+  - **R5 (`1e55ca1`)**: Verified phone action planner & executor (`LocalActionPlanner`, `LocalActionExecutor`, `LocalActionTaskCard`, SHA-256 fingerprint confirmation, disambiguation, anti-replay `UNKNOWN_RESULT`) + UX-10 `AlarmSection` with native Material 3 `TimePicker` & live next-ring summary.
+  - **R6**: Edit-message branching + Regenerate assistant reply (`H04`/`F6-05`), single-shot `streamReply` fix, Android 14/15 `AlarmScheduler` `setAndAllowWhileIdle` fallback, `FloatingChatService` Warm Yuna tokens, `GeneralSection` & `ModelsSection` Vietnamese polish.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest` & `:app:testAutomationDebugUnitTest`: **631/631** pass (`64` suites, `0` failed/skipped).
+  - Python regression (`tests/test_memory_integration.py`, `tests/test_persona.py`): **63/63** pass.
+  - Signed Release artifacts (`apksigner` verified `CN=Yuna Companion`, SHA-256 `dae21475...`):
+    - `android/app/build/outputs/apk/automation/release/app-automation-release.apk` (`61,320,598` B)
+    - `android/app/build/outputs/apk/standard/release/app-standard-release.apk` (`61,320,873` B)
+    - `android/app/build/outputs/bundle/standardRelease/app-standard-release.aab` (`84,718,202` B)
+  - Live `Yuna_API35` visual verification: 15 Light + Dark screenshots inspected via `read_file`, `0` `AndroidRuntime:E` crashes, emulator & `adb` cleanly shut down (`REMAINING_HEAVY=0`).
+- **Remaining physical-hardware-only checks**: install signed `app-automation-release.apk` onto physical OPPO `CPH2251` when USB/Wi-Fi connected, and test live speaker/Bluetooth mic audio + lock-screen alarm bell on hardware.
 
 ---
 

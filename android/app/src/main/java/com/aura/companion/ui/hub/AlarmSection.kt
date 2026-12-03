@@ -216,7 +216,13 @@ private fun triggerQuickFiveSecondTest(context: Context, scheduler: AlarmSchedul
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
     runCatching {
-        am?.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+        val canExact = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+            am?.canScheduleExactAlarms() == true
+        if (canExact) {
+            am?.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+        } else {
+            am?.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+        }
     }
     Toast.makeText(context, "Sẽ reo thử sau 5 giây. Bạn có thể tắt màn hình để kiểm tra.", Toast.LENGTH_LONG).show()
 }

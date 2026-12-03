@@ -87,6 +87,7 @@ fun ChatScreen(
     var showDirectWebDialog by remember { mutableStateOf(false) }
     var showDirectGeminiWebDialog by remember { mutableStateOf(false) }
     var showDirectOpenAiDialog by remember { mutableStateOf(false) }
+    var editingUserMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
     // Scroll to jumped search hit when requested
     LaunchedEffect(state.highlightedMessageId, state.messages.size) {
@@ -554,6 +555,16 @@ fun ChatScreen(
                                     } else {
                                         null
                                     },
+                                    onEdit = if (message.author == ChatMessage.Author.USER && !message.failed) {
+                                        { editingUserMessage = message }
+                                    } else {
+                                        null
+                                    },
+                                    onRegenerate = if (message.author == ChatMessage.Author.AURA && !message.streaming) {
+                                        { viewModel.regenerateAssistantMessage(message.id) }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }
@@ -642,6 +653,44 @@ fun ChatScreen(
                 onClearAttachment = viewModel::clearAttachment,
             )
         }
+    }
+
+    editingUserMessage?.let { targetMsg ->
+        var editedDraft by remember(targetMsg.id) { mutableStateOf(targetMsg.text) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { editingUserMessage = null },
+            title = { Text("Chỉnh sửa & gửi lại") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Yuna sẽ tạo nhánh mới từ tin nhắn này (các phản hồi phía sau sẽ được thay thế mà không chạy lại tác vụ cũ).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = editedDraft,
+                        onValueChange = { editedDraft = it },
+                        minLines = 2,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    enabled = editedDraft.isNotBlank(),
+                    onClick = {
+                        viewModel.editAndBranchMessage(targetMsg.id, editedDraft)
+                        editingUserMessage = null
+                    },
+                ) {
+                    Text("Gửi lại từ đây")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingUserMessage = null }) { Text("Hủy") }
+            },
+        )
     }
 
     if (showHistorySheet) {

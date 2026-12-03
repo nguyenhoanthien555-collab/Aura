@@ -104,8 +104,8 @@ fun ModelsSection(
     val modelSetting = state.modelSetting
 
     HubSection(
-        title = "AI & Models",
-        subtitle = "Provider, model and API keys",
+        title = "AI & Mô hình",
+        subtitle = "Chế độ AI, mô hình và tài khoản",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {

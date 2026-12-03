@@ -346,7 +346,7 @@ fun MiniChatUI(viewModel: com.aura.companion.ui.chat.ChatViewModel, onClose: () 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.6f))
+            .background(Color.Black.copy(alpha = 0.55f))
             .clickable(onClick = onClose), // Dismiss on outside click
         contentAlignment = Alignment.Center
     ) {
@@ -357,31 +357,31 @@ fun MiniChatUI(viewModel: com.aura.companion.ui.chat.ChatViewModel, onClose: () 
                 .clip(RoundedCornerShape(24.dp))
                 .border(
                     width = 1.dp,
-                    brush = Brush.horizontalGradient(listOf(Color(0xFF00E5FF), Color(0xFFB388FF))),
+                    color = MaterialTheme.colorScheme.outlineVariant,
                     shape = RoundedCornerShape(24.dp)
                 )
-                .background(Color(0xFF0A0E17))
+                .background(MaterialTheme.colorScheme.background)
                 .clickable(enabled = false, onClick = {}) // Prevent click-through
         ) {
             androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
                 androidx.compose.foundation.layout.Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0D1117))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     androidx.compose.material3.Text(
-                        "YUNA CYBER CHAT",
+                        "Yuna · Chat nhanh",
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color(0xFF00E5FF)
+                        color = MaterialTheme.colorScheme.primary
                     )
                     androidx.compose.material3.IconButton(onClick = onClose) {
                         Icon(
                             imageVector = AuraIcons.Close,
-                            contentDescription = "Close",
-                            tint = Color(0xFFA78BFA),
+                            contentDescription = "Đóng",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -408,10 +408,10 @@ fun FloatingBubbleUI(
         modifier = Modifier
             .size(56.dp)
             .clip(CircleShape)
-            .background(Color(0xFF0D1117).copy(alpha = 0.92f))
+            .background(MaterialTheme.colorScheme.primary)
             .border(
                 width = 1.5.dp,
-                brush = Brush.sweepGradient(listOf(Color(0xFF00E5FF), Color(0xFFB388FF), Color(0xFF00E5FF))),
+                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f),
                 shape = CircleShape
             )
             .clickable(onClick = onClick)
@@ -431,7 +431,7 @@ fun FloatingBubbleUI(
         Icon(
             imageVector = AuraIcons.ChatBubble,
             contentDescription = "Yuna",
-            tint = Color(0xFF00E5FF),
+            tint = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.size(26.dp)
         )
     }

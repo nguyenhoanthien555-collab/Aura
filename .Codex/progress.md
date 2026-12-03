@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-03 14:16 — Plan v2 Slice R6 Complete, Signed Releases Built & Live `Yuna_API35` E2E Visual Audit Verified (`631/631` Tests)
+
+- **Edit-Branching, Regenerate & Final Polish (`ChatViewModel.kt`, `ChatComponents.kt`, `ChatScreen.kt`, `FloatingChatService.kt`, `GeneralSection.kt`, `ModelsSection.kt`, `PersonaPreferences.kt`, `AlarmScheduler.kt`, `AlarmSection.kt`)**:
+  - Wired `"Chỉnh sửa & gửi lại"` (branching from edited user message while invalidating stale working summaries without replaying side effects — `H04`/`M10`) and `"Tạo lại câu trả lời"` (`F6-05`) into `MessageBubble` & `ChatViewModel`.
+  - Fixed real bug caught by `H04` test in `ChatViewModel.streamReply()` (`!completedCleanly && reply.isEmpty() && !reacted`) preventing duplicate REST fallback on single-shot `StreamEvent.Complete`.
+  - Fixed real Android 14/15 `SecurityException` caught during live emulator testing in `AlarmScheduler.kt` & `AlarmSection.kt` by checking `canScheduleExactAlarms()` and falling back cleanly to `setAndAllowWhileIdle` when `SCHEDULE_EXACT_ALARM` is not granted.
+  - Restyled `FloatingChatService.kt` from `#00E5FF` neon to Yuna `MaterialTheme.colorScheme` tokens (`"Yuna · Chat nhanh"`), localized `GeneralSection.kt` & `ModelsSection.kt` headers to Vietnamese, and capitalized `PersonaPreferences.illustrativePreview()`.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **631/631** pass (`64` suites, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **631/631** pass (`64` suites, `0` fail/error/skip).
+  - Python regression: `tests/test_memory_integration.py` + `tests/test_persona.py` (**63/63** passed).
+  - Signed Release packages verified via `apksigner verify --print-certs` (`CN=Yuna Companion`, SHA-256 `dae21475...`): `app-automation-release.apk` (`61,320,598` B), `app-standard-release.apk` (`61,320,873` B), `app-standard-release.aab` (`84,718,202` B).
+  - Live `Yuna_API35` (`emulator-5554`, signed `app-automation-release.apk`, Light + Dark Mode): inspected 15 screenshots (`v2_01`–`v2_15`) covering Chat, History Sheet, AI Mode Picker, Verified Alarm Card (`Đã xác minh thành công`), Alarms + Material 3 `TimePicker`, `"Yuna đang nhớ"` + Natural Memory Dialog, Hub 6-group IA, Persona, Models, Dark Chat, and Dark `LiveDuplexCallActivity` (`0` `AndroidRuntime:E` crashes; `REMAINING_HEAVY=0`).
+
 ## 2026-12-03 13:41 — Plan v2 Slice R5 Complete: Verified Phone Actions (Fingerprint Confirmation) & Redesigned Alarm Screen (`630/630` Tests)
 
 - **Verified Phone Action Planner & Executor (`LocalActionPlanner.kt`, `LocalActionExecutor.kt`, `LocalActionTaskCard.kt`, `ChatUiState.kt`, `ChatViewModel.kt`, `ChatScreen.kt`)**:

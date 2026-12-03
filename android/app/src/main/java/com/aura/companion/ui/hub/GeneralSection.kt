@@ -62,8 +62,8 @@ fun GeneralSection(
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     HubSection(
-        title = "General",
-        subtitle = "Appearance, features, diagnostics",
+        title = "Giao diện & Chung",
+        subtitle = "Chế độ sáng/tối, màu sắc và thông số hệ thống",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -71,14 +71,14 @@ fun GeneralSection(
         AnimatedNotice(text = state.notice?.text, tone = state.notice.tone())
 
         SettingsSection(
-            title = "Appearance",
-            subtitle = "This phone only",
+            title = "Giao diện",
+            subtitle = "Chỉ lưu trên điện thoại này",
         ) {
 
             SelectRow(
-                title = "Theme",
+                title = "Chế độ sáng / tối",
                 value = state.device.themeMode.label,
-                subtitle = "Light, dark, or whatever the phone is doing",
+                subtitle = "Sáng (Warm Silk), Tối (Obsidian) hoặc theo hệ thống",
                 icon = AuraIcons.Moon,
                 onClick = { pickingTheme = true },
             )
@@ -86,11 +86,11 @@ fun GeneralSection(
             RowDivider()
 
             ToggleRow(
-                title = "Wallpaper colours",
+                title = "Màu theo hình nền (Dynamic Color)",
                 subtitle = if (dynamicSupported) {
-                    "Match Yuna's palette to your wallpaper"
+                    "Đồng bộ bảng màu của Yuna theo hình nền điện thoại"
                 } else {
-                    "Needs Android 12 or newer"
+                    "Cần Android 12 trở lên"
                 },
                 icon = AuraIcons.Palette,
                 checked = state.device.dynamicColour && dynamicSupported,
@@ -98,24 +98,28 @@ fun GeneralSection(
                 lockedReason = if (dynamicSupported) {
                     null
                 } else {
-                    "This phone's Android version has no wallpaper palette"
+                    "Phiên bản Android trên máy chưa hỗ trợ bảng màu hình nền"
                 },
                 onCheckedChange = viewModel::setDynamicColour,
             )
         }
 
         // ------------------------------------------------------------------
-        // Capabilities that apply to the whole deployment
+        // Capabilities that apply to the whole deployment (Server Core only)
         // ------------------------------------------------------------------
 
         SettingsSection(
-            title = "Abilities",
-            subtitle = "Applies to every device connected to this Yuna",
+            title = "Khả năng phía Server Core (tùy chọn)",
+            subtitle = if (state.device.isStandalone) {
+                "Chỉ áp dụng khi chuyển sang chế độ Server Core"
+            } else {
+                "Áp dụng cho mọi thiết bị kết nối cùng máy chủ Yuna"
+            },
         ) {
 
             ToggleRow(
-                title = "Tools",
-                subtitle = "Let Yuna use its tools rather than only talking",
+                title = "Công cụ trên máy chủ",
+                subtitle = "Cho phép Yuna gọi công cụ máy chủ thay vì chỉ trò chuyện",
                 icon = AuraIcons.Build,
                 checked = state.server.config.tools.enabled,
                 pending = "tools.enabled" in state.pending,
@@ -125,16 +129,12 @@ fun GeneralSection(
 
             RowDivider()
 
-            // Phase 23: settable over PATCH since it was added, with no
-            // control anywhere. The deployment that needs this - a container
-            // running in UTC whose owner is not - is exactly the one that
-            // cannot edit config.yaml. Blank means "the host's own zone".
             SelectRow(
-                title = "Yuna's time zone",
+                title = "Múi giờ máy chủ Yuna",
                 value = state.server.config.temporal.timezone.ifBlank {
-                    "Host's own zone"
+                    "Theo múi giờ máy chủ"
                 },
-                subtitle = "What \"today\" and quiet hours mean to Yuna",
+                subtitle = "Dùng cho lịch nhắc và giờ yên tĩnh trên Server Core",
                 icon = AuraIcons.Clock,
                 lockedReason = state.lockedReason("temporal.timezone"),
                 onClick = { editingTimezone = true },

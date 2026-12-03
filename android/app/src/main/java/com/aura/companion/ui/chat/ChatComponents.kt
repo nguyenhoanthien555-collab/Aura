@@ -120,6 +120,8 @@ fun MessageBubble(
     onSpeak: ((String) -> Unit)? = null,
     onRemember: (() -> Unit)? = null,
     onContinue: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
 ) {
     val fromUser = message.author == ChatMessage.Author.USER
     val clipboardManager = LocalClipboardManager.current
@@ -332,6 +334,24 @@ fun MessageBubble(
                         onClick = {
                             showMenu = false
                             onRemember()
+                        }
+                    )
+                }
+                if (fromUser && !message.failed && onEdit != null) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Chỉnh sửa & gửi lại") },
+                        onClick = {
+                            showMenu = false
+                            onEdit()
+                        }
+                    )
+                }
+                if (!fromUser && !message.streaming && onRegenerate != null) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Tạo lại câu trả lời") },
+                        onClick = {
+                            showMenu = false
+                            onRegenerate()
                         }
                     )
                 }

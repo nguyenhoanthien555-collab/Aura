@@ -330,6 +330,56 @@ class MultiConversationAndPersonaTest {
         assertTrue(autoCloud.supportsAccessibilityAutomation)
     }
 
+    @Test
+    fun `H04 F6-05 editAndBranchMessage and regenerateAssistantMessage replace tail and invalidate summary`() = runBlocking {
+        val store = InMemoryConversationStore()
+        val settings = FakeSettings(intelligenceMode = "direct_gemini_web")
+        var replyNum = 0
+        val repo = AuraRepository(
+            settings = settings,
+            session = store,
+            directGeminiWebChat = { _, _ ->
+                replyNum++
+                Result.success("Phản hồi phiên bản $replyNum")
+            },
+        )
+        val vm = ChatViewModel(
+            repository = repo,
+            settings = settings,
+            transcript = store,
+            isOnline = { true },
+        )
+
+        vm.onDraftChanged("Câu hỏi ban đầu")
+        vm.send()
+        Thread.sleep(100)
+        assertEquals(2, vm.state.value.messages.size)
+        val firstUserId = vm.state.value.messages.first().id
+
+        // Save working summary and verify editAndBranch invalidates it cleanly (H04 / M10)
+        store.saveWorkingSummary(
+            ConversationWorkingSummary(
+                conversationId = store.currentConversation().id,
+                summaryText = "Tóm tắt cũ",
+                watermarkMessageId = firstUserId,
+                sourceMessageCount = 2,
+            )
+        )
+        vm.editAndBranchMessage(firstUserId, "Câu hỏi đã chỉnh sửa")
+        Thread.sleep(100)
+
+        assertNull(store.getWorkingSummary(store.currentConversation().id))
+        assertEquals(2, vm.state.value.messages.size)
+        assertEquals("Câu hỏi đã chỉnh sửa", vm.state.value.messages.first().text)
+        assertEquals("Phản hồi phiên bản 2", vm.state.value.messages.last().text)
+
+        // Regenerate assistant message produces fresh version 3 cleanly (F6-05)
+        val assistantId = vm.state.value.messages.last().id
+        vm.regenerateAssistantMessage(assistantId)
+        Thread.sleep(100)
+        assertEquals("Phản hồi phiên bản 3", vm.state.value.messages.last().text)
+    }
+
     private fun fakeImageBitmap(): ImageBitmap = object : ImageBitmap {
         override val width: Int = 4
         override val height: Int = 4

@@ -1579,7 +1579,7 @@ class ChatViewModel(
         slowNotice.cancel()
 
         // Nothing arrived and no reaction was processed: let the caller try the REST path only for server-backed cloud mode.
-        if (reply.isEmpty() && !reacted) {
+        if (!completedCleanly && reply.isEmpty() && !reacted) {
             if (failure is AuraError.RateLimited || (settings.current.isStandalone && failure != null)) {
                 _state.update { current ->
                     current.copy(
@@ -1739,6 +1739,70 @@ class ChatViewModel(
             it.copy(
                 messages = list.filterNot { m -> m.id == messageId },
                 draft = precedingUser.text,
+                error = null,
+            )
+        }
+        send()
+    }
+
+    /**
+     * Edits an earlier user message to create a clean branch from that point onward,
+     * invalidating any stale working summary without replaying prior side effects
+     * (Plan F6-05, H04, M10).
+     */
+    fun editAndBranchMessage(messageId: String, newText: String) {
+        val cleaned = newText.trim()
+        if (cleaned.isBlank()) return
+        if (_state.value.isSending) cancelCurrentTurn()
+
+        val list = _state.value.messages
+        val idx = list.indexOfFirst { it.id == messageId && it.author == ChatMessage.Author.USER }
+        if (idx < 0) return
+
+        val prefix = list.subList(0, idx)
+        val store = conversationStore
+        val activeConvId = _state.value.activeConversationId
+        if (store != null && activeConvId.isNotBlank()) {
+            store.invalidateWorkingSummary(activeConvId)
+            store.write(prefix.map { it.stored() })
+        }
+        kept = prefix
+        _state.update {
+            it.copy(
+                messages = prefix,
+                draft = cleaned,
+                activeLocalAction = null,
+                error = null,
+            )
+        }
+        send()
+    }
+
+    /**
+     * Regenerates an assistant reply from its preceding user prompt while discarding
+     * messages after that reply and invalidating stale summaries (Plan F6-05).
+     */
+    fun regenerateAssistantMessage(messageId: String) {
+        if (_state.value.isSending) cancelCurrentTurn()
+        val list = _state.value.messages
+        val idx = list.indexOfFirst { it.id == messageId && it.author == ChatMessage.Author.AURA }
+        if (idx <= 0) return
+        val userIdx = list.subList(0, idx).indexOfLast { it.author == ChatMessage.Author.USER }
+        if (userIdx < 0) return
+        val userPrompt = list[userIdx].text
+        val prefixBeforeUser = list.subList(0, userIdx)
+        val store = conversationStore
+        val activeConvId = _state.value.activeConversationId
+        if (store != null && activeConvId.isNotBlank()) {
+            store.invalidateWorkingSummary(activeConvId)
+            store.write(prefixBeforeUser.map { it.stored() })
+        }
+        kept = prefixBeforeUser
+        _state.update {
+            it.copy(
+                messages = prefixBeforeUser,
+                draft = userPrompt,
+                activeLocalAction = null,
                 error = null,
             )
         }
