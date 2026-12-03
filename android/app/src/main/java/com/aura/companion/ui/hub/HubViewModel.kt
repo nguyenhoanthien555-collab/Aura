@@ -959,6 +959,9 @@ class HubViewModel(
     fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences) =
         settings.setPersonaPreferences(persona)
 
+    fun setVoiceSpeechRate(rate: Float) =
+        settings.setVoiceSpeechRate(rate)
+
     fun saveDirectWebSession(extractedCookie: String?) {
         if (!extractedCookie.isNullOrBlank()) {
             settings.setChatgptSessionToken(extractedCookie)

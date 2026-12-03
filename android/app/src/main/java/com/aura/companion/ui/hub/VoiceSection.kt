@@ -70,6 +70,31 @@ fun VoiceSection(
 
             RowDivider()
 
+            val currentRate = state.device.voiceSpeechRate
+            val rateLabel = when {
+                currentRate <= 0.88f -> "Chậm (0.85x)"
+                currentRate <= 1.07f -> "Chuẩn (1.0x)"
+                currentRate <= 1.22f -> "Nhanh (1.15x)"
+                else -> "Rất nhanh (1.3x)"
+            }
+            SelectRow(
+                title = "Tốc độ đọc của Yuna",
+                value = rateLabel,
+                subtitle = "Áp dụng cho giọng đọc trong khung chat và cuộc gọi trực tiếp",
+                icon = AuraIcons.VolumeUp,
+                onClick = {
+                    val next = when {
+                        currentRate <= 0.88f -> 1.0f
+                        currentRate <= 1.07f -> 1.15f
+                        currentRate <= 1.22f -> 1.3f
+                        else -> 0.85f
+                    }
+                    viewModel.setVoiceSpeechRate(next)
+                },
+            )
+
+            RowDivider()
+
             StatusRow(
                 title = "Đọc phản hồi (TTS trên máy)",
                 value = "Android TTS / Server TTS",

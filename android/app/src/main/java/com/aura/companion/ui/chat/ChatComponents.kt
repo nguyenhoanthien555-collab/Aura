@@ -119,6 +119,7 @@ fun MessageBubble(
     onReact: (String) -> Unit,
     onSpeak: ((String) -> Unit)? = null,
     onRemember: (() -> Unit)? = null,
+    onContinue: (() -> Unit)? = null,
 ) {
     val fromUser = message.author == ChatMessage.Author.USER
     val clipboardManager = LocalClipboardManager.current
@@ -358,6 +359,41 @@ fun MessageBubble(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            }
+        } else if (!fromUser && message.interrupted && !message.streaming) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onContinue != null) {
+                    TextButton(
+                        onClick = onContinue,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(
+                            text = "Tiếp tục",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onRetry,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Icon(
+                        imageVector = AuraIcons.Refresh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Thử lại",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -1029,9 +1065,9 @@ private fun AuraActionDrawer(
                             )
                             Text(
                                 text = if (isThinkingEnabled)
-                                    "Bật: Phân tích sâu đa bước • Phù hợp việc khó"
+                                    "Bật: Phân tích kỹ từng bước • Phù hợp việc phức tạp"
                                 else
-                                    "Tắt: Phản hồi nhanh 1-2s • Tối ưu trò chuyện",
+                                    "Tắt: Trả lời trực tiếp • Gọn nhẹ cho trò chuyện hằng ngày",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1057,7 +1093,7 @@ private fun AuraActionDrawer(
                 }
             }
 
-            // QUICK ACTIONS ROW
+            // QUICK ACTIONS ROW (chat-specific only; Memory/Alarms live in bottom dock — UX-13)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1065,30 +1101,23 @@ private fun AuraActionDrawer(
                 QuickActionChip(
                     icon = AuraIcons.Camera,
                     label = "Gửi ảnh",
-                    tint = MaterialTheme.colorScheme.secondary,
+                    tint = MaterialTheme.colorScheme.primary,
                     isLoading = isProcessingImage,
                     onClick = onOpenPhotoPicker,
                     modifier = Modifier.weight(1f),
                 )
                 QuickActionChip(
+                    icon = AuraIcons.Spark,
+                    label = "Tóm tắt ngắn",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    onClick = { onQuickPrompt("Tóm tắt ngắn gọn các ý chính cuộc trò chuyện này giúp anh") },
+                    modifier = Modifier.weight(1f),
+                )
+                QuickActionChip(
                     icon = AuraIcons.MonitorHeart,
-                    label = "Đo máy",
+                    label = "Thông số máy",
                     tint = MaterialTheme.colorScheme.tertiary,
-                    onClick = { onQuickPrompt("Kiểm tra thông số phần cứng Laptop & Điện thoại") },
-                    modifier = Modifier.weight(1f),
-                )
-                QuickActionChip(
-                    icon = AuraIcons.Memory,
-                    label = "Trí nhớ",
-                    tint = MaterialTheme.colorScheme.primary,
-                    onClick = { onQuickPrompt("Xem danh sách ký ức & tri thức đã ghi nhớ") },
-                    modifier = Modifier.weight(1f),
-                )
-                QuickActionChip(
-                    icon = AuraIcons.Alarm,
-                    label = "Báo thức",
-                    tint = Color(0xFFD97706),
-                    onClick = { onQuickPrompt("Đặt báo thức") },
+                    onClick = { onQuickPrompt("Kiểm tra thông số pin và trạng thái thiết bị hiện tại") },
                     modifier = Modifier.weight(1f),
                 )
             }

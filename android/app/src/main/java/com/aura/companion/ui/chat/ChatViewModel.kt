@@ -1311,6 +1311,9 @@ class ChatViewModel(
         var reacted = false
         var completedCleanly = false
         var failure: AuraError? = null
+        val speechSegmenter = com.aura.companion.voice.SpeechSegmenter()
+        var streamedSentenceCount = 0
+        val speechTurnKey = turnToken ?: messageId
 
         repository.stream(message, context).collect { event ->
             if (turnToken != null && activeTurnToken != turnToken) return@collect
@@ -1365,6 +1368,13 @@ class ChatViewModel(
                     }
 
                     if (reply.isNotEmpty()) {
+                        if (_state.value.isTtsEnabled && voiceManager != null) {
+                            val readySentences = speechSegmenter.pushDelta(event.text)
+                            for (sentence in readySentences) {
+                                runCatching { voiceManager?.enqueueSentence(sentence, speechTurnKey) }
+                                streamedSentenceCount++
+                            }
+                        }
                         val ttftMs = if (first) ((System.nanoTime() - startMs) / 1_000_000L).coerceAtLeast(1L) else null
                         _state.update { current ->
                             current.copy(
@@ -1407,8 +1417,15 @@ class ChatViewModel(
                     } ?: false
 
                     val finalText = event.text?.takeIf { t -> t.isNotBlank() } ?: reply
-                    if (_state.value.isTtsEnabled && finalText.isNotBlank()) {
-                        voiceManager?.speak(finalText)
+                    if (_state.value.isTtsEnabled && finalText.isNotBlank() && voiceManager != null) {
+                        if (streamedSentenceCount > 0) {
+                            val tail = speechSegmenter.flush()
+                            for (sentence in tail) {
+                                runCatching { voiceManager?.enqueueSentence(sentence, speechTurnKey) }
+                            }
+                        } else {
+                            runCatching { voiceManager?.speak(finalText) }
+                        }
                     }
 
                     val reportedProvider = event.provider?.takeIf { it.isNotBlank() }
@@ -1588,6 +1605,44 @@ class ChatViewModel(
     }
 
     /**
+     * Continues an interrupted assistant reply without re-asking the full question from scratch
+     * (Plan F2-05 / R03).
+     */
+    fun continueInterruptedMessage(messageId: String) {
+        if (_state.value.isSending) return
+        val target = _state.value.messages.firstOrNull {
+            it.id == messageId && it.author == ChatMessage.Author.AURA && it.interrupted
+        } ?: return
+        val tailSnippet = target.text.trim().takeLast(120)
+        _state.update {
+            it.copy(
+                draft = "Hãy viết tiếp ngay sau đoạn: \"$tailSnippet\"",
+                error = null,
+            )
+        }
+        send()
+    }
+
+    /**
+     * Retries the user prompt immediately preceding an interrupted assistant reply (Plan F2-05).
+     */
+    fun retryInterruptedMessage(messageId: String) {
+        if (_state.value.isSending) return
+        val list = _state.value.messages
+        val idx = list.indexOfFirst { it.id == messageId && it.author == ChatMessage.Author.AURA }
+        if (idx <= 0) return
+        val precedingUser = list.subList(0, idx).lastOrNull { it.author == ChatMessage.Author.USER } ?: return
+        _state.update {
+            it.copy(
+                messages = list.filterNot { m -> m.id == messageId },
+                draft = precedingUser.text,
+                error = null,
+            )
+        }
+        send()
+    }
+
+    /**
      * Show a companion message that arrived out of band.
      *
      * Called when the user opens the app from a notification, so the thing
@@ -1685,24 +1740,32 @@ class ChatViewModel(
     }
 
     fun startVoiceInput() {
+        // Immediate barge-in: silence any ongoing Yuna speech when user taps mic (Plan F3-05 / V03)
+        voiceManager?.stopSpeaking()
+        _state.update { it.copy(partialVoiceText = "") }
         voiceManager?.startListening(
             onResult = { recognized ->
                 _state.update { current ->
                     val combined = if (current.draft.isBlank()) recognized else "${current.draft} $recognized"
-                    current.copy(draft = combined)
+                    current.copy(draft = combined, partialVoiceText = "")
                 }
             },
             onError = { errorMsg ->
-                _state.update { it.copy(error = AuraError.Unavailable(errorMsg)) }
-            }
+                _state.update { it.copy(partialVoiceText = "", error = AuraError.Unavailable(errorMsg)) }
+            },
+            onPartialResult = { partial ->
+                _state.update { it.copy(partialVoiceText = partial) }
+            },
         )
     }
 
     fun stopVoiceInput() {
+        _state.update { it.copy(partialVoiceText = "") }
         voiceManager?.stopListening()
     }
 
     fun cancelVoiceInput() {
+        _state.update { it.copy(partialVoiceText = "") }
         voiceManager?.cancelListening()
     }
 

@@ -178,6 +178,7 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
                 prefs.getString(KEY_PERSONA_EMOJI_LEVEL, null)
             ),
         ),
+        voiceSpeechRate = prefs.getFloat(KEY_VOICE_SPEECH_RATE, 1.0f).coerceIn(0.75f, 1.5f),
     )
 
     /**
@@ -314,6 +315,12 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         _settings.value = read()
     }
 
+    override fun setVoiceSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.75f, 1.5f)
+        prefs.edit().putFloat(KEY_VOICE_SPEECH_RATE, clamped).apply()
+        _settings.value = read()
+    }
+
     fun clear() {
         prefs.edit()
             .remove("trusted_core_profiles").remove("trusted_core_id")
@@ -357,6 +364,7 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         private const val KEY_PERSONA_DETAIL_LEVEL = "persona_detail_level"
         private const val KEY_PERSONA_TONE = "persona_tone"
         private const val KEY_PERSONA_EMOJI_LEVEL = "persona_emoji_level"
+        private const val KEY_VOICE_SPEECH_RATE = "voice_speech_rate"
 
         /**
          * Accept what a human would type.
@@ -438,6 +446,7 @@ data class AuraSettings(
     val directOpenAiApiKey: String = "",
     val directOpenAiModel: String = SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL,
     val persona: com.aura.companion.data.chat.PersonaPreferences = com.aura.companion.data.chat.PersonaPreferences(),
+    val voiceSpeechRate: Float = 1.0f,
 ) {
     val isOnDevice: Boolean get() = intelligenceMode == "on_device"
 

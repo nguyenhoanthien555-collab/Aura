@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-03 13:23 — Plan v2 Slice R3 Complete: Streaming Sentence TTS, Natural Voice & Redesigned Live Call (`620/620` Tests)
+
+- **Vietnamese `SpeechSegmenter` & Bounded Voice Queue (`SpeechSegmenter.kt`, `AuraVoiceManager.kt`, `DeviceSettings.kt`, `SettingsStore.kt`, `VoiceSection.kt`, `HubViewModel.kt`)**:
+  - Added incremental Vietnamese/English `SpeechSegmenter` guarding abbreviations (`TP.`, `TS.`, `PGS.`, `ThS.`, `v.v.`, `Mr.`, `Dr.`), decimals (`31.5`), ellipses, URLs, code fences, JSON blocks, and DOM revision lag (`R06`).
+  - Added bounded `MAX_TTS_QUEUE_DEPTH = 6` sentence TTS queue with `speechGeneration` + `turnToken` invalidation, instant barge-in `stopSpeaking()`, `AUDIOFOCUS_LOSS_TRANSIENT` handling, partial STT `onPartialResult` + `AtomicBoolean` final-result deduplication, and persisted `voiceSpeechRate` (`0.75x..1.5x`) selector in `VoiceSection`.
+- **Streaming Resilience & Action Drawer Polish (`ChatUiState.kt`, `ChatViewModel.kt`, `ChatComponents.kt`, `ChatScreen.kt`)**:
+  - Wired sentence-level streaming TTS inside `ChatViewModel.streamReply` with error isolation (TTS failures never disrupt text replies), live partial STT banner above Composer, and inline **`Tiếp tục`** / **`Thử lại`** actions on interrupted assistant replies (`F2-05`/`R03`).
+  - Cleaned `AuraActionDrawer`: replaced fake `"Phản hồi nhanh 1-2s"` claim and removed duplicate `"Trí nhớ"`/`"Báo thức"` tab chips (`UX-13`).
+- **Redesigned Unified `LiveDuplexCallActivity` (`UX-12`, `F3-07`, `§21.5`)**:
+  - Replaced hardcoded neon `#030712`/`#8B5CF6`/`#22D3EE` with `AuraTheme` Warm Silk / Obsidian & Terracotta tokens, grounded active AI mode pill, breathing Terracotta orb, live interim STT & `"Bạn"`/`"Yuna"` transcript bubbles, sentence-level streaming TTS, distinct state-aware buttons (`"Bắt đầu"` / `"Dừng nói & Nghe tiếp"` / `"Nghe tiếp"`), and unified `ConversationStore` persistence.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest`: **620/620** pass (`62` suites, `0` fail/error/skip); `:app:testAutomationDebugUnitTest`: **620/620** pass (`62` suites, `0` fail/error/skip — includes `StreamingAndVoiceExperienceTest.kt`).
+
 ## 2026-12-03 13:12 — Plan v2 Slice R2 Complete: Cross-Conversation Memory, Watermarked Summaries & "Yuna đang nhớ" UI (`615/615` Tests)
 
 - **Cross-Conversation Local Memory & Watermarked Summaries (`MemoryCommandParser.kt`, `WorkingSummaryBuilder.kt`, `SharedContextBuilder.kt`, `AuraRepository.kt`, `ChatViewModel.kt`, `ChatComponents.kt`, `ChatScreen.kt`)**:

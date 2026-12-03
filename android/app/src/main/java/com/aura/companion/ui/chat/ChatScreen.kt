@@ -535,11 +535,22 @@ fun ChatScreen(
                             Box(modifier = Modifier.fillMaxWidth().animateItem()) {
                                 MessageBubble(
                                     message = message,
-                                    onRetry = { viewModel.retry(message.id) },
+                                    onRetry = {
+                                        if (message.author == ChatMessage.Author.AURA && message.interrupted) {
+                                            viewModel.retryInterruptedMessage(message.id)
+                                        } else {
+                                            viewModel.retry(message.id)
+                                        }
+                                    },
                                     onReact = { emoji -> viewModel.react(message.id, emoji) },
                                     onSpeak = { text -> viewModel.speak(text) },
                                     onRemember = if (message.author == ChatMessage.Author.USER && !message.failed) {
                                         { viewModel.rememberMessage(message) }
+                                    } else {
+                                        null
+                                    },
+                                    onContinue = if (message.author == ChatMessage.Author.AURA && message.interrupted) {
+                                        { viewModel.continueInterruptedMessage(message.id) }
                                     } else {
                                         null
                                     },
@@ -565,6 +576,37 @@ fun ChatScreen(
                         onApprove = { viewModel.approveToolConsent(consent.requestId) },
                         onDeny = { viewModel.denyToolConsent(consent.requestId) },
                     )
+                }
+            }
+
+            AnimatedVisibility(visible = state.isListening && state.partialVoiceText.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = AuraIcons.Mic,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = state.partialVoiceText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 

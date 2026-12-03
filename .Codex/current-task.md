@@ -1,15 +1,15 @@
-# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slices R1 & R2 Complete (`615/615` Tests), Proceeding to Slice R3 (2026-12-03 13:12)
+# Current Task: Implementing Yuna Experience Upgrade Plan v2 (`docs/YUNA_EXPERIENCE_UPGRADE_PLAN_2026-12-03.md`) — Slices R1–R3 Complete (`620/620` Tests), Proceeding to Slice R4 (2026-12-03 13:23)
 
 Active implementation of approved Plan v2 across Slices R1 -> R6 (Functional Pillars F1–F7 + Native Android Mobile UI/UX Redesign UX-01..UX-14):
 
 - **Done — P0 Baseline + Slice R1 (`f60b1d4`, `609/609` tests)**: Multi-conversation SQLite WAL + FTS4 store, separated `(conversationId, modeId)` provider bindings, `ModeCapabilities`, `PersonaPreferences`, `SharedContextBuilder`, `ConversationHistorySheet`, `AiModePickerSheet`, `PersonaSection`, real multimodal `image_url` + cancel-safe SSE, WebView turn mutex, Level-A UX-01/02/04/05/06/07/08 fixes.
-- **Done — Slice R2 (`615/615` tests)**: `MemoryCommandParser` (explicit remember/update/forget, M02 superseding, M03 multi-project disambiguation, M04 secret blocking, M05 hypothetical guard), `WorkingSummaryBuilder` (M09 watermark + M10 invalidation), Private Chat memory isolation (M07), message-level `"Nhớ điều này"` (F1-03/04), honest `MemoryLoadState` (UX-03), and natural-language `"Yuna đang nhớ"` UI (UX-09).
-- **Next — Slice R3 (F2 Streaming Polish + F3 Natural Voice + UX-12/13)**:
-  - Vietnamese incremental `SpeechSegmenter` (abbreviations, decimals, ellipses, code/URL skipping, DOM revision prefix safety — R06).
-  - Bounded sentence TTS queue + partial STT callback + final dedup + `speechRate` setting + audio focus / lifecycle cleanup in `AuraVoiceManager` (V01–V07).
-  - Partial reply preservation with `"Tiếp tục"` / `"Thử lại"` on interrupted turns (`ChatViewModel`/`ChatComponents`) + remove fake `"Phản hồi nhanh 1-2s"` & duplicate bottom tabs from `AuraActionDrawer` (UX-13).
-  - Redesign `LiveDuplexCallActivity` to Yuna Warm Silk / Obsidian & Terracotta tokens + sentence-level streaming TTS + unified `ConversationStore` persistence (UX-12, F3-07).
-- **Remaining — Slices R4 (F4 Persistent AttachmentStore + Crop/Rotate + Follow-up Vision), R5 (F5 Verified Phone Actions + AlarmSection redesign), R6 (F6 Edit/Branch/Regenerate + Remaining Polish + Signed Release APKs/AAB + Live `Yuna_API35` Light/Dark E2E Visual Audit)**.
+- **Done — Slice R2 (`ce30d3b`, `615/615` tests)**: `MemoryCommandParser`, `WorkingSummaryBuilder`, Private Chat memory isolation, message-level `"Nhớ điều này"`, honest `MemoryLoadState` (UX-03), natural-language `"Yuna đang nhớ"` UI (UX-09).
+- **Done — Slice R3 (`620/620` tests)**: `SpeechSegmenter` (R06), bounded sentence TTS queue + partial STT + final dedup + `voiceSpeechRate` (`AuraVoiceManager`/`VoiceSection`), interrupted `"Tiếp tục"`/`"Thử lại"`, `AuraActionDrawer` cleanup (UX-13), redesigned `LiveDuplexCallActivity` unified with `ConversationStore` (UX-12, F3-07).
+- **Next — Slice R4 (F4 Persistent Vision Attachments + Preview/Rotate/Crop + Follow-up Vision)**:
+  - `AttachmentStore` saving bounded EXIF-rotated JPEG (`<= 1280px`) + separate thumbnail (`<= 320px`) under `filesDir/attachments/<convId>/`, linked via `ConversationStore` attachment metadata, missing-file resilience after restart (`I05`), and cleanup on conversation delete (`H06`).
+  - `ImagePreviewEditorDialog` (preview + 90° rotate + aspect/region crop before sending — `F4-01/02`, `I03`).
+  - Follow-up image reference resolver (`F4-05`, `I06`): when user references `"ảnh trên"` / `"nút đó"` / `"chỗ đó"` on a vision-capable mode, attaches the latest valid attachment from that conversation within budget.
+- **Remaining — Slices R5 (F5 Verified Phone Actions + AlarmSection redesign), R6 (F6 Edit/Branch/Regenerate + Remaining Polish + Signed Release APKs/AAB + Live `Yuna_API35` Light/Dark E2E Visual Audit)**.
 
 ---
 

@@ -120,4 +120,8 @@ class FakeSettings(
     override fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences) {
         current = current.copy(persona = persona)
     }
+
+    override fun setVoiceSpeechRate(rate: Float) {
+        current = current.copy(voiceSpeechRate = rate.coerceIn(0.75f, 1.5f))
+    }
 }

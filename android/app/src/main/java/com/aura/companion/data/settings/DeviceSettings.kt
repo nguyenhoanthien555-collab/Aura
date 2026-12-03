@@ -46,4 +46,6 @@ interface DeviceSettings : SettingsProvider {
     fun setDirectOpenAiModel(model: String)
 
     fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences)
+
+    fun setVoiceSpeechRate(rate: Float)
 }
