@@ -77,8 +77,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aura.companion.R
+import com.aura.companion.ui.components.RowDivider
+import com.aura.companion.ui.components.YunaCrystalCrest
 import com.aura.companion.ui.theme.AuraIcons
 import com.aura.companion.ui.theme.auraGlassBlur
+import com.aura.companion.ui.theme.prismaWarnAccent
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -133,9 +136,9 @@ fun MessageBubble(
         horizontalAlignment = if (fromUser) Alignment.End else Alignment.Start,
     ) {
         val bubbleShape = if (fromUser) {
-            RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+            RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp)
         } else {
-            RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+            RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
         }
 
         val borderStroke = if (fromUser) {
@@ -161,7 +164,7 @@ fun MessageBubble(
             shape = bubbleShape,
             color = bubbleBg,
             border = if (fromUser) null else borderStroke,
-            tonalElevation = if (fromUser) 0.dp else 1.dp,
+            tonalElevation = 0.dp,
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (!fromUser) {
@@ -548,24 +551,7 @@ fun EmptyConversation(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                ),
-                modifier = Modifier.size(68.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = AuraIcons.Spark,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
-            }
+            YunaCrystalCrest(size = 78.dp)
 
             Spacer(Modifier.height(16.dp))
 
@@ -573,12 +559,15 @@ fun EmptyConversation(
                 text = stringResource(
                     if (isConfigured) R.string.empty_title else R.string.empty_title_setup
                 ),
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                ),
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurface,
             )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
             Text(
                 text = stringResource(
@@ -597,37 +586,46 @@ fun EmptyConversation(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Text(stringResource(R.string.action_open_settings))
                 }
             } else {
-                Spacer(Modifier.height(24.dp))
-                Column(
+                Spacer(Modifier.height(26.dp))
+                Text(
+                    text = "GỢI Ý BẮT ĐẦU",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, bottom = 8.dp),
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    tonalElevation = 0.dp,
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val quickPrompts = listOf(
-                        "⚡ Kiểm tra thông số phần cứng Laptop & Điện thoại" to "Hãy cho tôi biết chi tiết tình trạng phần cứng máy tính và điện thoại hiện tại.",
-                        "🧠 Xem danh sách ký ức & tri thức đã ghi nhớ" to "Yuna đang lưu giữ những sự thật và thông tin gì về tôi?",
-                        "🔍 Tìm kiếm tin tức công nghệ hôm nay" to "Tìm kiếm tin tức công nghệ và AI nổi bật trong ngày hôm nay.",
-                        "💬 Chào Yuna, hôm nay mình làm việc nhé!" to "Chào Yuna, hôm nay có việc gì đáng chú ý không em?",
-                    )
-                    quickPrompts.forEach { (label, prompt) ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                            tonalElevation = 1.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectPrompt(prompt) }
-                        ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val quickPrompts = listOf(
+                            "Hôm nay có gì đáng chú ý không em?" to "Chào Yuna, hôm nay có việc gì đáng chú ý không em?",
+                            "Đặt giúp anh báo thức 7h sáng mai" to "Đặt báo thức 7h00 sáng mai",
+                            "Em đang ghi nhớ những gì về anh?" to "Yuna đang lưu giữ những sự thật và thông tin gì về tôi?",
+                        )
+                        quickPrompts.forEachIndexed { idx, (label, prompt) ->
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPrompt(prompt) }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -636,13 +634,15 @@ fun EmptyConversation(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f),
                                 )
+                                Spacer(Modifier.width(8.dp))
                                 Icon(
                                     imageVector = AuraIcons.ChevronRight,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
+                            if (idx < quickPrompts.lastIndex) RowDivider()
                         }
                     }
                 }
@@ -771,21 +771,22 @@ fun Composer(
     }
 
     var isDrawerOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val warnAccent = prismaWarnAccent()
 
-    val composerShape = RoundedCornerShape(26.dp)
+    val composerShape = RoundedCornerShape(16.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         shape = composerShape,
         color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+            MaterialTheme.colorScheme.outlineVariant,
         ),
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
             if (attachedImageBitmap != null) {
@@ -866,23 +867,14 @@ fun Composer(
                 IconButton(
                     onClick = { isDrawerOpen = !isDrawerOpen },
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .background(
                             color = when {
                                 isDrawerOpen -> MaterialTheme.colorScheme.primary
-                                isThinkingEnabled -> Color(0x28D97706)
+                                isThinkingEnabled -> warnAccent.copy(alpha = 0.16f)
                                 else -> MaterialTheme.colorScheme.surfaceVariant
                             },
-                            shape = CircleShape,
-                        )
-                        .border(
-                            1.dp,
-                            when {
-                                isDrawerOpen -> MaterialTheme.colorScheme.primary
-                                isThinkingEnabled -> Color(0xFFD97706)
-                                else -> MaterialTheme.colorScheme.outlineVariant
-                            },
-                            CircleShape,
+                            shape = RoundedCornerShape(10.dp),
                         ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -891,7 +883,7 @@ fun Composer(
                             contentDescription = if (isDrawerOpen) "Đóng ngăn kéo" else "Mở ngăn kéo chức năng Yuna",
                             tint = when {
                                 isDrawerOpen -> MaterialTheme.colorScheme.onPrimary
-                                isThinkingEnabled -> Color(0xFFD97706)
+                                isThinkingEnabled -> warnAccent
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             modifier = Modifier.size(18.dp),
@@ -899,9 +891,9 @@ fun Composer(
                         if (isThinkingEnabled && !isDrawerOpen) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .align(Alignment.TopEnd)
-                                    .background(Color(0xFFD97706), CircleShape)
+                                    .background(warnAccent, CircleShape)
                             )
                         }
                     }
@@ -958,15 +950,10 @@ fun Composer(
                                 }
                             },
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .background(
                                     color = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = CircleShape
-                                )
-                                .border(
-                                    1.dp,
-                                    if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
-                                    CircleShape
+                                    shape = RoundedCornerShape(10.dp),
                                 ),
                         ) {
                             Icon(
@@ -983,13 +970,14 @@ fun Composer(
                 FilledIconButton(
                     onClick = if (isSending) onStop else onSend,
                     enabled = isSending || canSend,
+                    shape = RoundedCornerShape(10.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                     ),
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(38.dp),
                 ) {
                     if (isSending) {
                         Icon(
@@ -1024,7 +1012,8 @@ private fun AuraActionDrawer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val drawerShape = RoundedCornerShape(18.dp)
+    val drawerShape = RoundedCornerShape(14.dp)
+    val warnAccent = prismaWarnAccent()
     Surface(
         shape = drawerShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1074,13 +1063,13 @@ private fun AuraActionDrawer(
             }
 
             // Thinking Mode Toggle Card
-            val thinkingCardShape = RoundedCornerShape(14.dp)
+            val thinkingCardShape = RoundedCornerShape(12.dp)
             Surface(
                 shape = thinkingCardShape,
-                color = if (isThinkingEnabled) Color(0x1FD97706) else MaterialTheme.colorScheme.surface,
+                color = if (isThinkingEnabled) warnAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp,
-                    if (isThinkingEnabled) Color(0xFFD97706) else MaterialTheme.colorScheme.outlineVariant,
+                    if (isThinkingEnabled) warnAccent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1099,15 +1088,15 @@ private fun AuraActionDrawer(
                             modifier = Modifier
                                 .size(34.dp)
                                 .background(
-                                    if (isThinkingEnabled) Color(0x28D97706) else MaterialTheme.colorScheme.surfaceVariant,
-                                    CircleShape,
+                                    if (isThinkingEnabled) warnAccent.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    RoundedCornerShape(9.dp),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = AuraIcons.Lightbulb,
                                 contentDescription = null,
-                                tint = if (isThinkingEnabled) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (isThinkingEnabled) warnAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -1120,9 +1109,9 @@ private fun AuraActionDrawer(
                             )
                             Text(
                                 text = if (isThinkingEnabled)
-                                    "Bật: Phân tích kỹ từng bước • Phù hợp việc phức tạp"
+                                    "Bật: Phân tích kỹ từng bước · Phù hợp việc phức tạp"
                                 else
-                                    "Tắt: Trả lời trực tiếp • Gọn nhẹ cho trò chuyện hằng ngày",
+                                    "Tắt: Trả lời trực tiếp · Gọn nhẹ cho trò chuyện hằng ngày",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1133,7 +1122,7 @@ private fun AuraActionDrawer(
 
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (isThinkingEnabled) Color(0xFFD97706) else MaterialTheme.colorScheme.surfaceVariant,
+                        color = if (isThinkingEnabled) warnAccent else MaterialTheme.colorScheme.surfaceVariant,
                     ) {
                         Text(
                             text = if (isThinkingEnabled) "BẬT" else "TẮT",

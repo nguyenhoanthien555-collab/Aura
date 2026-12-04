@@ -1,4 +1,23 @@
-# Current Task: Full-Stack YUNA `EL4CTEO/fast-anything` v1.5.1 Optimization — COMPLETE & VERIFIED (8 Rust Ports Active, `657/657` Tests Pass) (2026-12-04 16:18)
+# Current Task: Yuna PRISMA v3.0 Crystal Editorial UI/UX Redesign — COMPLETE, VERIFIED LIVE & PUSHED (2026-12-05 01:15)
+
+Redesigned Yuna's Android UI/UX (especially Control Hub, Bottom Navigation Dock, Chat, Memory, Alarms, Live Call, Theme/Surfaces, Launcher Icon) and aligned Desktop Web Console (`aura_web_ui.html`, `web/companion.js`) to the owner's PRISMA v3.0 Crystal Editorial design language (`E:\Rhythm game (no name yet)\prisma`):
+
+- **Design System & Visual Identity**:
+  - Adaptive PRISMA Lavender Mist (Light `#F6F3FA` / `#8E70CE` / `#689CD0` / `#D28CB4`) + Midnight Aetheria Indigo (Dark `#1E1B29` / `#282436` / `#B79EEB` / `#8AB3DA` / `#D99BBE`) in `Color.kt`, `Theme.kt`, `AuraSurfaces.kt`, `res/values/colors.xml`.
+  - New `YunaCrystalCrest.kt` geometric crystal emblem across TopAppBar, Hub Hero, Chat Empty State, and Live Voice Call.
+- **Hub, Dock & Screen Decluttering**:
+  - `HubScreen.kt`: Compact Sanctuary Hero (Crest + greeting + live status + 3-column hairline glance strip + focused `10dp` CTAs), top-bar `● HỆ THỐNG` pill removed, 6 noisy groups consolidated into 3 calm editorial groups + 1 collapsible `Hệ thống & Kết nối nâng cao` drawer.
+  - `SettingsComponents.kt` & `AuraCyberDock.kt`: Zero nested bordered icon boxes, uppercase tracked micro-kickers, `14dp` hairline flat glass panels, grounded edge-to-edge frosted bottom dock.
+  - `ChatScreen.kt`, `ChatComponents.kt`, `MemorySection.kt`, `AlarmSection.kt`, `GeneralSection.kt`, `AiModePickerSheet.kt`, `ConversationHistorySheet.kt`, `LiveDuplexCallActivity.kt`: unified `1dp` hairline headers, 3 single-line hairline chat starters, single-line Memory search + `+ Thêm` row, `10dp` buttons/tabs, `YunaCrystalCrest` live call orb.
+  - `aura_web_ui.html`, `web/companion.js`: aligned Desktop Web Console tokens to Midnight Aetheria Indigo + Lavender/Sky/Sakura + `Manrope`.
+- **Verification**:
+  - **632/632** JVM unit tests pass on BOTH `standard` and `automation` (`0` failed/skipped).
+  - Signed Release APKs (`app-automation-release.apk`, `app-standard-release.apk`) R8-minified, `lintVital` clean, `apksigner` verified (`v2 + v3`).
+  - Live visual audit of 6 Light + Dark Release screenshots on `Yuna_API35` GPU emulator (`prisma_final_01`..`06`, `0` crashes), refined 3 micro-flaws caught in pass 1 (Memory search wrapping, Hub mist softness, Chat starter orphan word) and re-verified on signed Release APK.
+
+---
+
+# Previous Task: Full-Stack YUNA `EL4CTEO/fast-anything` v1.5.1 Optimization — COMPLETE & VERIFIED (8 Rust Ports Active, `657/657` Tests Pass) (2026-12-04 16:18)
 
 Applied `fast-anything v1.5.1` across ALL pure-Python hot subsystems of Yuna (`agent/`, `brain/`, `memory/`, `vision/`), verified every port with full replay + held-out + edge-case equivalence (`3,995/3,995` cases, `0` mismatches), and ran 7-round rotated A/A benchmarking (`1.44s -> 1.19s`, `1.2×` end-to-end, `±2.2%` A/A noise):
 

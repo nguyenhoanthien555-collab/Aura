@@ -161,31 +161,31 @@ fun MemorySection(
             tabs.forEachIndexed { index, (label, icon) ->
                 val isSelected = memState.selectedTab == index
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
                         1.dp,
-                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant,
+                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                     ),
                     modifier = Modifier.clickable { memoryViewModel.setTab(index) },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = label,
-                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
+                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             ),
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }
@@ -446,7 +446,13 @@ private fun RememberedItemsTab(
         OutlinedTextField(
             value = memState.searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Tìm ghi nhớ (không cần dấu)...") },
+            placeholder = {
+                Text(
+                    text = "Tìm ghi nhớ...",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             singleLine = true,
             leadingIcon = { Icon(AuraIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             trailingIcon = {
@@ -457,13 +463,14 @@ private fun RememberedItemsTab(
                 }
             },
             modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
         )
         Button(
             onClick = onAddClick,
-            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.height(52.dp),
+            shape = RoundedCornerShape(10.dp),
         ) {
-            Icon(AuraIcons.Add, contentDescription = "Thêm ghi nhớ", modifier = Modifier.size(18.dp))
+            Icon(AuraIcons.Add, contentDescription = "Thêm ghi nhớ", modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(4.dp))
             Text("Thêm")
         }

@@ -78,7 +78,7 @@ fun GeneralSection(
             SelectRow(
                 title = "Chế độ sáng / tối",
                 value = state.device.themeMode.label,
-                subtitle = "Sáng (Warm Silk), Tối (Obsidian) hoặc theo hệ thống",
+                subtitle = "Sáng (Lavender Mist), Tối (Aetheria) hoặc theo hệ thống",
                 icon = AuraIcons.Moon,
                 onClick = { pickingTheme = true },
             )

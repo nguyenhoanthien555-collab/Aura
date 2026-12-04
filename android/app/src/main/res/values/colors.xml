@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Claude-inspired warm terracotta-orange adaptive icon background. -->
-    <color name="ic_launcher_background">#FFDF6D36</color>
+    <!-- PRISMA-inspired Amethyst Lavender adaptive icon background for Yuna's calligraphic Y. -->
+    <color name="ic_launcher_background">#FF7F62C4</color>
 </resources>

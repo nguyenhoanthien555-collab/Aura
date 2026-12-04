@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-05 01:15 — Yuna PRISMA v3.0 Crystal Editorial UI/UX Redesign Verified Live & Signed (`632/632` Tests)
+
+- **Design Tokens, Surfaces & Crest (`Color.kt`, `Theme.kt`, `AuraSurfaces.kt`, `YunaCrystalCrest.kt`, `res/values/colors.xml`)**:
+  - Replaced Claude-clone Espresso/Terracotta tokens with PRISMA v3.0 Japanese Crystal Editorial palette (Light: `#F6F3FA` bg, `#FFFFFF` panels, `#8E70CE` lavender, `#689CD0` sky, `#D28CB4` sakura, `#2B2635` ink plum; Dark: `#1E1B29` midnight Aetheria indigo, `#282436` dusk panels, `#B79EEB` luminous lavender, `#8AB3DA` sky, `#D99BBE` sakura, `#F2EEF9` pearl mist), updated launcher icon background to `#FF7F62C4`, and added `YunaCrystalCrest` vector canvas emblem.
+- **Hub, Dock & Screen Redesign (`HubScreen.kt`, `SettingsComponents.kt`, `AuraCyberDock.kt`, `ChatScreen.kt`, `ChatComponents.kt`, `MemorySection.kt`, `AlarmSection.kt`, `GeneralSection.kt`, `AiModePickerSheet.kt`, `ConversationHistorySheet.kt`, `LiveDuplexCallActivity.kt`, `aura_web_ui.html`, `web/companion.js`)**:
+  - Overhauled `HubScreen` (removed noisy top-bar `● HỆ THỐNG` pill, added compact Sanctuary Hero with 3-column hairline quick-glance bar & radial aurora mist, consolidated 6 card piles into 3 clean editorial groups + 1 collapsible `Hệ thống & Kết nối nâng cao` drawer).
+  - Replaced floating capsule bottom dock with grounded edge-to-edge frosted bar (`1dp` top hairline), eliminated nested bordered icon boxes in `SettingsComponents`, unified Chat empty starters into a single hairline-divided panel, fixed Memory search alignment, upgraded `LiveDuplexCallActivity` with `YunaCrystalCrest` voice halo, and aligned Desktop Web Console CSS tokens.
+- **Verification**:
+  - `:app:testStandardDebugUnitTest` & `:app:testAutomationDebugUnitTest`: **632/632** passed (`0` failed/skipped).
+  - Signed Release APKs built & verified (`apksigner` `v2 + v3`): `app-automation-release.apk` & `app-standard-release.apk`.
+  - Visually inspected Light + Dark screenshots on `Yuna_API35` GPU emulator (`prisma_final_01`–`prisma_final_06`), refined 3 layout polish items caught in pass 1, and re-verified on signed Release build (`0` crashes).
+
 ## 2026-12-04 16:18 — Full-Stack YUNA `EL4CTEO/fast-anything` v1.5.1 Optimization Complete (8 Verified Rust Ports, `657/657` Tests Pass)
 
 - **Full-Stack Profiling & Refactoring (`scripts/benchmark_yuna_full_stack.py`, `agent/safety_gate.py`, `brain/persona.py`, `brain/style.py`, `vision/capture.py`)**:

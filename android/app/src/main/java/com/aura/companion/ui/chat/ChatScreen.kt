@@ -52,7 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.Color
 import com.aura.companion.R
+import com.aura.companion.ui.components.YunaCrystalCrest
 import com.aura.companion.ui.theme.AuraIcons
 import com.aura.companion.ui.theme.auraBackgroundBrush
 
@@ -140,104 +143,110 @@ fun ChatScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                navigationIcon = {
-                    IconButton(onClick = { showHistorySheet = true }) {
-                        Icon(
-                            imageVector = AuraIcons.ChatBubbleOutline,
-                            contentDescription = "Lịch sử hội thoại",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                title = {
-                    Column(
-                        modifier = Modifier
-                            .clickable { showModePickerSheet = true }
-                            .padding(vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                        )
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = { showHistorySheet = true }) {
+                            Icon(
+                                imageVector = AuraIcons.ChatBubbleOutline,
+                                contentDescription = "Lịch sử hội thoại",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            modifier = Modifier
+                                .clickable { showModePickerSheet = true }
+                                .padding(vertical = 2.dp),
+                        ) {
+                            YunaCrystalCrest(size = 24.dp)
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Icon(
+                                        imageVector = AuraIcons.ChevronDown,
+                                        contentDescription = "Chọn chế độ AI",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    actions = {
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        var menuExpanded by remember { mutableStateOf(false) }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                            ),
+                            modifier = Modifier.padding(end = 2.dp),
+                            onClick = {
+                                context.startActivity(
+                                    Intent(
+                                        context,
+                                        com.aura.companion.voice.LiveDuplexCallActivity::class.java,
+                                    )
+                                )
+                            },
                         ) {
                             Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = statusColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                imageVector = AuraIcons.ChevronDown,
-                                contentDescription = "Chọn chế độ AI",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp),
+                                text = "Gọi Yuna",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                             )
                         }
-                    }
-                },
-                actions = {
-                    val context = androidx.compose.ui.platform.LocalContext.current
-                    var menuExpanded by remember { mutableStateOf(false) }
 
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        border = BorderStroke(
-                            0.75.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                        ),
-                        modifier = Modifier.padding(end = 2.dp),
-                        onClick = {
-                            context.startActivity(
-                                Intent(
-                                    context,
-                                    com.aura.companion.voice.LiveDuplexCallActivity::class.java,
+                        IconButton(onClick = viewModel::toggleTts) {
+                            Icon(
+                                imageVector = if (state.isTtsEnabled) AuraIcons.VolumeUp else AuraIcons.VolumeOff,
+                                contentDescription = if (state.isTtsEnabled) "Tắt đọc giọng nói" else "Bật đọc giọng nói",
+                                tint = if (state.isTtsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Box {
+                            IconButton(onClick = { menuExpanded = true }) {
+                                Icon(
+                                    imageVector = AuraIcons.MoreVert,
+                                    contentDescription = "Tùy chọn hội thoại",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            )
-                        },
-                    ) {
-                        Text(
-                            text = "Gọi Yuna",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
+                            }
 
-                    IconButton(onClick = viewModel::toggleTts) {
-                        Icon(
-                            imageVector = if (state.isTtsEnabled) AuraIcons.VolumeUp else AuraIcons.VolumeOff,
-                            contentDescription = if (state.isTtsEnabled) "Tắt đọc giọng nói" else "Bật đọc giọng nói",
-                            tint = if (state.isTtsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(
-                                imageVector = AuraIcons.MoreVert,
-                                contentDescription = "Tùy chọn hội thoại",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                        ) {
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                            ) {
                             DropdownMenuItem(
                                 text = { Text("Cuộc trò chuyện mới") },
                                 leadingIcon = {
@@ -389,7 +398,14 @@ fun ChatScreen(
                         }
                     }
                 },
-            )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+            }
         },
         bottomBar = bottomBar,
     ) { padding ->

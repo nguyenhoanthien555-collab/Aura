@@ -3,49 +3,55 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AURA Core 24/7 — Autonomous Station & Command Console</title>
+  <title>YUNA Core — Crystal Sanctuary & Command Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg-base: #060911;
-      --bg-surface: #0b1120;
-      --bg-surface-elevated: #111a2e;
-      --bg-surface-hover: #19233c;
-      --bg-card: rgba(17, 26, 46, 0.75);
-      
-      --border-subtle: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.16);
-      --border-highlight: rgba(99, 102, 241, 0.45);
-      
-      --text-main: #f8fafc;
-      --text-secondary: #cbd5e1;
-      --text-muted: #94a3b8;
-      
-      --accent: #6366f1;
-      --accent-hover: #4f46e5;
-      --accent-glow: rgba(99, 102, 241, 0.25);
-      
-      --emerald: #10b981;
-      --emerald-glow: rgba(16, 185, 129, 0.25);
-      --cyan: #06b6d4;
-      --amber: #f59e0b;
-      --ruby: #f43f5e;
-      
-      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      /* PRISMA v3.0 Midnight Aetheria Indigo Palette */
+      --bg-base: #1E1B29;
+      --bg-surface: #282436;
+      --bg-surface-elevated: #342F45;
+      --bg-surface-hover: #3D3752;
+      --bg-card: rgba(40, 36, 54, 0.82);
+
+      --border-subtle: rgba(242, 238, 249, 0.11);
+      --border-strong: rgba(242, 238, 249, 0.22);
+      --border-highlight: rgba(183, 158, 235, 0.48);
+
+      --text-main: #F2EEF9;
+      --text-secondary: #D3CCE0;
+      --text-muted: #A79FB5;
+
+      --accent: #B79EEB;
+      --accent-hover: #A184E0;
+      --accent-glow: rgba(183, 158, 235, 0.24);
+      --sakura: #D99BBE;
+
+      --emerald: #7AD0A7;
+      --emerald-glow: rgba(122, 208, 167, 0.22);
+      --cyan: #8AB3DA;
+      --amber: #EBC17B;
+      --ruby: #E5859B;
+
+      --font-sans: 'Manrope', 'Segoe UI', system-ui, -apple-system, sans-serif;
       --font-mono: 'Fira Code', 'Cascadia Code', Consolas, monospace;
-      
+
       --radius-sm: 6px;
       --radius-md: 10px;
-      --radius-lg: 16px;
+      --radius-lg: 14px;
       --radius-full: 9999px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    
+
     body {
       background-color: var(--bg-base);
-      background-image: 
-        radial-gradient(circle at 10% 10%, rgba(99, 102, 241, 0.07) 0%, transparent 40%),
-        radial-gradient(circle at 90% 90%, rgba(6, 182, 212, 0.05) 0%, transparent 40%);
+      background-image:
+        radial-gradient(circle at 14% 12%, rgba(183, 158, 235, 0.11) 0%, transparent 42%),
+        radial-gradient(circle at 86% 88%, rgba(138, 179, 218, 0.09) 0%, transparent 42%),
+        radial-gradient(circle at 80% 18%, rgba(217, 155, 190, 0.06) 0%, transparent 36%);
       color: var(--text-main);
       font-family: var(--font-sans);
       height: 100vh;
@@ -57,12 +63,12 @@
     /* APP SHELL: SIDEBAR */
     .app-sidebar {
       width: 250px;
-      background: rgba(11, 17, 32, 0.95);
+      background: rgba(35, 31, 48, 0.94);
       border-right: 1px solid var(--border-subtle);
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
-      backdrop-filter: blur(16px);
+      backdrop-filter: blur(18px);
       z-index: 50;
     }
 
@@ -77,14 +83,14 @@
       width: 34px;
       height: 34px;
       border-radius: var(--radius-md);
-      background: linear-gradient(135deg, #6366f1, #06b6d4);
+      background: linear-gradient(135deg, #B79EEB, #8AB3DA 55%, #D99BBE);
       display: flex;
       align-items: center;
       justify-content: center;
       font-weight: 800;
-      font-size: 1.1rem;
-      color: #fff;
-      box-shadow: 0 0 16px var(--accent-glow);
+      font-size: 1.05rem;
+      color: #1E1633;
+      box-shadow: 0 0 18px var(--accent-glow);
     }
     .brand-info {
       display: flex;

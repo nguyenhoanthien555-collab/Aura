@@ -175,7 +175,7 @@ fun AiModePickerSheet(
                             onOpenGeminiWebLogin()
                         },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
                         Icon(AuraIcons.Gemini, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -188,7 +188,7 @@ fun AiModePickerSheet(
                             onOpenChatGptWebLogin()
                         },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
                         Icon(AuraIcons.ChatGPT, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -201,7 +201,7 @@ fun AiModePickerSheet(
                             onOpenOpenAiKeyDialog()
                         },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
                         Icon(AuraIcons.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -214,7 +214,7 @@ fun AiModePickerSheet(
                             onOpenModelsSettings()
                         },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
                         Icon(AuraIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))

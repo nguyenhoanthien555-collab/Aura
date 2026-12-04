@@ -3,10 +3,10 @@
   'use strict';
   const make = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   const panel = make('dialog'); panel.id = 'companionDialog';
-  panel.style.cssText = 'color:#e2e8f0;background:#080d20;border:1px solid #6d28d9;border-radius:20px;padding:24px;max-width:600px;width:85vw;max-height:85vh;overflow:auto';
-  const title = make('h2', 'Aura đồng hành');
+  panel.style.cssText = 'color:#F2EEF9;background:#282436;border:1px solid rgba(183,158,235,0.38);border-radius:14px;padding:24px;max-width:600px;width:85vw;max-height:85vh;overflow:auto';
+  const title = make('h2', 'Yuna đồng hành');
   const orb = make('div'); orb.setAttribute('aria-hidden', 'true');
-  orb.style.cssText = 'width:96px;height:96px;border-radius:50%;background:radial-gradient(circle,#22d3ee,#7c3aed);margin:20px auto;transform:scale(1)';
+  orb.style.cssText = 'width:96px;height:96px;border-radius:50%;background:radial-gradient(circle,#8AB3DA,#B79EEB 62%,#D99BBE);margin:20px auto;transform:scale(1)';
   const status = make('p', 'Sẵn sàng'); status.setAttribute('role', 'status');
   const content = make('p'); content.style.whiteSpace = 'pre-wrap';
   const sources = make('div');

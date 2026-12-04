@@ -62,6 +62,7 @@ import com.aura.companion.data.chat.Author
 import com.aura.companion.data.chat.ModeCapabilities
 import com.aura.companion.data.chat.StoredMessage
 import com.aura.companion.data.remote.StreamEvent
+import com.aura.companion.ui.components.YunaCrystalCrest
 import com.aura.companion.ui.theme.AuraIcons
 import com.aura.companion.ui.theme.AuraTheme
 import com.aura.companion.ui.theme.auraBackgroundBrush
@@ -517,42 +518,33 @@ class LiveDuplexCallActivity : ComponentActivity() {
 
             Spacer(Modifier.height(14.dp))
 
-            // Warm Terracotta Presence Orb
+            // PRISMA Crystal Presence Core + Reactive Voice Halo
             Box(
                 modifier = Modifier.size(168.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val intensity = (rmsDb / 20f).coerceIn(0f, 1f)
+                val orbColor = when {
+                    speaking -> primary
+                    listening -> tertiary
+                    thinking -> secondary
+                    else -> primary.copy(alpha = 0.72f)
+                }
+                val outerScale = if (active || speaking || listening) breath else 0.96f
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val intensity = (rmsDb / 20f).coerceIn(0f, 1f)
-                    val orbColor = when {
-                        speaking -> primary
-                        listening -> tertiary
-                        thinking -> secondary
-                        else -> primary.copy(alpha = 0.65f)
-                    }
-                    val outerScale = if (active || speaking || listening) breath else 0.96f
                     drawCircle(
-                        color = orbColor.copy(alpha = 0.14f),
+                        color = orbColor.copy(alpha = 0.12f),
                         radius = (size.minDimension / 2f) * outerScale,
                     )
                     drawCircle(
-                        color = orbColor.copy(alpha = 0.24f),
-                        radius = size.minDimension * (0.34f + intensity * 0.12f),
-                    )
-                    drawCircle(
-                        color = orbColor,
-                        radius = size.minDimension * (0.22f + intensity * 0.08f),
+                        color = orbColor.copy(alpha = 0.20f),
+                        radius = size.minDimension * (0.36f + intensity * 0.10f),
                     )
                 }
-                Icon(
-                    imageVector = when {
-                        speaking -> AuraIcons.VolumeUp
-                        listening -> AuraIcons.Mic
-                        else -> AuraIcons.Voice
-                    },
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(28.dp),
+                YunaCrystalCrest(
+                    size = 112.dp,
+                    pulseScale = (1f + intensity * 0.12f).coerceIn(0.95f, 1.12f),
+                    accentOverride = orbColor,
                 )
             }
 
@@ -572,7 +564,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = surface,
                 border = BorderStroke(1.dp, outline),
             ) {
@@ -692,14 +684,14 @@ class LiveDuplexCallActivity : ComponentActivity() {
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
                     onClick = onPrimaryAction,
                     modifier = Modifier
                         .weight(1f)
-                        .height(50.dp),
-                    shape = RoundedCornerShape(16.dp),
+                        .height(48.dp),
+                    shape = RoundedCornerShape(10.dp),
                 ) {
                     Icon(
                         imageVector = if (speaking) AuraIcons.Stop else AuraIcons.Mic,
@@ -712,8 +704,8 @@ class LiveDuplexCallActivity : ComponentActivity() {
 
                 OutlinedButton(
                     onClick = onEndCall,
-                    modifier = Modifier.height(50.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.height(48.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 ) {
                     Text("Kết thúc")

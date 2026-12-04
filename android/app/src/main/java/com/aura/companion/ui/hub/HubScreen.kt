@@ -1,18 +1,20 @@
 package com.aura.companion.ui.hub
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,10 +33,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.aura.companion.ui.theme.AuraIcons
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,70 +52,43 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.util.Calendar
-import com.aura.companion.ui.components.NoticeCard
+import com.aura.companion.ui.components.ExpandableSection
 import com.aura.companion.ui.components.NavigationRow
+import com.aura.companion.ui.components.NoticeCard
 import com.aura.companion.ui.components.RowDivider
 import com.aura.companion.ui.components.SettingsSection
 import com.aura.companion.ui.components.StatusTone
+import com.aura.companion.ui.components.YunaCrystalCrest
 import com.aura.companion.ui.components.contentColour
+import com.aura.companion.ui.theme.AuraIcons
 import com.aura.companion.ui.theme.AuraMotion
-import com.aura.companion.ui.theme.ClaudeAmber
-import com.aura.companion.ui.theme.ClaudeBorder
-import com.aura.companion.ui.theme.ClaudeCream
-import com.aura.companion.ui.theme.ClaudeDarkObsidian
-import com.aura.companion.ui.theme.ClaudeSage
-import com.aura.companion.ui.theme.ClaudeSurface
-import com.aura.companion.ui.theme.ClaudeSurfaceAlt
-import com.aura.companion.ui.theme.ClaudeTerracotta
-import com.aura.companion.ui.theme.ClaudeTerracottaTint
-import com.aura.companion.ui.theme.ClaudeTextMuted
-import com.aura.companion.ui.theme.ClaudeTextPrimary
-import com.aura.companion.ui.theme.ClaudeTextSecondary
 import com.aura.companion.ui.theme.auraBackgroundBrush
-import com.aura.companion.ui.theme.auraGlass
-import com.aura.companion.ui.theme.auraGlassEdge
-import com.aura.companion.ui.theme.auraGlassBlur
 import com.aura.companion.ui.theme.auraHeroBrush
-import com.aura.companion.ui.theme.auraTileBrush
+import com.aura.companion.ui.theme.prismaSakuraAccent
 import com.aura.companion.ui.theme.rememberReducedMotion
+import com.aura.companion.voice.LiveDuplexCallActivity
+import java.util.Calendar
 
 /**
- * The Control Hub landing screen.
+ * Yuna Control Hub — PRISMA Crystal Editorial Redesign.
  *
- * WHAT THE LAYOUT IS FOR
- * ----------------------
- * Three bands, in the order the questions get asked: is Aura up and who is
- * answering ([HeroCard]); what is it currently allowed to do ([StatusTile]s);
- * and then, only then, thirteen sections to change any of it. The thirteen
- * used to be one flat list, which made "Vision" and "Connection" look like
- * decisions of equal weight and left the whole screen reading as a
- * preferences pane. They are four named groups now.
- *
- * Chat sits between the glance and the settings, because it is what the app
- * is *for* - not the last row under Diagnostics.
- *
- * WHAT THE ANIMATION IS FOR
- * -------------------------
- * Colour crossfades on state changes, the banner expands rather than
- * appearing, and exactly one thing repeats: the ring around the status dot,
- * and only while a request is genuinely in flight. A companion app that
- * breathes forever is a companion app that keeps the frame pipeline awake
- * all evening. Everything here is also gated on
- * [rememberReducedMotion] - if the platform's animation scale is 0, states
- * change instantly rather than slowly.
+ * Calm, decluttered, scannable layout:
+ *  1. Clean hairline top bar with Yuna Crystal Crest + subtle telemetry & refresh actions
+ *  2. Compact atmospheric Sanctuary Hero (Crest + greeting + live status + 3-stat hairline bar + focused CTAs)
+ *  3. Three concise everyday editorial groups + 1 collapsible Advanced & System drawer
+ *     (cutting visual scroll clutter in half while keeping every Hub route 1-2 taps away)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,114 +99,110 @@ fun HubScreen(
     onBack: () -> Unit,
     bottomBar: @Composable () -> Unit = {},
 ) {
-
     val state by viewModel.state.collectAsStateWithLifecycle()
-
     val reduced = rememberReducedMotion()
+    val context = LocalContext.current
 
     val headline = hubHeadline(state)
     val banner = hubBanner(state)
 
     var showSystemSpecs by remember { mutableStateOf(false) }
+    var advancedExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Trung tâm Yuna",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(AuraIcons.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (showSystemSpecs) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-                        },
-                        border = androidx.compose.foundation.BorderStroke(
-                            0.75.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                        ),
-                        modifier = Modifier
-                            .clickable { showSystemSpecs = !showSystemSpecs }
-                            .padding(end = 4.dp),
-                    ) {
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))) {
+                TopAppBar(
+                    title = {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .background(
-                                        if (showSystemSpecs) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                        CircleShape,
-                                    )
-                            )
-                            Text(
-                                text = if (showSystemSpecs) "ĐÓNG SPECS" else "HỆ THỐNG",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                ),
-                                color = if (showSystemSpecs) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                            YunaCrystalCrest(size = 24.dp)
+                            Column {
+                                Text(
+                                    text = "Trung tâm Yuna",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.2).sp,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                AuraIcons.ArrowBack,
+                                contentDescription = "Quay lại",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    }
-
-                    IconButton(onClick = viewModel::refresh) {
-                        Icon(
-                            AuraIcons.Refresh,
-                            contentDescription = "Refresh",
-                            tint = animateColorAsState(
-                                targetValue = if (state.loading) {
+                    },
+                    actions = {
+                        IconButton(onClick = { showSystemSpecs = !showSystemSpecs }) {
+                            Icon(
+                                imageVector = AuraIcons.MonitorHeart,
+                                contentDescription = if (showSystemSpecs) "Ẩn thông số hệ thống" else "Xem thông số hệ thống",
+                                tint = if (showSystemSpecs) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                animationSpec = tween(
-                                    AuraMotion.scaled(AuraMotion.Quick, reduced)
-                                ),
-                                label = "refreshTint",
-                            ).value,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        IconButton(onClick = viewModel::refresh) {
+                            Icon(
+                                AuraIcons.Refresh,
+                                contentDescription = "Làm mới",
+                                tint = animateColorAsState(
+                                    targetValue = if (state.loading) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    animationSpec = tween(
+                                        AuraMotion.scaled(AuraMotion.Quick, reduced)
+                                    ),
+                                    label = "refreshTint",
+                                ).value,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                    ),
+                )
+                // Crisp PRISMA 1dp bottom hairline
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+            }
         },
         bottomBar = bottomBar,
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(auraBackgroundBrush()),
         ) {
-
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
                 contentPadding = PaddingValues(
-                    start = 20.dp, end = 20.dp, top = 4.dp, bottom = 40.dp,
+                    start = 16.dp, end = 16.dp, top = 14.dp, bottom = 32.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-
                 if (showSystemSpecs) {
                     item(key = "hero") {
                         HeroCard(
@@ -253,14 +222,18 @@ fun HubScreen(
                         )
                     }
                 } else {
-                    // Default: Clean Warm Yuna Sanctuary Hero
-                    item(key = "living_room_hero") {
-                        CompanionLivingRoomHero(
+                    item(key = "sanctuary_hero") {
+                        YunaSanctuaryHero(
                             state = state,
                             headline = headline,
                             onOpenChat = onOpenChat,
-                            onVoiceClick = { onOpenSection(HubRoutes.VOICE) },
-                            onVisionClick = { onOpenSection(HubRoutes.VISION) },
+                            onStartCall = {
+                                context.startActivity(Intent(context, LiveDuplexCallActivity::class.java))
+                            },
+                            onOpenModels = { onOpenSection(HubRoutes.MODELS) },
+                            onOpenPersona = { onOpenSection(HubRoutes.PERSONA) },
+                            onOpenVoice = { onOpenSection(HubRoutes.VOICE) },
+                            onOpenVision = { onOpenSection(HubRoutes.VISION) },
                             reduced = reduced,
                         )
                     }
@@ -294,8 +267,8 @@ fun HubScreen(
                     }
                 }
 
-                items(HUB_GROUPS, key = { it.title }) { group ->
-                    SettingsSection(title = group.title, subtitle = group.subtitle) {
+                items(HUB_PRIMARY_GROUPS, key = { it.title }) { group ->
+                    SettingsSection(title = group.title) {
                         group.entries.forEachIndexed { index, entry ->
                             NavigationRow(
                                 title = entry.title,
@@ -307,21 +280,340 @@ fun HubScreen(
                         }
                     }
                 }
+
+                item(key = "advanced_system") {
+                    ExpandableSection(
+                        title = "Hệ thống & Kết nối nâng cao",
+                        subtitle = "Trạng thái, Server Core, đồng bộ và chẩn đoán",
+                        expanded = advancedExpanded,
+                        onExpandedChange = { advancedExpanded = it },
+                    ) {
+                        HUB_ADVANCED_ENTRIES.forEachIndexed { index, entry ->
+                            NavigationRow(
+                                title = entry.title,
+                                subtitle = entry.subtitle,
+                                icon = entry.icon,
+                                onClick = { onOpenSection(entry.route) },
+                            )
+                            if (index < HUB_ADVANCED_ENTRIES.lastIndex) RowDivider()
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 // ----------------------------------------------------------------------
-// The hero
+// Yuna Sanctuary Hero (PRISMA Crystal Editorial Anchor)
 // ----------------------------------------------------------------------
 
-/**
- * "Is Yuna up, and who is answering me?"
- *
- * Futuristic Dual-Device Synced Mesh Hero Card:
- * Displays Host PC and Handset status connected by a cyber pulse bridge.
- */
+@Composable
+private fun YunaSanctuaryHero(
+    state: HubUiState,
+    headline: HubHeadline,
+    onOpenChat: () -> Unit,
+    onStartCall: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenPersona: () -> Unit,
+    onOpenVoice: () -> Unit,
+    onOpenVision: () -> Unit,
+    reduced: Boolean,
+) {
+    val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+    val greeting = when (hour) {
+        in 5..11 -> "Chào buổi sáng"
+        in 12..17 -> "Chào buổi chiều"
+        else -> "Chào buổi tối"
+    }
+
+    val statusTint = headline.tone.contentColour()
+    val activeProvider = state.server.config.llm.provider
+    val activeModeShort = when {
+        state.device.isDirectGeminiWeb -> "Gemini Web"
+        state.device.isDirectWeb -> "ChatGPT Web"
+        state.device.isDirectOpenAi -> state.device.directOpenAiModel.ifBlank { "OpenAI API" }
+        state.device.isOnDevice -> "Ngoại tuyến"
+        state.connected && activeProvider.isNotBlank() -> activeProvider
+        else -> "Server Core"
+    }
+    val statusDetail = when {
+        state.device.isDirectGeminiWeb -> "Gemini Web · 1M Context"
+        state.device.isDirectWeb -> "ChatGPT Web · Không cần Server"
+        state.device.isDirectOpenAi -> "OpenAI · ${state.device.directOpenAiModel}"
+        state.device.isOnDevice -> "On-Device · Chạy cục bộ"
+        state.connected -> "Đã kết nối · $activeModeShort"
+        else -> headline.title
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val sakuraColor = prismaSakuraAccent()
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
+    ) {
+        Box(modifier = Modifier.background(auraHeroBrush())) {
+            // Subtle PRISMA celestial orbital arcs + soft radial aurora mist in top-right
+            Canvas(
+                modifier = Modifier
+                    .matchParentSize()
+                    .alpha(0.42f),
+            ) {
+                val anchor = Offset(size.width * 0.90f, size.height * 0.16f)
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        colors = listOf(
+                            sakuraColor.copy(alpha = 0.20f),
+                            primaryColor.copy(alpha = 0.08f),
+                            Color.Transparent,
+                        ),
+                        center = anchor,
+                        radius = size.width * 0.38f,
+                    ),
+                    radius = size.width * 0.38f,
+                    center = anchor,
+                )
+                drawCircle(
+                    color = primaryColor.copy(alpha = 0.24f),
+                    radius = size.width * 0.26f,
+                    center = anchor,
+                    style = Stroke(width = 1.1f),
+                )
+                drawCircle(
+                    color = secondaryColor.copy(alpha = 0.20f),
+                    radius = size.width * 0.40f,
+                    center = anchor,
+                    style = Stroke(width = 0.9f),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // Header cluster: Crystal Crest + Greeting + Quiet Live Status
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    YunaCrystalCrest(
+                        size = 56.dp,
+                        modifier = Modifier.clickable(onClick = onOpenVoice),
+                    )
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = greeting,
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.3).sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(statusTint, CircleShape),
+                            )
+                            Text(
+                                text = statusDetail,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // PRISMA-style 3-column hairline quick-glance bar
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HeroStatColumn(
+                        label = "CHẾ ĐỘ AI",
+                        value = activeModeShort,
+                        onClick = onOpenModels,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(26.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                    )
+                    HeroStatColumn(
+                        label = "XƯNG HÔ",
+                        value = state.device.persona.pronounPairLabel,
+                        onClick = onOpenPersona,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(26.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                    )
+                    HeroStatColumn(
+                        label = "GIỌNG ĐỌC",
+                        value = "${String.format("%.2g", state.device.voiceSpeechRate)}x",
+                        onClick = onOpenVoice,
+                        modifier = Modifier.weight(0.85f),
+                    )
+                }
+
+                // Focused Action Bar (Crisp 10dp PRISMA geometry)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .height(42.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        onClick = onOpenChat,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = AuraIcons.ChatBubble,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = "Nhắn cho Yuna",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .height(42.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        onClick = onStartCall,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = AuraIcons.Mic,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Gọi Yuna",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier.size(42.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        onClick = onOpenVision,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = AuraIcons.Camera,
+                                contentDescription = "Thị giác",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroStatColumn(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.7.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+// ----------------------------------------------------------------------
+// Optional System Telemetry Card (Toggled via top-bar heart/telemetry icon)
+// ----------------------------------------------------------------------
+
 @Composable
 private fun HeroCard(
     headline: HubHeadline,
@@ -329,22 +621,21 @@ private fun HeroCard(
     state: HubUiState,
     reduced: Boolean,
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(14.dp)
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
                 .background(brush = auraHeroBrush())
-                .padding(18.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Honest System Header Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -356,14 +647,13 @@ private fun HeroCard(
                             .size(7.dp)
                             .background(headline.tone.contentColour(), CircleShape)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
-                        text = "YUNA · SYSTEM TELEMETRY",
+                        text = "THÔNG SỐ HỆ THỐNG",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
+                            letterSpacing = 0.9.sp,
                         ),
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -372,28 +662,27 @@ private fun HeroCard(
                 val activeProvider = state.server.config.llm.provider
                 if (activeProvider.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer,
                     ) {
                         Text(
                             text = activeProvider.uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 9.sp,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
                             ),
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
                 }
             }
 
-            // Dual Device Telemetry Matrix
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val isWindows = state.hostTelemetry?.os?.contains("Windows", ignoreCase = true) == true
                 val hostIcon = if (isWindows) AuraIcons.Laptop else AuraIcons.Cloud
@@ -403,17 +692,17 @@ private fun HeroCard(
                     else -> "Server"
                 }
                 val hostSub = when {
-                    state.hostTelemetry != null -> "CPU ${state.hostTelemetry.cpuPercent.toInt()}% • RAM ${state.hostTelemetry.ramUsedPercent.toInt()}%"
+                    state.hostTelemetry != null -> "CPU ${state.hostTelemetry.cpuPercent.toInt()}% · RAM ${state.hostTelemetry.ramUsedPercent.toInt()}%"
                     isWindows -> "Windows"
                     else -> "Local / Cloud"
                 }
 
-                val nodeShape = RoundedCornerShape(12.dp)
+                val nodeShape = RoundedCornerShape(10.dp)
 
                 Surface(
                     shape = nodeShape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.weight(1f),
                 ) {
                     Row(
@@ -426,14 +715,11 @@ private fun HeroCard(
                             tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(16.dp),
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(7.dp))
                         Column {
                             Text(
                                 text = hostTitle,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                ),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -449,30 +735,22 @@ private fun HeroCard(
                     }
                 }
 
-                // Latency Bridge
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = if (state.pingMs > 0) "${state.pingMs}ms" else "LINK",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                Text(
+                    text = if (state.pingMs > 0) "${state.pingMs}ms" else "LINK",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
 
-                // Phone Node
                 Surface(
                     shape = nodeShape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.weight(1f),
                 ) {
                     Row(
@@ -485,20 +763,17 @@ private fun HeroCard(
                             tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(16.dp),
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(7.dp))
                         Column {
                             Text(
-                                text = state.phoneTelemetry?.let { "${it.batteryPercent}% ${if (it.isCharging) "⚡" else ""}" } ?: "Handset",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                ),
+                                text = state.phoneTelemetry?.let { "${it.batteryPercent}%${if (it.isCharging) " ⚡" else ""}" } ?: "Thiết bị",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = state.phoneTelemetry?.let { "${it.networkType} • A${it.androidVersion.replace("Android ", "")}" } ?: "Android",
+                                text = state.phoneTelemetry?.let { "${it.networkType} · A${it.androidVersion.replace("Android ", "")}" } ?: "Android",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -509,7 +784,6 @@ private fun HeroCard(
                 }
             }
 
-            // Headline & Status
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -517,17 +791,17 @@ private fun HeroCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = headline.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = headline.detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (version.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = "Yuna Core v$version",
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -545,33 +819,19 @@ private fun HeroCard(
     }
 }
 
-/**
- * The status indicator: a dot, and a halo that only moves when it means
- * something.
- *
- * The halo scales and fades on an infinite transition, which is the one
- * animation in this app that costs a frame per frame. It is created only
- * while [busy] is true, so a settled hub composes no repeating animation at
- * all and the screen goes quiet - which is the difference between a subtle
- * status indicator and a battery drain.
- */
 @Composable
 private fun StatusRing(tone: StatusTone, busy: Boolean, reduced: Boolean) {
-
     val colour = animateColorAsState(
         targetValue = tone.contentColour(),
         animationSpec = tween(AuraMotion.scaled(AuraMotion.Standard, reduced)),
         label = "statusTone",
     ).value
 
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(44.dp)) {
-
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp)) {
         if (AuraMotion.mayLoop(reduced = reduced, busy = busy)) {
-
             val pulse = rememberInfiniteTransition(label = "statusPulse")
-
             val scale = pulse.animateFloat(
-                initialValue = 0.55f,
+                initialValue = 0.6f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
                     animation = tween(AuraMotion.Slow * 2),
@@ -582,35 +842,28 @@ private fun StatusRing(tone: StatusTone, busy: Boolean, reduced: Boolean) {
 
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(36.dp)
                     .scale(scale)
-                    .alpha(0.28f)
+                    .alpha(0.25f)
                     .background(colour, CircleShape),
             )
         } else {
-            // A still halo, so the dot does not appear to shrink when a
-            // refresh finishes.
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .alpha(0.16f)
+                    .size(26.dp)
+                    .alpha(0.15f)
                     .background(colour, CircleShape),
             )
         }
 
         Box(
             modifier = Modifier
-                .size(14.dp)
+                .size(11.dp)
                 .background(colour, CircleShape),
         )
     }
 }
 
-// ----------------------------------------------------------------------
-// The glance: Sleek horizontal status ribbon
-// ----------------------------------------------------------------------
-
-/** Sleek horizontal status ribbon replacing the bulky 2x2 tile grid. */
 @Composable
 private fun StatusRibbon(
     tiles: List<HubTile>,
@@ -634,14 +887,13 @@ private fun StatusRibbon(
     }
 }
 
-/** One compact cyber status chip. */
 @Composable
 private fun CompactStatusChip(
     tile: HubTile,
     reduced: Boolean,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     val colour = animateColorAsState(
         targetValue = tile.tone.contentColour(),
         animationSpec = tween(AuraMotion.scaled(AuraMotion.Standard, reduced)),
@@ -651,11 +903,11 @@ private fun CompactStatusChip(
     Surface(
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -663,7 +915,7 @@ private fun CompactStatusChip(
                 imageVector = tile.kind.icon(),
                 contentDescription = null,
                 tint = colour,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
             Text(
                 text = tile.label,
@@ -671,16 +923,15 @@ private fun CompactStatusChip(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "•",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.outlineVariant,
+                text = "·",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
             )
             Text(
                 text = tile.value,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
                 ),
                 color = colour,
                 maxLines = 1,
@@ -697,10 +948,9 @@ private fun HubTileKind.icon(): ImageVector = when (this) {
 }
 
 // ----------------------------------------------------------------------
-// The sections
+// Decluttered Hub Navigation Structure (3 calm primary groups + 1 advanced drawer)
 // ----------------------------------------------------------------------
 
-/** One navigable hub section. */
 private data class HubEntry(
     val title: String,
     val subtitle: String,
@@ -710,29 +960,15 @@ private data class HubEntry(
 
 private data class HubGroup(
     val title: String,
-    val subtitle: String?,
     val entries: List<HubEntry>,
 )
 
-/**
- * The thirteen sections, grouped by what they are about.
- *
- * Grouping rather than reordering: every route that existed still exists and
- * still means the same thing, so nothing anybody had learned moved. What
- * changed is that a flat thirteen no longer implies that the switch letting
- * Aura read the screen and the field holding a server URL are the same kind
- * of decision.
- *
- * Declared as data rather than as thirteen calls so the list has one shape,
- * one divider rule, and stable keys for [LazyColumn].
- */
-private val HUB_GROUPS = listOf(
+private val HUB_PRIMARY_GROUPS = listOf(
     HubGroup(
-        title = "Yuna của bạn",
-        subtitle = "Chế độ AI, cách trò chuyện và giọng nói",
+        title = "Trải nghiệm Yuna",
         entries = listOf(
             HubEntry(
-                "AI & Mô hình", "Chọn chế độ AI, model và tài khoản",
+                "AI & Mô hình", "Chế độ AI, model và tài khoản đăng nhập",
                 AuraIcons.Brain, HubRoutes.MODELS,
             ),
             HubEntry(
@@ -740,14 +976,13 @@ private val HUB_GROUPS = listOf(
                 AuraIcons.Face, HubRoutes.PERSONA,
             ),
             HubEntry(
-                "Giọng nói", "Gọi Yuna, đọc câu trả lời và wake word",
+                "Giọng nói & Gọi trực tiếp", "Tốc độ đọc, gọi Yuna và từ khóa đánh thức",
                 AuraIcons.VolumeUp, HubRoutes.VOICE,
             ),
         ),
     ),
     HubGroup(
-        title = "Ngữ cảnh & Chủ động",
-        subtitle = "Thị giác, quan sát màn hình và nhắc việc tự động",
+        title = "Ngữ cảnh & Thiết bị",
         entries = listOf(
             HubEntry(
                 "Thị giác", "Gửi ảnh và phân tích hình ảnh",
@@ -758,103 +993,80 @@ private val HUB_GROUPS = listOf(
                 AuraIcons.Monitor, HubRoutes.AWARENESS,
             ),
             HubEntry(
-                "Chủ động", "Nhắc nhẹ theo lịch và giờ yên lặng",
+                "Chủ động & Nhắc việc", "Nhắc nhẹ theo lịch và giờ yên lặng",
                 AuraIcons.Bolt, HubRoutes.PROACTIVE,
             ),
-        ),
-    ),
-    HubGroup(
-        title = "Thiết bị & Thông báo",
-        subtitle = "Thông báo và quyền trên điện thoại",
-        entries = listOf(
             HubEntry(
                 "Thông báo", "Kênh thông báo và quyền hệ thống",
                 AuraIcons.Notifications, HubRoutes.NOTIFICATIONS,
             ),
-            HubEntry(
-                "Báo thức Yuna", "Giờ nhắc và lịch lặp trên máy",
-                AuraIcons.Alarm, HubRoutes.ALARMS,
-            ),
         ),
     ),
     HubGroup(
-        title = "Dữ liệu & Quyền riêng tư",
-        subtitle = "Trí nhớ, luồng dữ liệu và quyền công cụ",
+        title = "Giao diện & Riêng tư",
         entries = listOf(
             HubEntry(
-                "Trí nhớ & Tri thức", "Xem, sửa và quên điều Yuna đang nhớ",
-                AuraIcons.Memory, HubRoutes.MEMORY,
+                "Giao diện & Chung", "Sáng, tối, tự động và thiết lập chung",
+                AuraIcons.Palette, HubRoutes.GENERAL,
             ),
             HubEntry(
-                "Quyền riêng tư", "Dữ liệu lưu ở đâu và gửi tới đâu theo chế độ AI",
+                "Quyền riêng tư", "Dữ liệu lưu cục bộ và gửi đi theo chế độ AI",
                 AuraIcons.Shield, HubRoutes.PRIVACY,
             ),
             HubEntry(
-                "Yuna được phép làm gì?", "Phê duyệt thao tác thiết bị và công cụ",
+                "Quyền công cụ", "Phê duyệt thao tác thiết bị của Yuna",
                 AuraIcons.Build, HubRoutes.TOOLS,
-            ),
-            HubEntry(
-                "Đồng bộ dữ liệu", "Trạng thái đồng bộ nhiều thiết bị",
-                AuraIcons.Sync, HubRoutes.SYNC,
-            ),
-        ),
-    ),
-    HubGroup(
-        title = "Giao diện",
-        subtitle = "Chế độ sáng/tối và thiết lập chung",
-        entries = listOf(
-            HubEntry(
-                "Giao diện & Chung", "Theo hệ thống, sáng/tối và quản lý cài đặt",
-                AuraIcons.Palette, HubRoutes.GENERAL,
-            ),
-        ),
-    ),
-    HubGroup(
-        title = "Nâng cao & Trợ giúp",
-        subtitle = "Máy chủ tùy chọn, trạng thái và chẩn đoán",
-        entries = listOf(
-            HubEntry(
-                "Trạng thái Yuna", "Chế độ đang dùng, khả năng và phiên bản",
-                AuraIcons.Info, HubRoutes.AURA,
-            ),
-            HubEntry(
-                "Máy chủ tùy chọn (Server Core)", "Địa chỉ Server URL và mã xác thực",
-                AuraIcons.WifiTethering, HubRoutes.CONNECTION,
-            ),
-            HubEntry(
-                "Chẩn đoán kết nối", "Kiểm tra thành phần và bước khắc phục",
-                AuraIcons.MonitorHeart, HubRoutes.DIAGNOSTICS,
             ),
         ),
     ),
 )
 
+private val HUB_ADVANCED_ENTRIES = listOf(
+    HubEntry(
+        "Trạng thái Yuna", "Chế độ đang dùng, khả năng và phiên bản",
+        AuraIcons.Info, HubRoutes.AURA,
+    ),
+    HubEntry(
+        "Máy chủ tùy chọn (Server Core)", "Địa chỉ Server URL và mã xác thực",
+        AuraIcons.WifiTethering, HubRoutes.CONNECTION,
+    ),
+    HubEntry(
+        "Đồng bộ dữ liệu", "Trạng thái đồng bộ nhiều thiết bị",
+        AuraIcons.Sync, HubRoutes.SYNC,
+    ),
+    HubEntry(
+        "Chẩn đoán kết nối", "Kiểm tra thành phần và bước khắc phục",
+        AuraIcons.MonitorHeart, HubRoutes.DIAGNOSTICS,
+    ),
+    HubEntry(
+        "Trí nhớ & Tri thức", "Xem, sửa và quên điều Yuna đang nhớ",
+        AuraIcons.Memory, HubRoutes.MEMORY,
+    ),
+    HubEntry(
+        "Báo thức Yuna", "Giờ nhắc và lịch lặp trên máy",
+        AuraIcons.Alarm, HubRoutes.ALARMS,
+    ),
+)
+
 // ----------------------------------------------------------------------
-// Shared surfaces
+// Shared Editorial Hub Surfaces & Sub-Screen Scaffold
 // ----------------------------------------------------------------------
 
-/**
- * Clean adaptive hub card surface used across every Hub sub-screen.
- */
 @Composable
 fun SurfaceCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(14.dp)
 
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
     ) {
         content()
     }
 }
 
-/**
- * Shared scaffold for every hub section: back arrow, title, optional
- * subtitle, the section's body.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HubSection(
@@ -868,38 +1080,63 @@ fun HubSection(
 ) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(title)
-                        if (subtitle != null) {
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))) {
+                TopAppBar(
+                    title = {
+                        Column {
                             Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.2).sp,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            if (subtitle != null) {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(AuraIcons.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (onRefresh != null) {
-                        IconButton(onClick = onRefresh) {
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
                             Icon(
-                                AuraIcons.Refresh,
-                                contentDescription = "Refresh",
+                                AuraIcons.ArrowBack,
+                                contentDescription = "Quay lại",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
+                    },
+                    actions = {
+                        if (onRefresh != null) {
+                            IconButton(onClick = onRefresh) {
+                                Icon(
+                                    AuraIcons.Refresh,
+                                    contentDescription = "Làm mới",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                    ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+            }
         },
         bottomBar = bottomBar,
         containerColor = MaterialTheme.colorScheme.background,
@@ -914,335 +1151,9 @@ fun HubSection(
                     .fillMaxSize()
                     .padding(padding)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 content()
-            }
-        }
-    }
-}
-
-// ----------------------------------------------------------------------
-// YUNA SANCTUARY: Adaptive Warm Companion Components
-// ----------------------------------------------------------------------
-
-@Composable
-private fun CompanionLivingRoomHero(
-    state: HubUiState,
-    headline: HubHeadline,
-    onOpenChat: () -> Unit,
-    onVoiceClick: () -> Unit,
-    onVisionClick: () -> Unit,
-    reduced: Boolean,
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "orbPulse")
-    val scale = if (!reduced) {
-        infiniteTransition.animateFloat(
-            initialValue = 0.95f,
-            targetValue = 1.05f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1600),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "orbScale",
-        ).value
-    } else 1.0f
-
-    val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
-    val greeting = when (hour) {
-        in 5..11 -> "Chào buổi sáng"
-        in 12..17 -> "Chào buổi chiều"
-        else -> "Chào buổi tối"
-    }
-
-    val statusTint = headline.tone.contentColour()
-    val activeProvider = state.server.config.llm.provider
-    val statusText = when {
-        state.device.isDirectOpenAi -> "OpenAI • ${state.device.directOpenAiModel}"
-        state.device.isDirectGeminiWeb -> "Gemini Web • 1M Context"
-        state.device.isDirectWeb -> "Direct Web • 0 Server"
-        state.device.isOnDevice -> "On-Device • Offline"
-        state.connected && activeProvider.isNotBlank() ->
-            "Sẵn sàng • $activeProvider"
-        state.connected -> "Đã kết nối với Yuna"
-        else -> headline.title
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .background(auraHeroBrush())
-                .padding(horizontal = 22.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Warm Breathing Terracotta Orb
-            Box(
-                modifier = Modifier
-                    .size(84.dp)
-                    .clickable(onClick = onVoiceClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .scale(scale)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), CircleShape)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(66.dp)
-                        .scale(scale * 0.98f)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), CircleShape)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .background(
-                            MaterialTheme.colorScheme.primary,
-                            CircleShape,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "✦",
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                }
-            }
-
-            // Editorial Greeting
-            Text(
-                text = greeting,
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            Text(
-                text = "Yuna đang đồng hành cùng bạn — trò chuyện, ghi nhớ ngữ cảnh và hỗ trợ thiết bị.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-
-            // Honest Live Status Pill
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = statusTint.copy(alpha = 0.12f),
-                border = androidx.compose.foundation.BorderStroke(0.75.dp, statusTint.copy(alpha = 0.35f)),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(statusTint, CircleShape)
-                    )
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = statusTint,
-                    )
-                }
-            }
-
-            // Integrated Primary Quick Actions Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    modifier = Modifier.size(44.dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    onClick = onVisionClick,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = AuraIcons.Camera,
-                            contentDescription = "Thị giác",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    onClick = onOpenChat,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = AuraIcons.ChatBubble,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Nhắn cho Yuna",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
-                }
-
-                Surface(
-                    modifier = Modifier.size(44.dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                    ),
-                    onClick = onVoiceClick,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = AuraIcons.Mic,
-                            contentDescription = "Nói chuyện",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompanionThoughtSparksSection(
-    onOpenChat: () -> Unit,
-    onOpenMemory: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "LỐI TẮT NHANH",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        letterSpacing = 0.8.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "YUNA WORKSPACE",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenChat),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Tiếp tục cuộc trò chuyện với Yuna",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Mở khung chat, hỏi nhanh hoặc kiểm tra hệ thống",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = AuraIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenMemory),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Kho trí nhớ & sự thật đã lưu",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Xem hoặc cập nhật hồ sơ, thực thể và ký ức",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = AuraIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
             }
         }
     }
