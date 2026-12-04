@@ -983,3 +983,22 @@ def default_window_reader() -> WindowReader:
         return WindowsWindowReader()
 
     return MockWindowReader()
+
+# >>> fast-anything: vision.capture._bgrx_to_rgb >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable vision.capture._bgrx_to_rgb
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_vision_capture__bgrx_to_rgb import _bgrx_to_rgb
+    except ImportError:
+        return None
+    return _bgrx_to_rgb
+_bgrx_to_rgb = _fast_anything_load() or _bgrx_to_rgb
+del _fast_anything_load
+# <<< fast-anything: vision.capture._bgrx_to_rgb <<<

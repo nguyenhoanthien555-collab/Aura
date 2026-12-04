@@ -1,3 +1,16 @@
+## 2026-12-04 16:18 — Full-Stack YUNA `EL4CTEO/fast-anything` v1.5.1 Optimization Complete (8 Verified Rust Ports, `657/657` Tests Pass)
+
+Expanded `EL4CTEO/fast-anything v1.5.1` across ALL pure-Python hot subsystems of Yuna (`agent/`, `brain/`, `memory/`, `vision/`) using representative full-stack benchmark [`scripts/benchmark_yuna_full_stack.py`](scripts/benchmark_yuna_full_stack.py), with **8 verified & enabled PyO3 Rust ports** (`3,995/3,995` total replay + held-out + edge + derived cases matched with `0` mismatches):
+- **`agent/safety_gate.py`** (`local_pixel_delta_rgb`): **122× faster** (`13.6ms -> 111.5µs`, **230/230** exact match, bit-exact Pillow RGB-to-Luma 32×32 tile delta with GIL-free multithreading).
+- **`brain/style.py`** (`_strip_closers` & `_strip_openers`): **14× faster** (`9.5µs -> 664ns`, **720/720**) and **6.2× faster** (`3.8µs -> 613ns`, **720/720**).
+- **`memory/embeddings.py`** (`hash_embed_batch` & `hash_embed_text`): **11× faster** (`16.1ms -> 1.5ms`, **189/189**) and **4.5× faster** (`119.8µs -> 26.7µs`, **784/784**).
+- **`brain/persona.py`** (`words_of`): **4.0× faster** (`6.4µs -> 1.6µs`, **728/728**, exact `r"[^\W\d_]+"` Unicode semantics).
+- **`memory/retrieval.py`** (`RankedRetriever._relevance`): **3.9× faster** (`8.6µs -> 2.2µs`, **784/784**).
+- **`vision/capture.py`** (`_bgrx_to_rgb`): **3.7× faster** (`722.4µs -> 196.9µs`, **50/50**, single-pass direct `PyBytes` write with zero intermediate copies).
+- **Whole-stack A/A Benchmark (`fast-anything bench --runs 7`)**: **`1.44s -> 1.19s` (`1.2×` faster end-to-end, `1.2–1.2×` IQR, A/A noise `±2.2%`, 100% identical stdout)**.
+- **Subsystems already native / out-of-scope**: `voice/duplex/vad.py` (`duplex_rs`), `brain/streaming.py` (`streaming_rs`), `core/temporal.py` (`temporal_rs`), `memory/semantic.py` (`semantic_rs`), `core/sync` (`sync_rs`) already run compiled Rust wheels; `web/` is static browser JS; Android `com.aura.companion` (`simpleperf` ranking only in `fast-anything`) was skipped because `adb.exe` is currently absent from local SDK path.
+- **Verification**: **657/657** pytest tests pass across all 24 memory/semantic/hybrid/persona/style/vision/capture/safety suites with all 8 Rust ports active (`652` sandboxed + `16/16` `test_safety_gate.py` on live desktop), plus verified 8/8 instant fallback via `FAST_ANYTHING_DISABLE=1`.
+
 ## 2026-12-04 15:30 — `EL4CTEO/fast-anything` v1.5.1 Installed & Applied to YUNA Python Memory Hot Paths (`298/298` Memory Tests Pass)
 
 Installed `fast-anything v1.5.1` (`C:\Users\Hoan Thien\.cargo\bin\fast-anything.exe`, verified via `fast-anything doctor`) and applied its full profile -> record -> Rust port -> replay-verify -> reversible-enable -> A/A-bench loop to Yuna's Python memory engine (`scripts/benchmark_yuna_hotpaths.py`, `memory/retrieval.py`, `memory/embeddings.py`, `.gitignore`):

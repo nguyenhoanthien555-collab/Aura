@@ -1,4 +1,25 @@
-# Current Task: `EL4CTEO/fast-anything` v1.5.1 Integration for YUNA — COMPLETE & VERIFIED (`298/298` Memory Tests, 3 Verified Rust Ports Active) (2026-12-04 15:30)
+# Current Task: Full-Stack YUNA `EL4CTEO/fast-anything` v1.5.1 Optimization — COMPLETE & VERIFIED (8 Rust Ports Active, `657/657` Tests Pass) (2026-12-04 16:18)
+
+Applied `fast-anything v1.5.1` across ALL pure-Python hot subsystems of Yuna (`agent/`, `brain/`, `memory/`, `vision/`), verified every port with full replay + held-out + edge-case equivalence (`3,995/3,995` cases, `0` mismatches), and ran 7-round rotated A/A benchmarking (`1.44s -> 1.19s`, `1.2×` end-to-end, `±2.2%` A/A noise):
+
+- **All 8 Verified & Enabled Rust Ports (`fast-anything status`)**:
+  - `agent.safety_gate.local_pixel_delta_rgb`: **122×** (`13.6ms -> 111.5µs`, `230/230`)
+  - `brain.style._strip_closers`: **14×** (`9.5µs -> 664ns`, `720/720`)
+  - `memory.embeddings.hash_embed_batch`: **11×** (`16.1ms -> 1.5ms`, `189/189`)
+  - `brain.style._strip_openers`: **6.2×** (`3.8µs -> 613ns`, `720/720`)
+  - `memory.embeddings.hash_embed_text`: **4.5×** (`119.8µs -> 26.7µs`, `784/784`)
+  - `brain.persona.words_of`: **4.0×** (`6.4µs -> 1.6µs`, `728/728`)
+  - `memory.retrieval.RankedRetriever._relevance`: **3.9×** (`8.6µs -> 2.2µs`, `784/784`)
+  - `vision.capture._bgrx_to_rgb`: **3.7×** (`722.4µs -> 196.9µs`, `50/50`)
+- **Verification**:
+  - **657/657** pytest tests pass across all 24 `memory`/`semantic`/`hybrid`/`persona`/`style`/`vision`/`capture`/`safety` test suites (`16/16` `test_safety_gate.py` verified on live Windows desktop).
+  - Verified 8/8 Rust active by default AND 8/8 clean Python fallback under `FAST_ANYTHING_DISABLE=1`.
+  - Updated `.fast/report.md` & `.fast/report.svg`.
+  - Note: Android `fast-anything scan --android com.aura.companion` (method ranking only) skipped because `adb.exe` was not found at local SDK path.
+
+---
+
+# Previous Task: `EL4CTEO/fast-anything` v1.5.1 Integration for YUNA — COMPLETE & VERIFIED (`298/298` Memory Tests, 3 Verified Rust Ports Active) (2026-12-04 15:30)
 
 Built and installed `fast-anything v1.5.1` (`C:\Users\Hoan Thien\.cargo\bin\fast-anything.exe`), profiled Yuna's Python runtime with deterministic workload [`scripts/benchmark_yuna_hotpaths.py`](scripts/benchmark_yuna_hotpaths.py), and ported + mathematically verified + enabled the top 3 pure-Python hot functions in Yuna's memory engine:
 

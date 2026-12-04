@@ -1,5 +1,19 @@
 # Progress
 
+## 2026-12-04 16:18 — Full-Stack YUNA `EL4CTEO/fast-anything` v1.5.1 Optimization Complete (8 Verified Rust Ports, `657/657` Tests Pass)
+
+- **Full-Stack Profiling & Refactoring (`scripts/benchmark_yuna_full_stack.py`, `agent/safety_gate.py`, `brain/persona.py`, `brain/style.py`, `vision/capture.py`)**:
+  - Extracted pure `local_pixel_delta_rgb(before_rgb, after_rgb, width, height)` in `agent/safety_gate.py` matching Pillow `ImageChops.difference` + RGB-to-Luma `(R*19595 + G*38470 + B*7471 + 32768) >> 16` + 32×32 tile RMS (`0` mismatches across RGB cube & test frames).
+  - Ported, replay-verified, and enabled 5 additional Rust ports (bringing total active `fast-anything` ports to **8** across `agent/`, `brain/`, `memory/`, `vision/`):
+    - `agent.safety_gate.local_pixel_delta_rgb`: **122×** (`13.6ms -> 111.5µs`, **230/230** exact match)
+    - `brain.style._strip_closers`: **14×** (`9.5µs -> 664ns`, **720/720** exact match)
+    - `brain.style._strip_openers`: **6.2×** (`3.8µs -> 613ns`, **720/720** exact match)
+    - `brain.persona.words_of`: **4.0×** (`6.4µs -> 1.6µs`, **728/728** exact match)
+    - `vision.capture._bgrx_to_rgb`: **3.7×** (`722.4µs -> 196.9µs`, **50/50** exact match)
+- **Verification**:
+  - `fast-anything bench --runs 7`: **`1.44s -> 1.19s` (`1.2×` faster end-to-end, `1.2–1.2×` IQR, `±2.2%` A/A noise, byte-identical stdout)**; updated `.fast/report.md` & `.fast/report.svg`.
+  - **657/657** pytest tests pass across all 24 `memory`/`semantic`/`hybrid`/`persona`/`style`/`vision`/`capture`/`safety` suites with all 8 Rust ports active (`16/16` `test_safety_gate.py` verified on live desktop); confirmed 8/8 instant fallback under `FAST_ANYTHING_DISABLE=1`.
+
 ## 2026-12-04 15:30 — `EL4CTEO/fast-anything` v1.5.1 Installed & 3 Verified Rust Hot-Path Ports Enabled for YUNA (`298/298` Memory Tests Pass)
 
 - **Tooling & Workload (`fast-anything v1.5.1`, `scripts/benchmark_yuna_hotpaths.py`, `.gitignore`)**:

@@ -496,3 +496,41 @@ __all__ = [
     "build_styler",
     "hint_of",
 ]
+
+# >>> fast-anything: brain.style._strip_closers >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable brain.style._strip_closers
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_brain_style__strip_closers import _strip_closers
+    except ImportError:
+        return None
+    return _strip_closers
+_strip_closers = _fast_anything_load() or _strip_closers
+del _fast_anything_load
+# <<< fast-anything: brain.style._strip_closers <<<
+
+# >>> fast-anything: brain.style._strip_openers >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable brain.style._strip_openers
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_brain_style__strip_openers import _strip_openers
+    except ImportError:
+        return None
+    return _strip_openers
+_strip_openers = _fast_anything_load() or _strip_openers
+del _fast_anything_load
+# <<< fast-anything: brain.style._strip_openers <<<
