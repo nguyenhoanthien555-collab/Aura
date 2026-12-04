@@ -1,3 +1,11 @@
+## 2026-12-04 15:30 — `EL4CTEO/fast-anything` v1.5.1 Installed & Applied to YUNA Python Memory Hot Paths (`298/298` Memory Tests Pass)
+
+Installed `fast-anything v1.5.1` (`C:\Users\Hoan Thien\.cargo\bin\fast-anything.exe`, verified via `fast-anything doctor`) and applied its full profile -> record -> Rust port -> replay-verify -> reversible-enable -> A/A-bench loop to Yuna's Python memory engine (`scripts/benchmark_yuna_hotpaths.py`, `memory/retrieval.py`, `memory/embeddings.py`, `.gitignore`):
+- **Port 1 (`memory.retrieval.RankedRetriever._relevance`)**: Zero-regex streaming Unicode/ASCII tokenizer + stopword filter in PyO3 Rust — **784/784** replay cases matched (400 recorded + 100 held-out + 84 edge cases + 200 derived), **3.9× faster per call** (`8.6µs -> 2.2µs`).
+- **Port 2 (`memory.embeddings.hash_embed_text`)**: Extracted pure top-level BLAKE2b-64 character n-gram feature hashing helper from `HashingEmbeddingProvider._hash_embed` and ported to std-only RFC 7693 BLAKE2b Rust — **784/784** replay cases matched, **4.5× faster per call** (`119.8µs -> 26.7µs`).
+- **Port 3 (`memory.embeddings.hash_embed_batch`)**: Outermost batch embedding loop ported to multithreaded (`std::thread::scope` + GIL-free `py.detach`) Rust — **189/189** replay cases matched (7 recorded + 1 held-out + 14 edge cases + 167 derived), **11× faster per call** (`16.1ms -> 1.5ms`).
+- **Reversibility & Verification**: All 3 ports enabled with reversible `# >>> fast-anything` loaders (`FAST_ANYTHING_DISABLE=1` or `fast-anything disable <id>` instantly restores pure Python; graceful `ImportError` fallback on clean checkouts; `.fast/` ignored in `.gitignore`). **298/298** pytest tests pass across all 13 memory/semantic/retrieval/episodic suites with Rust enabled, and `fast-anything bench` + `fast-anything report` generated `.fast/report.md` and `.fast/report.svg`.
+
 ## 2026-12-03 18:30 — Authentic Yuna Personality & TrustedHTML-Safe Multi-Line Prompt Delivery Verified Live on Gemini Web & ChatGPT Web (`632/632` Tests)
 
 Diagnosed and fixed the true root causes behind generic chatbot replies on `Gemini Web` and `ChatGPT Web`, verified live on both Web adapters (`0` crashes) and installed onto physical OPPO `CPH2251` (`192.168.100.4:45081` wireless debugging):

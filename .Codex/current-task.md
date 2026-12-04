@@ -1,4 +1,20 @@
-# Current Task: Web Adapter Yuna Personality + TrustedHTML Multi-Line Bridge Fix — COMPLETE & VERIFIED LIVE (`632/632` Tests, Installed on OPPO `CPH2251`) (2026-12-03 18:30)
+# Current Task: `EL4CTEO/fast-anything` v1.5.1 Integration for YUNA — COMPLETE & VERIFIED (`298/298` Memory Tests, 3 Verified Rust Ports Active) (2026-12-04 15:30)
+
+Built and installed `fast-anything v1.5.1` (`C:\Users\Hoan Thien\.cargo\bin\fast-anything.exe`), profiled Yuna's Python runtime with deterministic workload [`scripts/benchmark_yuna_hotpaths.py`](scripts/benchmark_yuna_hotpaths.py), and ported + mathematically verified + enabled the top 3 pure-Python hot functions in Yuna's memory engine:
+
+- **Verified & Enabled Rust Ports (`fast-anything status`)**:
+  - `memory.embeddings.hash_embed_batch`: **11×** faster per call (`16.1ms -> 1.5ms`), **189/189** replay cases exact match (multithreaded std-only RFC 7693 BLAKE2b-64).
+  - `memory.embeddings.hash_embed_text`: **4.5×** faster per call (`119.8µs -> 26.7µs`), **784/784** replay cases exact match.
+  - `memory.retrieval.RankedRetriever._relevance`: **3.9×** faster per call (`8.6µs -> 2.2µs`), **784/784** replay cases exact match (including Unicode `tokenize` + `STOPWORDS`).
+- **Verification**:
+  - `pytest` across all 13 memory/semantic/retrieval/episodic test files: **298/298 passed** (`0` failed) with Rust ports enabled.
+  - Confirmed `FAST_ANYTHING_DISABLE=1` switches all 3 functions back to pure Python with identical output.
+  - Ignored local `.fast/` workspace in `.gitignore` while keeping graceful `ImportError` fallback in `memory/retrieval.py` and `memory/embeddings.py`.
+  - Generated `.fast/report.md` and `.fast/report.svg` via `fast-anything bench` & `fast-anything report`.
+
+---
+
+# Previous Task: Web Adapter Yuna Personality + TrustedHTML Multi-Line Bridge Fix — COMPLETE & VERIFIED LIVE (`632/632` Tests, Installed on OPPO `CPH2251`) (2026-12-03 18:30)
 
 Fixed why **Gemini Web** and **ChatGPT Web** produced generic chatbot replies (and why ChatGPT Web leaked `"Thinking"` / Gemini Web hit `TrustedHTML` CSP), verified live on both adapters with `0` crashes, and installed the final signed APK onto physical OPPO `CPH2251` via Wireless Debugging (`192.168.100.4:45081`):
 

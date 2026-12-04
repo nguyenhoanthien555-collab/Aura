@@ -159,3 +159,6 @@ opera_test_profile/
 webview_profile/
 bridge_*.png
 scratch/
+
+# fast-anything local workspace (compiled .pyd, Cargo target/, call recordings)
+.fast/

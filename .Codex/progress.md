@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-04 15:30 — `EL4CTEO/fast-anything` v1.5.1 Installed & 3 Verified Rust Hot-Path Ports Enabled for YUNA (`298/298` Memory Tests Pass)
+
+- **Tooling & Workload (`fast-anything v1.5.1`, `scripts/benchmark_yuna_hotpaths.py`, `.gitignore`)**:
+  - Built and installed `fast-anything v1.5.1` (`C:\Users\Hoan Thien\.cargo\bin\fast-anything.exe`), verified `fast-anything doctor` (`ready to scan`, `ready to port`), added representative deterministic workload `scripts/benchmark_yuna_hotpaths.py`, and ignored `.fast/` local workspace artifacts in `.gitignore`.
+- **Verified Rust Ports (`memory/retrieval.py`, `memory/embeddings.py`)**:
+  - `memory.retrieval.RankedRetriever._relevance`: zero-regex streaming Unicode/ASCII tokenizer + stopword matcher — **784/784** replay cases exact match, **3.9× faster per call** (`8.6µs -> 2.2µs`).
+  - `memory.embeddings.hash_embed_text`: extracted pure top-level helper from `HashingEmbeddingProvider._hash_embed` and ported RFC 7693 BLAKE2b-64 n-gram hashing to std-only Rust — **784/784** replay cases exact match, **4.5× faster per call** (`119.8µs -> 26.7µs`).
+  - `memory.embeddings.hash_embed_batch`: multithreaded (`std::thread::scope` + `py.detach`) batch feature hashing — **189/189** replay cases exact match, **11× faster per call** (`16.1ms -> 1.5ms`).
+- **Verification**:
+  - **298/298** pytest tests pass across all 13 memory/semantic/retrieval/episodic suites with Rust ports active; confirmed instant fallback via `FAST_ANYTHING_DISABLE=1`; generated `.fast/report.md` & `.fast/report.svg`.
+
 ## 2026-12-03 18:30 — Authentic Yuna Web Personality, TrustedHTML Multi-Line Bridge Fix & OPPO Wireless Debugging Install Verified Live (`632/632` Tests)
 
 - **Multi-Line Prompt Delivery & TrustedHTML CSP Fix (`GeminiWebViewBridge.kt`, `ChatGPTWebViewBridge.kt`, `DirectWebModeTest.kt`)**:

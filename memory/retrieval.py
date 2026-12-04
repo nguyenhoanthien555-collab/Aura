@@ -486,3 +486,22 @@ class RankedRetriever:
         when = describe_when(episode.occurred_at, now)
 
         return f"{when} - {content}" if when else content
+
+# >>> fast-anything: memory.retrieval.RankedRetriever._relevance >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable memory.retrieval.RankedRetriever._relevance
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_memory_retrieval_rankedretriever__relevance import _relevance
+    except ImportError:
+        return None
+    return _relevance
+RankedRetriever._relevance = staticmethod(_fast_anything_load() or RankedRetriever._relevance)
+del _fast_anything_load
+# <<< fast-anything: memory.retrieval.RankedRetriever._relevance <<<

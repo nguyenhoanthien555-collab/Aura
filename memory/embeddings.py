@@ -128,6 +128,46 @@ HASH_DIMS = 256
 NGRAM_SIZE = 3
 
 
+def hash_embed_text(text: str, dims: int = HASH_DIMS, ngram: int = NGRAM_SIZE) -> list[float]:
+    """Pure deterministic character n-gram BLAKE2b feature-hashing vector."""
+    dims_n = max(16, int(dims))
+    ngram_n = max(2, int(ngram))
+    vector = [0.0] * dims_n
+
+    normalized = " ".join(str(text or "").lower().split())
+
+    if not normalized:
+        return vector
+
+    grams = {
+        normalized[index:index + ngram_n]
+        for index in range(max(1, len(normalized) - ngram_n + 1))
+    }
+
+    for gram in grams:
+        digest = hashlib.blake2b(
+            gram.encode("utf-8"), digest_size=8
+        ).digest()
+        (slot,) = struct.unpack("<Q", digest)
+        vector[slot % dims_n] += 1.0
+
+    norm = math.sqrt(sum(value * value for value in vector))
+
+    if norm == 0.0:
+        return vector
+
+    return [value / norm for value in vector]
+
+
+def hash_embed_batch(
+    texts: list[str],
+    dims: int = HASH_DIMS,
+    ngram: int = NGRAM_SIZE,
+) -> list[list[float]]:
+    """Pure batch character n-gram feature hashing over a list of texts."""
+    return [hash_embed_text(text, dims, ngram) for text in texts]
+
+
 class HashingEmbeddingProvider:
     """
     Deterministic feature hashing over character n-grams.
@@ -162,7 +202,7 @@ class HashingEmbeddingProvider:
         return self._hash_embed(text)
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        return [self._hash_embed(text) for text in texts]
+        return hash_embed_batch(list(texts), self._dims, self._ngram)
 
     def health_check(self) -> bool:
         return True        # pure computation; it cannot be unhealthy
@@ -189,31 +229,7 @@ class HashingEmbeddingProvider:
         return 0.24
 
     def _hash_embed(self, text: str) -> list[float]:
-        vector = [0.0] * self._dims
-
-        normalized = " ".join(str(text or "").lower().split())
-
-        if not normalized:
-            return vector
-
-        grams = {
-            normalized[index:index + self._ngram]
-            for index in range(max(1, len(normalized) - self._ngram + 1))
-        }
-
-        for gram in grams:
-            digest = hashlib.blake2b(
-                gram.encode("utf-8"), digest_size=8
-            ).digest()
-            (slot,) = struct.unpack("<Q", digest)
-            vector[slot % self._dims] += 1.0
-
-        norm = math.sqrt(sum(value * value for value in vector))
-
-        if norm == 0.0:
-            return vector
-
-        return [value / norm for value in vector]
+        return hash_embed_text(text, self._dims, self._ngram)
 
 
 # ----------------------------------------------------------------------
@@ -567,3 +583,41 @@ def build_embedding_provider(memory_config: dict | None):
     return None
 
 
+
+# >>> fast-anything: memory.embeddings.hash_embed_text >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable memory.embeddings.hash_embed_text
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_memory_embeddings_hash_embed_text import hash_embed_text
+    except ImportError:
+        return None
+    return hash_embed_text
+hash_embed_text = _fast_anything_load() or hash_embed_text
+del _fast_anything_load
+# <<< fast-anything: memory.embeddings.hash_embed_text <<<
+
+# >>> fast-anything: memory.embeddings.hash_embed_batch >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable memory.embeddings.hash_embed_batch
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_memory_embeddings_hash_embed_batch import hash_embed_batch
+    except ImportError:
+        return None
+    return hash_embed_batch
+hash_embed_batch = _fast_anything_load() or hash_embed_batch
+del _fast_anything_load
+# <<< fast-anything: memory.embeddings.hash_embed_batch <<<
