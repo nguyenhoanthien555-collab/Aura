@@ -34,6 +34,7 @@ import com.aura.companion.ui.hub.MemoryHubViewModel
 import com.aura.companion.ui.hub.MemorySection
 import com.aura.companion.ui.hub.ModelsSection
 import com.aura.companion.ui.hub.NotificationsSection
+import com.aura.companion.ui.hub.PersonaSection
 import com.aura.companion.ui.hub.PrivacySection
 import com.aura.companion.ui.hub.ProactiveSection
 import com.aura.companion.ui.hub.SyncSection
@@ -99,6 +100,7 @@ class MainActivity : ComponentActivity() {
                         container::isOnline,
                         container.context,
                         container.voiceManager,
+                        container.attachmentStore,
                     )
                 )
 
@@ -152,6 +154,7 @@ class MainActivity : ComponentActivity() {
 
                 val navigateTab: (String) -> Unit = { targetRoute ->
                     if (targetRoute == ROUTE_CHAT) {
+                        chatViewModel.checkConnection()
                         navController.popBackStack(ROUTE_CHAT, false)
                     } else {
                         navController.navigate(targetRoute) {
@@ -168,6 +171,8 @@ class MainActivity : ComponentActivity() {
                             viewModel = chatViewModel,
                             onOpenSettings = { navController.navigate(HubRoutes.HUB) },
                             onOpenAlarms = { navController.navigate(HubRoutes.ALARMS) },
+                            onOpenPersona = { navController.navigate(HubRoutes.PERSONA) },
+                            onOpenModels = { navController.navigate(HubRoutes.MODELS) },
                             bottomBar = {
                                 AuraCyberDock(
                                     currentRoute = ROUTE_CHAT,
@@ -210,11 +215,17 @@ class MainActivity : ComponentActivity() {
                             state = hubState,
                             onRefresh = hubViewModel::refresh,
                             onBack = back,
+                            onSelectAutonomyLevel = hubViewModel::setAutonomyLevel,
+                            onToggleKillSwitch = { active -> hubViewModel.setKillSwitchActive(active) },
                         )
                     }
 
                     composable(HubRoutes.MODELS) {
                         ModelsSection(hubState, hubViewModel, back)
+                    }
+
+                    composable(HubRoutes.PERSONA) {
+                        PersonaSection(hubState, hubViewModel, back)
                     }
 
                     composable(HubRoutes.AWARENESS) {
@@ -228,7 +239,11 @@ class MainActivity : ComponentActivity() {
 
                     composable(HubRoutes.MEMORY) {
                         val memoryViewModel: MemoryHubViewModel = viewModel(
-                            factory = MemoryHubViewModel.factory(container.repository)
+                            factory = MemoryHubViewModel.factory(
+                                repository = container.repository,
+                                conversationStore = container.conversationStore,
+                                settings = container.settings,
+                            )
                         )
                         MemorySection(
                             state = hubState,
@@ -447,6 +462,23 @@ class MainActivity : ComponentActivity() {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val s = container.settings.current
+        if (s.isDirectWeb || s.isDirectOpenAi || s.chatgptSessionToken.isNotBlank()) {
+            com.aura.companion.data.remote.ChatGPTWebViewBridge.attachToActivity(this)
+        }
+        if (s.isDirectGeminiWeb) {
+            com.aura.companion.data.remote.GeminiWebViewBridge.attachToActivity(this)
+        }
+    }
+
+    override fun onDestroy() {
+        com.aura.companion.data.remote.ChatGPTWebViewBridge.detachFromActivity(this)
+        com.aura.companion.data.remote.GeminiWebViewBridge.detachFromActivity(this)
+        super.onDestroy()
     }
 
     companion object {

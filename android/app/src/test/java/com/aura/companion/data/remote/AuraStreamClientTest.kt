@@ -5,6 +5,7 @@ import com.aura.companion.data.settings.FakeSettings
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
@@ -32,6 +33,17 @@ import java.util.concurrent.TimeUnit
  * microseconds while the socket was working perfectly.
  */
 class AuraStreamClientTest {
+
+    @Test
+    fun `a complete reply cannot be followed by another terminal error`() {
+        val client=clientFor { socket ->
+            socket.send("""{"type":"complete","session_id":"s-1","message_id":"m-1"}""")
+            socket.send("""{"type":"error","error":"internal_error"}""")
+        }
+        val events=collect(client)
+        assertEquals(1,events.count {it is StreamEvent.Complete})
+        assertFalse(events.any {it is StreamEvent.Failed})
+    }
 
     private lateinit var server: MockWebServer
 
@@ -189,12 +201,11 @@ class AuraStreamClientTest {
 
         collect(client, message = "hi", sessionId = "s-9")
 
-        val path = server.takeRequest().path.orEmpty()
-
-        // A WebSocket handshake has nowhere to put an Authorization
-        // header, which is why the server reads `?token=`.
+        val request = server.takeRequest()
+        val path = request.path.orEmpty()
         assertTrue("path was: $path", path.startsWith("/api/chat/stream"))
-        assertTrue("path was: $path", path.contains("token=secret-token"))
+        assertFalse(path.contains("token="))
+        assertEquals("Bearer secret-token", request.getHeader("Authorization"))
         assertTrue("path was: $path", path.contains("session_id=s-9"))
     }
 
@@ -280,7 +291,7 @@ class AuraStreamClientTest {
     }
 
     @Test
-    fun `a socket closed mid-reply terminates without a terminal frame`() {
+    fun `closing mid-reply preserves chunks and reports interruption without replay`() {
 
         val client = clientFor { socket ->
             socket.send("""{"type":"started","session_id":"s-1","message_id":"m-1"}""")
@@ -294,12 +305,10 @@ class AuraStreamClientTest {
         // What arrived is kept.
         assertEquals("Half a sen", events.filterIsInstance<StreamEvent.Chunk>().single().text)
 
-        // And the flow ends rather than hanging - with no Complete and no
-        // Failed. ChatViewModel.streamReply settles the bubble after
-        // collection for exactly this shape; relying on the Complete branch
-        // alone would leave the send button spinning forever.
         assertFalse(events.any { it is StreamEvent.Complete })
-        assertFalse(events.any { it is StreamEvent.Failed })
+        val failure = events.last() as StreamEvent.Failed
+        assertEquals(com.aura.companion.data.ProviderIssue.INTERRUPTED, (failure.error as AuraError.Provider).issue)
+        assertFalse(failure.canRetryAsRest)
     }
 
     @Test
@@ -323,6 +332,37 @@ class AuraStreamClientTest {
 
         assertTrue(collect(client).last() is StreamEvent.Failed)
     }
+
+    @Test
+    fun `a complete frame with verifier metadata and authoritative text is parsed`() {
+
+        val client = clientFor { socket ->
+            socket.send("""{"type":"started","session_id":"s-1","message_id":"m-1"}""")
+            socket.send(
+                """{"type":"complete","session_id":"s-1","message_id":"m-1",
+                   "total_chunks":1,"elapsed_seconds":1.2,"first_chunk_seconds":0.3,
+                   "text":"Authoritative reply",
+                   "verifier":{"decision":"pass","claims":2,"contradicted":0,"unsupported":0,"repairs":0}}"""
+            )
+        }
+
+        val events = collect(client)
+        val complete = events.last() as StreamEvent.Complete
+        assertEquals("Authoritative reply", complete.text)
+        assertEquals("pass", (complete.verifier?.get("decision") as? JsonPrimitive)?.content)
+    }
+
+    @Test
+    fun `message consent retains exact preview and fresh confirmation flag`() {
+        val client = clientFor { socket ->
+            socket.send("""{"type":"tool_consent_request","request_id":"draft-1","tool_name":"android.send_sms","tool_description":"To +15551234567: exact draft","requires_explicit_confirmation":true}""")
+            socket.send("""{"type":"complete","text":"done"}""")
+        }
+        val consent = collect(client).filterIsInstance<StreamEvent.ToolConsentRequest>().single()
+        assertTrue(consent.requiresExplicitConfirmation)
+        assertEquals("To +15551234567: exact draft", consent.toolDescription)
+    }
+
 
     private companion object {
         /** Generous: this is a real socket, but it must not hang a build. */

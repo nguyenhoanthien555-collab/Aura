@@ -27,7 +27,27 @@ interface DeviceSettings : SettingsProvider {
 
     fun setUploadScreenshots(enabled: Boolean)
 
+    fun setSyncEnabled(enabled: Boolean)
+
+    fun setDeviceIntegration(enabled: Boolean)
+
     fun setThemeMode(mode: ThemeMode)
 
     fun setDynamicColour(enabled: Boolean)
+
+    fun setIntelligenceMode(mode: String)
+
+    fun setAllowCloudFallback(enabled: Boolean)
+
+    fun setAllowChatGptWebFallback(enabled: Boolean)
+
+    fun setChatgptSessionToken(token: String)
+
+    fun setDirectOpenAiApiKey(apiKey: String)
+
+    fun setDirectOpenAiModel(model: String)
+
+    fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences)
+
+    fun setVoiceSpeechRate(rate: Float)
 }

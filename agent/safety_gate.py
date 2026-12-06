@@ -40,23 +40,67 @@ if IS_WINDOWS:
     kernel32 = ctypes.windll.kernel32
 
 
+def local_pixel_delta_rgb(
+    before_rgb: bytes,
+    after_rgb: bytes,
+    width: int,
+    height: int,
+) -> float:
+    """Pure 32x32-tile RGB pixel delta matching Pillow's difference/L-histogram/RMS pipeline."""
+    w = int(width)
+    h = int(height)
+    expected = w * h * 3
+    if w <= 0 or h <= 0 or len(before_rgb) != expected or len(after_rgb) != expected:
+        return 1.0
+
+    # First pass: global count of pixels with luma(abs(before - after)) >= 24
+    # Exact Pillow RGB->L formula: (R*19595 + G*38470 + B*7471 + 32768) >> 16
+    row_stride = w * 3
+    global_strong = 0
+    for idx in range(0, expected, 3):
+        dr = abs(before_rgb[idx] - after_rgb[idx])
+        dg = abs(before_rgb[idx + 1] - after_rgb[idx + 1])
+        db = abs(before_rgb[idx + 2] - after_rgb[idx + 2])
+        if ((dr * 19595 + dg * 38470 + db * 7471 + 32768) >> 16) >= 24:
+            global_strong += 1
+            if global_strong >= 32:
+                break
+    if global_strong < 32:
+        return 0.0
+
+    score = 0.0
+    for top in range(0, h, 32):
+        bottom = min(top + 32, h)
+        for left in range(0, w, 32):
+            right = min(left + 32, w)
+            tile_strong = 0
+            sum_sq = 0
+            tile_pixels = (bottom - top) * (right - left)
+            for y in range(top, bottom):
+                base = y * row_stride + left * 3
+                end = y * row_stride + right * 3
+                for pos in range(base, end, 3):
+                    dr = abs(before_rgb[pos] - after_rgb[pos])
+                    dg = abs(before_rgb[pos + 1] - after_rgb[pos + 1])
+                    db = abs(before_rgb[pos + 2] - after_rgb[pos + 2])
+                    if ((dr * 19595 + dg * 38470 + db * 7471 + 32768) >> 16) >= 24:
+                        tile_strong += 1
+                    sum_sq += dr * dr + dg * dg + db * db
+            if tile_strong >= 8 and tile_pixels > 0:
+                tile_score = math.sqrt(sum_sq / (3.0 * tile_pixels)) / 255.0
+                if tile_score > score:
+                    score = tile_score
+    return score
+
+
 def local_pixel_delta(before: Image.Image, after: Image.Image) -> float:
     """Strong local RGB change, excluding tiny caret changes and encoding noise."""
-    from PIL import ImageChops, ImageStat
     if before.size != after.size:
         return 1.0
-    diff = ImageChops.difference(before.convert('RGB'),after.convert('RGB'))
-    strength = diff.convert('L')
-    if sum(strength.histogram()[24:]) < 32:
-        return 0.0
-    score = 0.0
-    for top in range(0,diff.height,32):
-        for left in range(0,diff.width,32):
-            box=(left,top,min(left+32,diff.width),min(top+32,diff.height))
-            if sum(strength.crop(box).histogram()[24:]) >= 8:
-                rms=ImageStat.Stat(diff.crop(box)).rms
-                score=max(score,math.sqrt(sum(value*value for value in rms)/len(rms))/255.0)
-    return score
+    width, height = before.size
+    before_rgb = before.convert("RGB").tobytes()
+    after_rgb = after.convert("RGB").tobytes()
+    return local_pixel_delta_rgb(before_rgb, after_rgb, width, height)
 
 
 class SafetyVerdict(str, enum.Enum):
@@ -540,3 +584,22 @@ class ActionSafetyGate:
             )
 
         return is_stable, nrmse
+
+# >>> fast-anything: agent.safety_gate.local_pixel_delta_rgb >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable agent.safety_gate.local_pixel_delta_rgb
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_agent_safety_gate_local_pixel_delta_rgb import local_pixel_delta_rgb
+    except ImportError:
+        return None
+    return local_pixel_delta_rgb
+local_pixel_delta_rgb = _fast_anything_load() or local_pixel_delta_rgb
+del _fast_anything_load
+# <<< fast-anything: agent.safety_gate.local_pixel_delta_rgb <<<

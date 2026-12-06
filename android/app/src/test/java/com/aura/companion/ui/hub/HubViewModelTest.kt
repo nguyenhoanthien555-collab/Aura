@@ -196,7 +196,7 @@ class HubViewModelTest {
         assertNull(state.error)
 
         assertEquals(
-            "This Aura server does not expose settings",
+            "This Yuna server does not expose settings",
             state.lockedReason("llm.provider"),
         )
     }
@@ -221,7 +221,7 @@ class HubViewModelTest {
     fun `every settings failure keeps its own identity all the way up`() {
 
         // The defect, as a table. Each of these used to arrive at the screen
-        // as "this Aura server does not expose settings".
+        // as "this Yuna server does not expose settings".
         val expected = mapOf(
             403 to SettingsAccess.Forbidden,
             422 to SettingsAccess.Refused,
@@ -493,7 +493,7 @@ class HubViewModelTest {
         val state = await(hub(), "the settings document") { it.server.loaded }
 
         assertEquals(
-            "This Aura server does not support this setting",
+            "This Yuna server does not support this setting",
             state.lockedReason("tools.timeout"),
         )
 

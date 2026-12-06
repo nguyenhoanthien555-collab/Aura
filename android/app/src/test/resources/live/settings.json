@@ -99,6 +99,7 @@
       "cloud_model": "gemini-flash-latest",
       "custom_base_url": "",
       "custom_model": "",
+      "custom_prompt_cache": null,
       "deepseek_model": "deepseek-chat",
       "fallback_model": "openrouter/free",
       "fallback_provider": "",

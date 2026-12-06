@@ -56,12 +56,18 @@ class AlarmScheduler(
         )
 
         try {
-            val clockInfo = AlarmManager.AlarmClockInfo(triggerMillis, showPendingIntent)
-            alarmManager.setAlarmClock(clockInfo, triggerPendingIntent)
-            Log.i(TAG, "Scheduled alarm '${alarm.label}' (id=${alarm.id}) for epoch $triggerMillis (${alarm.formattedTime})")
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            if (canExact) {
+                val clockInfo = AlarmManager.AlarmClockInfo(triggerMillis, showPendingIntent)
+                alarmManager.setAlarmClock(clockInfo, triggerPendingIntent)
+                Log.i(TAG, "Scheduled exact alarm '${alarm.label}' (id=${alarm.id}) for epoch $triggerMillis (${alarm.formattedTime})")
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, triggerPendingIntent)
+                Log.i(TAG, "Scheduled inexact fallback alarm '${alarm.label}' (id=${alarm.id}) for epoch $triggerMillis (SCHEDULE_EXACT_ALARM not granted)")
+            }
         } catch (e: SecurityException) {
-            Log.w(TAG, "Failed setAlarmClock due to exact alarm restrictions; falling back to setExactAndAllowWhileIdle", e)
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, triggerPendingIntent)
+            Log.w(TAG, "Exact alarm restricted by OS; falling back to setAndAllowWhileIdle", e)
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, triggerPendingIntent)
         }
 
         runCatching { MorningBriefingWorker.schedule(context,alarm.id,triggerMillis) }
@@ -95,9 +101,14 @@ class AlarmScheduler(
         )
 
         try {
-            alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerMillis, showPendingIntent), triggerPendingIntent)
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            if (canExact) {
+                alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerMillis, showPendingIntent), triggerPendingIntent)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, triggerPendingIntent)
+            }
         } catch (_: Exception) {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, triggerPendingIntent)
+            runCatching { alarmManager?.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, triggerPendingIntent) }
         }
 
         Log.i(TAG, "Snoozed alarm $alarmId for $minutes minutes (at $triggerMillis)")

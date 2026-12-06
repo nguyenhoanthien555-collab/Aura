@@ -88,15 +88,15 @@ class AuraAlarmActivity : ComponentActivity() {
     private var audioPlayer: AlarmAudioPlayer? = null
     private var voiceManager: AuraVoiceManager? = null
     private var alarmId: String = ""
-    private var alarmLabel: String = "Báo thức Aura"
-    private var morningBriefingText = "Chào buổi sáng cậu! Tớ chưa lấy được bản tin mới. Cậu có thể mở Aura để kiểm tra lịch và công việc nhé."
+    private var alarmLabel: String = "Báo thức Yuna"
+    private var morningBriefingText = "Chào buổi sáng cậu! Tớ chưa lấy được bản tin mới. Cậu có thể mở Yuna để kiểm tra lịch và công việc nhé."
     private var alarmDismissed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         alarmId = intent.getStringExtra(AuraAlarmReceiver.EXTRA_ALARM_ID) ?: ""
-        alarmLabel = intent.getStringExtra(AuraAlarmReceiver.EXTRA_ALARM_LABEL) ?: "Báo thức Aura"
+        alarmLabel = intent.getStringExtra(AuraAlarmReceiver.EXTRA_ALARM_LABEL) ?: "Báo thức Yuna"
 
         configureLockscreenWakeup()
 
@@ -344,7 +344,7 @@ private fun CyberAlarmRingingView(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "AURA ALARM CORE",
+                    text = "YUNA ALARM CORE",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -567,7 +567,7 @@ private fun CyberMorningBriefingView(
                 BriefingCard(
                     icon = AuraIcons.Clock,
                     title = "Trạng thái ngày mới",
-                    subtitle = "Aura đã thức dậy cùng cậu. Tớ sẵn sàng đồng hành cả ngày nè."
+                    subtitle = "Yuna đã thức dậy cùng cậu. Tớ sẵn sàng đồng hành cả ngày nè."
                 )
 
                 BriefingCard(
@@ -597,7 +597,7 @@ private fun CyberMorningBriefingView(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = "BẮT ĐẦU NGÀY MỚI CÙNG AURA",
+                text = "BẮT ĐẦU NGÀY MỚI CÙNG YUNA",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )

@@ -12,6 +12,15 @@ from uuid import uuid4
 from server.config import settings
 
 
+def chat_turn_ids(context: Dict[str, Any]) -> Dict[str, str]:
+    """Allow optional client correlation IDs across both chat transports."""
+    return {
+        key: value
+        for key in ("request_id", "conversation_id", "client_msg_id")
+        if isinstance(value := context.get(key), str) and 0 < len(value) <= 128
+    }
+
+
 class ChatRequest(BaseModel):
     """Chat request conforming to standard and Unified Logical Chat contracts."""
     session_id: Optional[str] = Field(

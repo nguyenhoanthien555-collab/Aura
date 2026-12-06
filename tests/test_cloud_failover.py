@@ -290,6 +290,40 @@ def test_upload_screenshot_oversized(monkeypatch):
     app.dependency_overrides.clear()
 
 
+def test_screenshot_upload_limit_stops_a_chunked_body_before_the_endpoint(monkeypatch):
+    import httpx
+    from server.config import settings
+    from server.main import app
+
+    monkeypatch.setattr(settings, "max_upload_bytes", 128)
+    boundary = "yuna-test"
+    consumed = []
+
+    async def upload():
+        consumed.append("headers")
+        yield (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="screenshot"; filename="sample.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode("ascii")
+        consumed.append("image")
+        yield b"x" * (128 + 64 * 1024)
+        consumed.append("tail")
+        yield f"\r\n--{boundary}--\r\n".encode("ascii")
+
+    async def request():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post(
+                "/api/screen/upload", content=upload(),
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+
+    response = asyncio.run(request())
+    assert response.status_code == 413
+    assert response.json()["detail"] == {"error": "screenshot_too_large", "max_bytes": 128}
+    assert consumed == ["headers", "image"]
+
+
 def test_upload_screenshot_unsupported_format(monkeypatch):
     from fastapi.testclient import TestClient
     from server.main import app

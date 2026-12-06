@@ -948,6 +948,7 @@ def get_task_runtime():
             bus=bus,
             synthesis_engine=synthesis_engine,
             synthesis_policy=synthesis_policy,
+            interactive_confirmation=True,
         )
     return _task_runtime_instance
 

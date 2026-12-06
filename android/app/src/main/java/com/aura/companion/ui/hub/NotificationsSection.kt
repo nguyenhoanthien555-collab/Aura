@@ -70,7 +70,7 @@ fun NotificationsSection(
 
     HubSection(
         title = "Notifications",
-        subtitle = "How Aura reaches you when the app is closed",
+        subtitle = "How Yuna reaches you when the app is closed",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -117,7 +117,7 @@ fun NotificationsSection(
 
             ToggleRow(
                 title = "Companion notifications",
-                subtitle = "Check Aura for messages and show them here",
+                subtitle = "Check Yuna for messages and show them here",
                 icon = AuraIcons.Notifications,
                 checked = state.device.notificationsEnabled,
                 onCheckedChange = { enabled ->
@@ -139,9 +139,9 @@ fun NotificationsSection(
                     "Not granted"
                 },
                 subtitle = if (permissions.notificationsPermitted) {
-                    "Aura may post notifications on this phone"
+                    "Yuna may post notifications on this phone"
                 } else {
-                    "Tap to allow notifications for Aura"
+                    "Tap to allow notifications for Yuna"
                 },
                 icon = AuraIcons.DeviceMobile,
                 onClick = if (permissions.notificationsPermitted) {
@@ -158,12 +158,12 @@ fun NotificationsSection(
 
         SettingsSection(
             title = "On the server",
-            subtitle = "Applies to every device connected to this Aura",
+            subtitle = "Applies to every device connected to this Yuna",
         ) {
 
             ToggleRow(
                 title = "Send companion messages",
-                subtitle = "When off, Aura keeps its remarks to itself entirely",
+                subtitle = "When off, Yuna keeps its remarks to itself entirely",
                 icon = AuraIcons.Cloud,
                 checked = companion.enabled,
                 pending = "server.companion.enabled" in state.pending,
@@ -186,7 +186,7 @@ fun NotificationsSection(
 
         SettingsSection(
             title = "Tuning",
-            subtitle = "How much Aura says when nobody asked",
+            subtitle = "How much Yuna says when nobody asked",
         ) {
 
             SliderRow(
@@ -301,8 +301,8 @@ fun NotificationsSection(
         if (state.device.notificationsEnabled && !permissions.notificationsPermitted) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Notifications are on in Aura but Android has not granted " +
-                    "the permission, so nothing can be shown. Aura still " +
+                text = "Notifications are on in Yuna but Android has not granted " +
+                    "the permission, so nothing can be shown. Yuna still " +
                     "collects its messages - you will see them in chat.",
                 tone = StatusTone.Warning,
             )
@@ -311,7 +311,7 @@ fun NotificationsSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Aura is checked on a schedule rather than pushed to. There " +
+            text = "Yuna is checked on a schedule rather than pushed to. There " +
                 "is no Firebase in this app, so a message can wait up to " +
                 "fifteen minutes - and Android may delay that further to save " +
                 "battery.",

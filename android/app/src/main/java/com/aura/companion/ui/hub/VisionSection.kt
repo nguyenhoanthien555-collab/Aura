@@ -46,7 +46,7 @@ fun VisionSection(
 
     HubSection(
         title = "Vision",
-        subtitle = "How Aura reads what it sees",
+        subtitle = "How Yuna reads what it sees",
         onBack = onBack,
         onRefresh = viewModel::refresh,
     ) {
@@ -78,13 +78,13 @@ fun VisionSection(
         // ------------------------------------------------------------------
 
         SettingsSection(
-            title = "What Aura reads",
+            title = "What Yuna reads",
             subtitle = "Applies live - no restart needed",
         ) {
 
             ToggleRow(
                 title = "Read desktop screen contents",
-                subtitle = "Off, Aura knows window titles only",
+                subtitle = "Off, Yuna knows window titles only",
                 icon = AuraIcons.Monitor,
                 checked = vision.captureScreen,
                 pending = "vision.capture_screen" in state.pending,
@@ -98,7 +98,7 @@ fun VisionSection(
                 title = "Seconds between observations",
                 value = vision.minInterval.roundToInt(),
                 range = 1..300,
-                subtitle = "How often Aura looks again while you use the PC",
+                subtitle = "How often Yuna looks again while you use the PC",
                 format = { "${it}s" },
                 lockedReason = state.lockedReason("vision.min_interval"),
                 onCommit = { viewModel.setNumber("vision.min_interval", it) },
@@ -107,12 +107,12 @@ fun VisionSection(
 
         SettingsSection(
             title = "Privacy",
-            subtitle = "Where what Aura reads may go",
+            subtitle = "Where what Yuna reads may go",
         ) {
 
             ToggleRow(
                 title = "Send desktop screen images to cloud",
-                subtitle = "Off, your screen pixels stay on the machine Aura " +
+                subtitle = "Off, your screen pixels stay on the machine Yuna " +
                     "runs on. Turning this on sends screenshots to the " +
                     "configured provider.",
                 icon = AuraIcons.CloudUpload,
@@ -141,7 +141,7 @@ fun VisionSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Vision runs on the Aura server, not on this phone. The " +
+            text = "Vision runs on the Yuna server, not on this phone. The " +
                 "captions it produces arrive here with the notifications you " +
                 "collect.",
             tone = StatusTone.Neutral,

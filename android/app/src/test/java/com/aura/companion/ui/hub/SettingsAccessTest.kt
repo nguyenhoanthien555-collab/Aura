@@ -15,7 +15,7 @@ import org.junit.Test
  * THE DEFECT
  * ----------
  * `GET /api/health` 200 followed by *any* settings failure produced one
- * sentence: "This Aura server does not expose settings". A refused token, a
+ * sentence: "This Yuna server does not expose settings". A refused token, a
  * rate limit, a cold-start gateway error, a 500 from the settings service and a
  * payload this build cannot parse all rendered as a missing feature - on a live
  * server that has the endpoint and had just answered the health check with the
@@ -93,7 +93,7 @@ class SettingsAccessTest {
         }
 
         assertEquals(
-            "This Aura server does not expose settings",
+            "This Yuna server does not expose settings",
             SettingsAccess.NotExposed.reason,
         )
     }
@@ -118,7 +118,7 @@ class SettingsAccessTest {
         val access = settingsAccess(loaded = false, connected = false, error = null)
 
         assertEquals(SettingsAccess.NotConnected, access)
-        assertEquals("Connect to Aura to change this", access.reason)
+        assertEquals("Connect to Yuna to change this", access.reason)
 
         // No banner from here: the top-level error already says the server
         // could not be reached, and a second copy beside every row is noise.

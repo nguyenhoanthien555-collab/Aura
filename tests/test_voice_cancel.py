@@ -16,6 +16,7 @@ import threading
 
 from events.bus import EventBus
 from events.types import (
+    InputActivityStartedEvent,
     ResponseEvent,
     SpeakingEvent,
     StreamChunkEvent,
@@ -23,7 +24,7 @@ from events.types import (
     StreamStartedEvent,
 )
 
-from voice.tts.audio import NullAudioPlayer
+from voice.tts.audio import CpalAudioPlayer, NullAudioPlayer
 from voice.tts.engine import TTSEngine
 from voice.tts.provider import TTSProvider
 from voice.tts.providers.edge import EdgeTTSProvider
@@ -364,6 +365,48 @@ def speaker_for(engine) -> StreamingSpeaker:
     return StreamingSpeaker(engine=engine, start_worker=False)
 
 
+def test_cancellation_invalidates_a_sentence_already_removed_from_the_queue():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    speaker.feed("This complete sentence was already taken. ")
+    queued = speaker._queue.get_nowait()
+    speaker.cancel()
+    assert speaker._say(queued) is False
+    assert engine.spoken == []
+    assert engine.stops == 1
+
+
+def test_activity_at_native_playback_registration_prevents_stale_audio():
+    class Playback:
+        def __init__(self):
+            self.played = []
+            self.abort_first = True
+
+        def Mp3Playback(self):
+            if self.abort_first:
+                self.abort_first = False
+                bus.publish(InputActivityStartedEvent(sample_offset=960))
+            return self
+
+        def play(self, path, timeout):
+            self.played.append(path)
+
+        def stop(self):
+            pass
+
+    bus = EventBus()
+    native = Playback()
+    engine = TTSEngine(provider_for(player=CpalAudioPlayer(native)), bus)
+    detach = engine.attach(bus)
+    try:
+        bus.publish(ResponseEvent(text="The clip was cancelled just before registering."))
+        assert native.played == []
+        bus.publish(ResponseEvent(text="The next clip can play."))
+        assert len(native.played) == 1
+    finally:
+        detach()
+
+
 def test_cancelling_a_stream_drops_what_was_queued():
     """
     The queued sentences are the rest of a reply nobody wants any more.
@@ -380,6 +423,100 @@ def test_cancelling_a_stream_drops_what_was_queued():
 
     assert speaker.drain() == 0
     assert engine.spoken == []
+
+
+def test_correlated_stream_ignores_stale_chunks_and_terminal_events():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    bus = EventBus()
+    speaker.attach(bus)
+    bus.publish(StreamStartedEvent(stream_id="old"))
+    bus.publish(StreamChunkEvent(text="This older line is already queued. ", stream_id="old"))
+    bus.publish(StreamStartedEvent(stream_id="new"))
+    bus.publish(StreamChunkEvent(text="First new sentence stays in order. ", stream_id="new"))
+    bus.publish(StreamChunkEvent(text="Another fragment from the old turn. ", stream_id="old"))
+    bus.publish(StreamFinishedEvent(stream_id="old", ok=False))
+    bus.publish(StreamChunkEvent(text="Second new sentence stays in order.", stream_id="new"))
+    bus.publish(StreamFinishedEvent(stream_id="new"))
+
+    assert speaker.drain() == 2
+    assert engine.spoken == ["First new sentence stays in order.", "Second new sentence stays in order."]
+
+
+def test_cancel_rejects_remaining_events_from_the_interrupted_stream():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    bus = EventBus()
+    speaker.attach(bus)
+    bus.publish(StreamStartedEvent(stream_id="interrupted"))
+    speaker.cancel()
+    bus.publish(StreamChunkEvent(text="Late chunk should stay silent. ", stream_id="interrupted"))
+    bus.publish(StreamFinishedEvent(stream_id="interrupted"))
+
+    assert speaker.drain() == 0
+    assert engine.spoken == []
+
+
+def test_speech_queue_is_bounded_when_the_player_cannot_keep_up():
+    engine = RecordingEngine()
+    speaker = speaker_for(engine)
+    for index in range(80):
+        speaker.feed(f"Sequence sentence number {index} for speech. ")
+
+    assert speaker.drain() == 32
+    assert engine.spoken[0] == "Sequence sentence number 0 for speech."
+    assert engine.spoken[-1] == "Sequence sentence number 31 for speech."
+
+
+def test_service_wires_ordered_sentence_speech_before_stream_completion(monkeypatch):
+    from launcher.services import _build_tts
+
+    first_started = threading.Event()
+    finish_first = threading.Event()
+    all_spoken = threading.Event()
+    spoken = []
+
+    class Provider:
+        def speak(self, text):
+            spoken.append(text)
+            if len(spoken) == 1:
+                first_started.set()
+                assert finish_first.wait(3)
+            if len(spoken) == 3:
+                all_spoken.set()
+
+        def cancel(self):
+            finish_first.set()
+
+    monkeypatch.setattr("voice.factory.create_tts_provider", lambda *_: Provider())
+    bus = EventBus()
+    config = {"voice": {"tts": {"enabled": True, "streaming": True}}}
+    tts = _build_tts(config, bus)
+    try:
+        tts.attach(bus)  # Normal runtime start can reuse the attached service.
+        assert bus.handler_count(StreamChunkEvent) == 1
+        bus.publish(StreamStartedEvent(stream_id="turn"))
+        bus.publish(StreamChunkEvent(
+            text="This first sentence is ready to play. ", stream_id="turn",
+        ))
+        assert first_started.wait(2)
+        bus.publish(StreamChunkEvent(
+            text="Another sentence follows the first one.", stream_id="turn",
+        ))
+        bus.publish(StreamFinishedEvent(stream_id="turn"))
+        bus.publish(ResponseEvent(text="This terminal text must not repeat the stream.", streamed=True))
+        bus.publish(ResponseEvent(text="This is a separate non-streamed reply."))
+        finish_first.set()
+        assert all_spoken.wait(2)
+        assert spoken == [
+            "This first sentence is ready to play.",
+            "Another sentence follows the first one.",
+            "This is a separate non-streamed reply.",
+        ]
+    finally:
+        tts.detach()
+    assert bus.handler_count(StreamChunkEvent) == 0
+    assert bus.handler_count(ResponseEvent) == 0
 
 
 def test_cancelling_a_stream_stops_the_sentence_in_flight():

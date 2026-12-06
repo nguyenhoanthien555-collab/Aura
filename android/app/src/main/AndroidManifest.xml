@@ -5,7 +5,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
 
     <!--
         Runtime-requested on Android 13+, and only when the user turns
@@ -15,7 +14,7 @@
 
     <!--
         Phase 3: Floating Chat Bubble.
-        Allows Aura to draw a floating messenger-style bubble over other apps.
+        Allows Yuna to draw a floating messenger-style bubble over other apps.
     -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -25,23 +24,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!--
-        Phase 5: Personal Task Tools.
-        Permissions for SMS, Calendar, and Contacts operations.
-        All permissions are dangerous/runtime-requested.
+        Phase 5: Personal Task Tools (Calendar & Contacts).
+        SMS permissions (SEND_SMS / READ_SMS) and MANAGE_EXTERNAL_STORAGE are
+        intentionally omitted: SMS drafting opens the system Messages composer via
+        ACTION_SENDTO, and local models are imported via Storage Access Framework.
     -->
-    <uses-permission android:name="android.permission.SEND_SMS" />
-    <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!--
-        Aura Smart Alarm System.
+        Yuna Smart Alarm System.
         Permissions for exact alarm scheduling, full-screen lockscreen wakeup, and boot restoration.
     -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -166,25 +163,33 @@
                 android:value="Floating messenger-style chat bubble for continuous AI companion assistance" />
         </service>
 
-        <!-- Full-screen Lockscreen Cyber Alarm Activity -->
+        <!-- Full-screen Lockscreen Cyber Alarm Activity (internal PendingIntent only) -->
         <activity
             android:name=".alarm.ui.AuraAlarmActivity"
-            android:exported="true"
+            android:exported="false"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:launchMode="singleInstance"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.Aura" />
 
-        <!-- BroadcastReceiver for AlarmManager RTC_WAKEUP and BOOT_COMPLETED -->
+        <!-- Internal BroadcastReceiver for AlarmManager RTC_WAKEUP actions -->
         <receiver
             android:name=".alarm.receiver.AuraAlarmReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="com.aura.companion.ALARM_TRIGGER" />
                 <action android:name="com.aura.companion.ALARM_DISMISS" />
                 <action android:name="com.aura.companion.ALARM_SNOOZE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- System Boot BroadcastReceiver strictly for restoring active alarms -->
+        <receiver
+            android:name=".alarm.receiver.AlarmBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 

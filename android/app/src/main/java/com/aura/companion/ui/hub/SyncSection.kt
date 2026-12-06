@@ -62,7 +62,7 @@ fun SyncSection(
 
         SettingsSection(
             title = "Sync Engine",
-            subtitle = "Distributed event replication between phone and Aura server",
+            subtitle = "Distributed event replication between phone and Yuna server",
         ) {
             ToggleRow(
                 title = "Background event sync",

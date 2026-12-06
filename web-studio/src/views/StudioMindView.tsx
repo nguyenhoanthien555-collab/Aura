@@ -1,0 +1,406 @@
+import { useState } from 'react';
+import { Activity, MessageSquare, Send, Sparkles, Zap } from 'lucide-react';
+import { yunaApi } from '../api/client';
+import { YunaCompanionAura } from '../components/YunaCompanionAura';
+import type {
+  AffectState,
+  ImpulsePriority,
+  InnerMindEvent,
+  MindSnapshotPayload,
+} from '../types/yuna';
+
+interface StudioMindViewProps {
+  snapshot: MindSnapshotPayload | null;
+  events: InnerMindEvent[];
+  token: string;
+  onTickSuccess: (next: MindSnapshotPayload, ev?: InnerMindEvent) => void;
+  onOpenChat: () => void;
+}
+
+const DEFAULT_AFFECT: AffectState = {
+  pad: { pleasure: 0, arousal: 0, dominance: 0 },
+  drives: { boredom: 0.1, curiosity: 0.35, social_energy: 0.75, playfulness: 0.3 },
+};
+
+function formatTime(ms: number): string {
+  try {
+    return new Date(ms).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    return String(ms);
+  }
+}
+
+function formatSigned(val: number): string {
+  const clamped = Math.max(-1, Math.min(1, val));
+  return `${clamped >= 0 ? '+' : ''}${clamped.toFixed(2)}`;
+}
+
+function BipolarGauge({
+  label,
+  value,
+  positiveColor,
+  negativeColor,
+}: {
+  label: string;
+  value: number;
+  positiveColor: string;
+  negativeColor: string;
+}) {
+  const clamped = Math.max(-1, Math.min(1, value));
+  const pct = Math.abs(clamped) * 50;
+  const left = clamped >= 0 ? 50 : 50 - pct;
+  const color = clamped >= 0 ? positiveColor : negativeColor;
+
+  return (
+    <div className="gauge-row">
+      <span className="gauge-name">{label}</span>
+      <div className="gauge-track" aria-label={`${label}: ${clamped.toFixed(2)}`}>
+        <div className="gauge-center-tick" />
+        <div
+          className="gauge-fill-bipolar"
+          style={{
+            left: `${left}%`,
+            width: `${pct}%`,
+            background: color,
+          }}
+        />
+      </div>
+      <span className="gauge-val">{formatSigned(clamped)}</span>
+    </div>
+  );
+}
+
+function UnitGauge({
+  label,
+  value,
+  color,
+}: {
+  label: string;
+  value: number;
+  color: string;
+}) {
+  const clamped = Math.max(0, Math.min(1, value));
+  return (
+    <div className="gauge-row">
+      <span className="gauge-name">{label}</span>
+      <div className="gauge-track" aria-label={`${label}: ${Math.round(clamped * 100)}%`}>
+        <div
+          className="gauge-fill-unit"
+          style={{
+            width: `${(clamped * 100).toFixed(1)}%`,
+            background: color,
+          }}
+        />
+      </div>
+      <span className="gauge-val">{Math.round(clamped * 100)}%</span>
+    </div>
+  );
+}
+
+export function StudioMindView({
+  snapshot,
+  events,
+  token,
+  onTickSuccess,
+  onOpenChat,
+}: StudioMindViewProps) {
+  const [impulseSummary, setImpulseSummary] = useState('');
+  const [impulsePriority, setImpulsePriority] = useState<ImpulsePriority>('normal');
+  const [screenDelta, setScreenDelta] = useState(0.25);
+  const [contextNote, setContextNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [tickError, setTickError] = useState<string | null>(null);
+
+  const affect = snapshot?.affect ?? DEFAULT_AFFECT;
+  const mood = snapshot?.mood ?? 'neutral';
+  const killActive = snapshot?.kill_switch.active ?? false;
+
+  const handleSubmitTick = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setTickError(null);
+    try {
+      const resp = await yunaApi.triggerMindTick(
+        {
+          ...(impulseSummary.trim() ? { impulse_summary: impulseSummary.trim() } : {}),
+          impulse_priority: impulsePriority,
+          screen_delta: screenDelta,
+          ...(contextNote.trim() ? { recent_context_note: contextNote.trim() } : {}),
+        },
+        token,
+      );
+      onTickSuccess(resp.state, resp.state.last_event ?? undefined);
+      setImpulseSummary('');
+      setContextNote('');
+    } catch (err) {
+      setTickError(err instanceof Error ? err.message : 'Mind tick failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="mind-layout">
+      {/* Left Visual Anchor: Companion Aura + PAD & 4-Drive Telemetry */}
+      <section className="panel" aria-label="Yuna Companion Aura and Affect">
+        <div className="companion-stage">
+          <div className="companion-meta-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="kicker">INNER PRESENCE</span>
+              <span className={`tag ${killActive ? 'danger' : 'violet'}`}>
+                <Sparkles size={11} />
+                {killActive ? 'SUSPENDED' : mood.toUpperCase()}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onOpenChat}
+              title="Open Yuna Chat Drawer"
+            >
+              <MessageSquare size={14} />
+              Chat
+            </button>
+          </div>
+
+          <div className="companion-canvas-wrap">
+            <YunaCompanionAura
+              affect={affect}
+              mood={mood}
+              killActive={killActive}
+              inFocusMode={snapshot?.in_focus_mode ?? false}
+              inVoiceCall={snapshot?.in_voice_call ?? false}
+            />
+          </div>
+
+          <div className="companion-flags">
+            <div className="flag-cell">
+              <span className="flag-label">Ticks</span>
+              <span className="flag-val">{snapshot?.tick_count ?? 0}</span>
+            </div>
+            <div className="flag-cell">
+              <span className="flag-label">Impulses</span>
+              <span className="flag-val">{snapshot?.pending_impulses ?? 0}</span>
+            </div>
+            <div className="flag-cell">
+              <span className="flag-label">Focus</span>
+              <span className="flag-val">{snapshot?.in_focus_mode ? 'ACTIVE' : 'OPEN'}</span>
+            </div>
+            <div className="flag-cell">
+              <span className="flag-label">Voice</span>
+              <span className="flag-val">{snapshot?.in_voice_call ? 'CALLING' : 'IDLE'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="gauges-section">
+          <div>
+            <div className="gauge-group-title">PAD Affect Vector (-1.0 to +1.0)</div>
+            <BipolarGauge
+              label="Pleasure"
+              value={affect.pad.pleasure}
+              positiveColor="#D99BBE"
+              negativeColor="#EC6F88"
+            />
+            <BipolarGauge
+              label="Arousal"
+              value={affect.pad.arousal}
+              positiveColor="#B79EEB"
+              negativeColor="#8AB3DA"
+            />
+            <BipolarGauge
+              label="Dominance"
+              value={affect.pad.dominance}
+              positiveColor="#7AD0A7"
+              negativeColor="#E8BA78"
+            />
+          </div>
+
+          <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-hairline)' }}>
+            <div className="gauge-group-title">Motivational Drives (0% to 100%)</div>
+            <UnitGauge label="Boredom" value={affect.drives.boredom} color="#E8BA78" />
+            <UnitGauge label="Curiosity" value={affect.drives.curiosity} color="#8AB3DA" />
+            <UnitGauge label="Social Energy" value={affect.drives.social_energy} color="#7AD0A7" />
+            <UnitGauge label="Playfulness" value={affect.drives.playfulness} color="#D99BBE" />
+          </div>
+        </div>
+      </section>
+
+      {/* Right Column: Stimulus Composer + Live Inner Thought Stream */}
+      <div className="mind-right-stack">
+        <section className="panel" aria-label="Stimulus Tick Composer">
+          <div className="panel-header">
+            <div className="panel-title-group">
+              <span className="kicker">TIER-0 / TIER-1 STIMULUS</span>
+              <h2 className="panel-title">Stimulus Tick Composer</h2>
+            </div>
+            <span className="tag sky">POST /api/brain/mind-tick</span>
+          </div>
+          <form className="panel-body" onSubmit={handleSubmitTick}>
+            <div className="composer-grid">
+              <input
+                type="text"
+                className="field-input"
+                placeholder="Impulse summary (e.g., User opened Rust workspace after midnight)"
+                value={impulseSummary}
+                onChange={(e) => setImpulseSummary(e.target.value)}
+                aria-label="Impulse summary"
+              />
+              <select
+                className="field-select"
+                value={impulsePriority}
+                onChange={(e) => setImpulsePriority(e.target.value as ImpulsePriority)}
+                aria-label="Impulse priority"
+              >
+                <option value="ambient">Ambient</option>
+                <option value="normal">Normal</option>
+                <option value="high">High</option>
+                <option value="critical">Critical</option>
+              </select>
+            </div>
+
+            <div className="composer-subgrid">
+              <input
+                type="text"
+                className="field-input"
+                placeholder="Recent context note (optional)"
+                value={contextNote}
+                onChange={(e) => setContextNote(e.target.value)}
+                aria-label="Recent context note"
+              />
+              <label className="range-wrap" title="Screen pixel delta threshold">
+                <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  Delta {screenDelta.toFixed(2)}
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value={screenDelta}
+                  onChange={(e) => setScreenDelta(Number(e.target.value))}
+                  aria-label="Screen delta"
+                />
+              </label>
+              <button type="submit" className="btn-primary" disabled={submitting}>
+                <Zap size={15} />
+                {submitting ? 'Ticking...' : 'Send Tick'}
+              </button>
+            </div>
+
+            {tickError && (
+              <div className="alert-inline" style={{ marginTop: 10 }}>
+                {tickError}
+              </div>
+            )}
+          </form>
+        </section>
+
+        <section className="panel" aria-label="Live Inner Thought Stream">
+          <div className="panel-header">
+            <div className="panel-title-group">
+              <span className="kicker">SSE /api/brain/mind-stream</span>
+              <h2 className="panel-title">Inner Thought Stream</h2>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="tag violet">
+                <Activity size={11} />
+                {events.length} events
+              </span>
+            </div>
+          </div>
+
+          <div className="thought-feed">
+            {events.length === 0 ? (
+              <div className="panel-body">
+                <div className="empty-state">
+                  Waiting for inner monologue ticks. Send a stimulus tick above or wait for the
+                  heartbeat stream.
+                </div>
+              </div>
+            ) : (
+              events.map((ev) => {
+                const { outcome } = ev;
+                return (
+                  <article key={`${ev.tick_index}-${ev.now_ms}`} className="thought-item">
+                    <div className="thought-top">
+                      <div className="thought-tags">
+                        <span className="tag violet">#{ev.tick_index}</span>
+                        <span className="tag">{ev.autonomy_level}</span>
+                        <span className="tag sky">{ev.mood}</span>
+                        {outcome.status === 'thought_applied' && (
+                          <span
+                            className={`tag ${
+                              outcome.effective_intent === 'speak'
+                                ? 'sakura'
+                                : outcome.effective_intent === 'use_tool'
+                                  ? 'amber'
+                                  : 'mint'
+                            }`}
+                          >
+                            {outcome.effective_intent}
+                          </span>
+                        )}
+                        {outcome.status === 'tier0_skipped' && (
+                          <span className="tag">tier0_skipped</span>
+                        )}
+                        {outcome.status === 'killed' && (
+                          <span className="tag danger">killed</span>
+                        )}
+                      </div>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {formatTime(ev.now_ms)}
+                      </span>
+                    </div>
+
+                    {outcome.status === 'thought_applied' ? (
+                      <>
+                        <p className="thought-text">{outcome.thought.inner_thought}</p>
+                        {outcome.spoken_text && (
+                          <div className="spoken-callout">
+                            <span className="kicker" style={{ color: 'var(--accent-sakura)', marginRight: 8 }}>
+                              SPOKEN
+                            </span>
+                            {outcome.spoken_text}
+                          </div>
+                        )}
+                        <div className="thought-tags">
+                          <span className="tag">
+                            ΔP {formatSigned(outcome.thought.pad_delta.pleasure)}
+                          </span>
+                          <span className="tag">
+                            ΔA {formatSigned(outcome.thought.pad_delta.arousal)}
+                          </span>
+                          <span className="tag">
+                            ΔD {formatSigned(outcome.thought.pad_delta.dominance)}
+                          </span>
+                          {outcome.suppression_reason && (
+                            <span className="tag amber">
+                              suppressed: {outcome.suppression_reason}
+                            </span>
+                          )}
+                          {outcome.approved_tool && (
+                            <span className="tag mint">tool: {outcome.approved_tool.tool}</span>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <p className="thought-text muted">
+                        <Send size={12} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                        {outcome.reason}
+                      </p>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

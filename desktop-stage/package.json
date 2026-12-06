@@ -1,0 +1,22 @@
+{
+  "name": "yuna-desktop-stage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 1420 --strictPort"
+  },
+  "dependencies": {
+    "@fontsource/manrope": "^5.2.6",
+    "@pixiv/three-vrm": "^3.4.0",
+    "@tauri-apps/api": "^2.5.0",
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

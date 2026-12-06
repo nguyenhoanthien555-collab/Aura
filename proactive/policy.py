@@ -48,6 +48,8 @@ DEFAULT_CATEGORY_COOLDOWN = {
     Category.APPRECIATION.value: 24 * 3600.0,
     Category.WELLBEING.value: 12 * 3600.0,
     Category.TASK.value: 4 * 3600.0,
+    Category.EVENING_RECAP.value: 12 * 3600.0,
+    Category.GOAL_FOLLOWUP.value: 8 * 3600.0,
 }
 
 # The closed set, derived from the one authority on it rather than
@@ -203,13 +205,23 @@ class ProactivePolicy:
 
     # ------------------------------------------------------------------
 
-    def note_sent(self, category: str, message: str) -> None:
+    def note_sent(self, category: str, message: str, *, when: datetime | None = None) -> None:
         """A proactive message went out. Starts every cooldown."""
 
         with self._lock:
-            self._sent.append((self.clock(), str(category), message))
+            self._sent.append((when if when is not None else self.clock(), str(category), message))
 
             self._save()
+
+    def recover_sends(self, entries) -> None:
+        """Merge committed SQLx sends into the existing bounded history."""
+        with self._lock:
+            merged = sorted(dict.fromkeys([*self._sent, *entries]), key=lambda row: row[0])
+            recovered = merged[-self._sent.maxlen:]
+            if list(self._sent) != recovered:
+                self._sent.clear()
+                self._sent.extend(recovered)
+                self._save()
 
     def reset(self) -> None:
         with self._lock:

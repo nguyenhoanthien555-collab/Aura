@@ -35,6 +35,7 @@ from core.trace import emit_trace, provider_label, stream_reconciliation
 from events.types import StreamFinishedEvent
 from server.config import settings
 from server.errors import classify
+from server.models import chat_turn_ids
 from server.runtime import get_runtime
 from server.session import session_manager
 from server.auth import check_bearer
@@ -138,9 +139,15 @@ async def chat_stream(
         # Handle keepalive/ping frames from client
         msg_type = request.get("type")
         stream_context = dict(request.get("context") or {})
+        turn_ids = chat_turn_ids(stream_context)
+        if request.get("image"):
+            stream_context["image"] = request["image"]
+            stream_context["image_mime"] = request.get("image_mime") or "image/jpeg"
         dev_id = request.get("device_id") or stream_context.get("device_id") or "android_companion"
         client_meta = request.get("metadata") or {}
-        has_egress = bool(stream_context.get("has_chatgpt_egress"))
+        has_egress = stream_context.get("has_chatgpt_egress") is True and not stream_context.get("image")
+        if "has_chatgpt_egress" in stream_context:
+            stream_context["has_chatgpt_egress"] = has_egress
         is_companion = (
             has_egress
             or bool(request.get("device_id"))
@@ -199,6 +206,7 @@ async def chat_stream(
             "type": "started",
             "session_id": session_id,
             "message_id": message_id,
+            **turn_ids,
         })
 
         try:
@@ -232,11 +240,6 @@ async def chat_stream(
                     finished.append(event)
 
             runtime.bus.subscribe(StreamFinishedEvent, on_finished)
-
-            stream_context = dict(request.get("context") or {})
-            if request.get("image"):
-                stream_context["image"] = request.get("image")
-                stream_context["image_mime"] = request.get("image_mime") or "image/jpeg"
 
             loop = asyncio.get_running_loop()
             pending_consents: dict[str, tuple[threading.Event, dict]] = {}
@@ -357,6 +360,7 @@ async def chat_stream(
                     raise
 
             if is_chatgpt_chosen and stream_context.get("has_chatgpt_egress") and conv:
+                egress_dispatched = False
                 try:
                     user_msg, prompt, turn, _task = conv._prepare(
                         message, None, "text", stream_context, session_id=session_id
@@ -365,6 +369,7 @@ async def chat_stream(
                     is_thinking = bool(stream_context.get("is_thinking_enabled", False))
                     thinking_effort = "high" if is_thinking else "low"
 
+                    egress_dispatched = True
                     await websocket.send_json({
                         "type": "chatgpt_egress_request",
                         "prompt": prompt,
@@ -442,19 +447,15 @@ async def chat_stream(
                                 "text": full_text,
                                 "verifier": verifier_summary,
                                 "provider": "chatgpt_web",
+                                **turn_ids,
                             })
                             return
                         elif ftype == "chatgpt_egress_error":
-                            raise RuntimeError(f"Phone egress error: {client_msg.get('error')}")
+                            raise RuntimeError("Phone egress reported a failure")
                 except Exception as egress_err:
-                    if chunk_index > 0:
-                        raise RuntimeError(
-                            "Phone egress failed after streaming began; refusing to splice a second provider into this reply"
-                        ) from egress_err
-                    logger.warning("Phone egress relay failed (%s); falling back to server LLM chain", egress_err)
-                    delivered_fragments.clear()
-                    produced_fragments.clear()
-                    chunk_index = 0
+                    if egress_dispatched:
+                        raise RuntimeError("Phone egress failed after dispatch") from egress_err
+                    logger.warning("Phone egress preparation failed (%s)", type(egress_err).__name__)
 
             fragments = runtime.chat_stream(
                 message,
@@ -578,6 +579,7 @@ async def chat_stream(
                 "total_chunks": chunk_index,
                 "stream": reconciliation,
                 "provider": _stream_provider() or "aura",
+                **turn_ids,
             }
 
             if final is not None and final.text:

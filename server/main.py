@@ -99,6 +99,7 @@ app = FastAPI(
 # CORS. The arguments come from `cors_policy` so that the one rule that
 # matters - never wildcard origins together with credentials - lives with
 # the settings it reads and can be tested without starting a server.
+app.add_middleware(screen.ScreenshotUploadLimit)
 app.add_middleware(CORSMiddleware, **cors_policy())
 
 # Routes

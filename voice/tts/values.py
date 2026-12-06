@@ -20,6 +20,11 @@ import re
 
 from core.logger import logger
 
+try:
+    import tts_rs as _rust_tts
+except ImportError:
+    _rust_tts = None
+
 PERCENT = re.compile(r"^[+-]\d+%$")
 HERTZ = re.compile(r"^[+-]\d+Hz$", re.IGNORECASE)
 
@@ -107,12 +112,22 @@ def number_in(value, fallback: int = 0) -> int:
 
 def shift_percent(base: str, delta) -> str:
     """`base` moved by `delta` percentage points."""
+    if _rust_tts is not None and hasattr(_rust_tts, "shift_percent"):
+        try:
+            return _rust_tts.shift_percent(base, delta)
+        except Exception:
+            pass
 
     return f"{number_in(base) + number_in(delta):+d}%"
 
 
 def shift_hertz(base: str, delta) -> str:
     """`base` moved by `delta` hertz."""
+    if _rust_tts is not None and hasattr(_rust_tts, "shift_hertz"):
+        try:
+            return _rust_tts.shift_hertz(base, delta)
+        except Exception:
+            pass
 
     return f"{number_in(base) + number_in(delta):+d}Hz"
 

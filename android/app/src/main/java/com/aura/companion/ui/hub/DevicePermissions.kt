@@ -32,13 +32,6 @@ data class DevicePermissions(
 
             val enabled = enabledAccessibilityServices(context)
 
-            val hasSms = androidx.core.content.ContextCompat.checkSelfPermission(
-                context, android.Manifest.permission.SEND_SMS
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context, android.Manifest.permission.READ_SMS
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-
             val hasCal = androidx.core.content.ContextCompat.checkSelfPermission(
                 context, android.Manifest.permission.READ_CALENDAR
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
@@ -59,7 +52,7 @@ data class DevicePermissions(
                 },
                 notificationsPermitted = NotificationManagerCompat.from(context)
                     .areNotificationsEnabled(),
-                smsPermitted = hasSms,
+                smsPermitted = false,
                 calendarPermitted = hasCal,
                 contactsPermitted = hasContacts,
             )

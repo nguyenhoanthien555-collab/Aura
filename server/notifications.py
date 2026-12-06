@@ -6,16 +6,20 @@ caring. Something has to hold that message until the phone next asks for
 it, because a phone is not always connected and a decision Aura already
 made should not be lost to a dropped socket.
 
-A bounded deque per device, in memory. Notifications are worth minutes,
-not days - a remark about a build that failed an hour ago is noise, and
-persisting it would only guarantee it arrives late.
+The default uses a bounded in-memory deque per device. The optional
+SQLx store keeps leases and acknowledgements across restarts. Both use
+a 30-minute delivery window.
 """
 
 import time
 import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from threading import Lock
+
+from core.logger import logger
+from core.paths import DATA_DIR
 
 
 DEFAULT_MAX_PER_DEVICE = 20
@@ -147,19 +151,70 @@ class NotificationOutbox:
         engine still knows nothing about phones.
         """
 
-        from events.types import CompanionNotificationEvent
+        _attach(bus, self.add, self.clock)
 
-        def handle(event: CompanionNotificationEvent) -> None:
-            self.add(
-                PendingNotification(
-                    message=event.message,
-                    reason=event.reason,
-                    priority=event.priority,
-                    confidence=event.confidence,
-                    source=event.source,
-                    device_id=event.device_id,
-                    created_at=self.clock(),
-                )
-            )
 
-        bus.subscribe(CompanionNotificationEvent, handle)
+def _attach(bus, add, clock) -> None:
+    from events.types import CompanionNotificationEvent
+
+    def handle(event: CompanionNotificationEvent) -> None:
+        if event.delivery_committed:
+            return
+        add(PendingNotification(
+            message=event.message,
+            reason=event.reason,
+            priority=event.priority,
+            confidence=event.confidence,
+            source=event.source,
+            device_id=event.device_id,
+            created_at=clock(),
+        ))
+
+    bus.subscribe(CompanionNotificationEvent, handle)
+
+
+class DurableNotificationOutbox:
+    """One delivery store shared by the legacy and leased polling routes."""
+
+    def __init__(self, native, clock=time.time, *, path=None):
+        self.native = native
+        self.clock = clock
+        self.path = path
+
+    def attach(self, bus) -> None:
+        _attach(bus, self.add, self.clock)
+
+    def add(self, notification: PendingNotification) -> None:
+        created = int(notification.created_at * 1000)
+        fields = notification.as_dict()
+        fields.update(
+            device_id="" if notification.device_id == BROADCAST else notification.device_id,
+            created_at_ms=created,
+            expires_at_ms=created + int(DEFAULT_MAX_AGE * 1000),
+        )
+        self.native.enqueue(fields)
+
+    def collect_legacy(self, device_id: str) -> list[dict]:
+        device = "" if device_id == BROADCAST else device_id
+        return self.native.collect_legacy(device, int(self.clock() * 1000), 2 * DEFAULT_MAX_PER_DEVICE)
+
+    def claim(self, device_id: str) -> list[dict]:
+        return self.native.claim(device_id, int(self.clock() * 1000), 60_000, DEFAULT_MAX_PER_DEVICE)
+
+    def acknowledge(self, device_id: str, notification_id: str, lease_token: str) -> bool:
+        return self.native.acknowledge(device_id, notification_id, lease_token, int(self.clock() * 1000))
+
+    def prune_expired(self) -> int:
+        return self.native.prune_expired(int(self.clock() * 1000))
+
+
+def build_notification_outbox(database_path: str | None):
+    if database_path:
+        try:
+            from yuna_autonomy_rs import DurableNotifications
+
+            path = (DATA_DIR / Path(database_path).expanduser()).resolve()
+            return DurableNotificationOutbox(DurableNotifications(path), path=path)
+        except (ImportError, OSError, TypeError, ValueError, RuntimeError) as error:
+            logger.warning("Rust notification outbox unavailable (%s)", type(error).__name__)
+    return NotificationOutbox()

@@ -308,21 +308,15 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `a stream that opens but says nothing still falls back`() {
-
-        // Worse than a refusal: the handshake succeeds, so nothing failed -
-        // the socket simply closes with no frames. Keying the fallback on
-        // "no text arrived" rather than "the socket errored" is what covers
-        // this.
-        streamRoute = { streaming { socket -> socket.close(1000, null) } }
-        chatRoute = { chatOk("Still here.") }
+    fun `a stream that closes after receiving a turn preserves the failed message without REST replay`() {
+        streamRoute = { streaming { } }
 
         val viewModel = send(viewModel(), "hello")
 
-        val state = await(viewModel, "the REST reply") { settled(it) }
+        val state = await(viewModel, "the interrupted turn") { !it.isSending && it.error != null }
 
-        assertEquals("Still here.", aura(state).single().text)
-        assertFalse(state.isSending)
+        assertTrue(state.messages.single().failed)
+        assertEquals(0, chatRequests())
     }
 
     // ------------------------------------------------------------------
@@ -426,15 +420,21 @@ class ChatViewModelTest {
     fun `nothing is sent while a reply is still arriving`() {
 
         streamRoute = {
-            streaming { socket ->
-                socket.send("""{"type":"chunk","chunk":"thinking","index":0}""")
-                // Deliberately never terminates within the test.
-            }
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    webSocket.send("""{"type":"chunk","chunk":"thinking","index":0}""")
+                    // Keep the stream open until the ViewModel is cancelled in teardown.
+                }
+            })
         }
 
         val viewModel = send(viewModel(), "first")
 
-        await(viewModel, "the first chunk") { it.messages.size >= 2 }
+        await(viewModel, "the first chunk") {
+            it.isSending && it.messages.any { message ->
+                message.author == ChatMessage.Author.AURA && message.text == "thinking"
+            }
+        }
 
         viewModel.onDraftChanged("second")
         viewModel.send()

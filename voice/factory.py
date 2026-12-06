@@ -12,7 +12,7 @@ That is a degraded companion, not a crashed one.
 """
 
 from core.logger import logger
-from voice.stt.microphone import Microphone, MockMicrophone, SystemMicrophone
+from voice.stt.microphone import CpalMicrophone, Microphone, MockMicrophone, SystemMicrophone
 from voice.stt.provider import SpeechToTextProvider
 from voice.tts.provider import TTSProvider, is_provider_available
 from voice.tts.values import number_in
@@ -186,6 +186,7 @@ def _build_edge(options: dict):
     """
 
     from voice.tts.audio import (
+        CpalAudioPlayer,
         MAX_PLAYBACK_SECONDS,
         SystemAudioPlayer,
         create_audio_player,
@@ -200,12 +201,19 @@ def _build_edge(options: dict):
         options.get("playback_timeout"), MAX_PLAYBACK_SECONDS
     )
 
-    player = create_audio_player(enabled=bool(options.get("playback", True)))
+    enabled = bool(options.get("playback", True))
+    if options.get("playback_backend") == "cpal":
+        player = create_audio_player(enabled=enabled, backend="cpal")
+    else:
+        player = create_audio_player(enabled=enabled)
 
     # Only the real player has a timeout to set. A NullAudioPlayer is
     # already instant.
-    if isinstance(player, SystemAudioPlayer):
+    if isinstance(player, (SystemAudioPlayer, CpalAudioPlayer)):
         player.timeout = playback_timeout
+    port = options.get("warudo_mouth_port")
+    if isinstance(player, CpalAudioPlayer) and type(port) is int and 1 <= port <= 65535:
+        player.warudo_mouth_port = port
 
     return EdgeTTSProvider(
         voice=(options.get("voice") or "").strip() or DEFAULT_VOICE,
@@ -336,6 +344,21 @@ def create_microphone(options: dict | None = None) -> Microphone:
 
     if options.get("mock"):
         return MockMicrophone()
+
+    if (
+        options.get("backend") == "cpal"
+        and options.get("sample_rate", 16000) == 16000
+        and options.get("channels", 1) == 1
+        and options.get("device") is None
+    ):
+        try:
+            import yuna_voice_rs
+
+            native = CpalMicrophone(yuna_voice_rs)
+            if native.is_available():
+                return native
+        except (ImportError, OSError, RuntimeError) as error:
+            logger.debug("Native microphone unavailable (%s)", type(error).__name__)
 
     microphone = SystemMicrophone(
         sample_rate=options.get("sample_rate", 16000),

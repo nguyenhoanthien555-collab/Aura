@@ -1,5 +1,6 @@
 package com.aura.companion.data.remote
 
+import kotlinx.serialization.json.JsonObject
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import retrofit2.Response
@@ -32,6 +33,12 @@ interface AuraApi {
     @GET("api/health")
     suspend fun health(): Response<HealthDto>
 
+    @GET("api/briefing/morning")
+    suspend fun morningBriefing(): Response<BriefingDto>
+
+    @GET("api/sync/identity")
+    suspend fun coreIdentity():Response<CoreIdentityDto>
+
     @POST("api/chat")
     suspend fun chat(@Body request: ChatRequestDto): Response<ChatResponseDto>
 
@@ -59,6 +66,16 @@ interface AuraApi {
     suspend fun notifications(
         @Query("device_id") deviceId: String,
     ): Response<NotificationsResponseDto>
+
+    @POST("api/notifications/claim")
+    suspend fun claimNotifications(
+        @Body request: NotificationClaimDto,
+    ): Response<NotificationsResponseDto>
+
+    @POST("api/notifications/acknowledge")
+    suspend fun acknowledgeNotification(
+        @Body request: NotificationAcknowledgementDto,
+    ): Response<NotificationAcknowledgementResponseDto>
 
     // ------------------------------------------------------------------
     // Agent tool protocol (server/routes/agent.py, server/routes/device.py)
@@ -132,4 +149,131 @@ interface AuraApi {
     suspend fun deleteProviderKey(
         @Path("provider") provider: String,
     ): Response<ApiKeyResponseDto>
+
+    // ------------------------------------------------------------------
+    // Distributed Sync (Phase 2 / server/routes/sync.py)
+    // ------------------------------------------------------------------
+
+    @POST("api/sync/register")
+    suspend fun registerNode(
+        @Body request: RegisterNodeRequestDto,
+    ): Response<RegisterNodeResponseDto>
+
+    @POST("api/sync/events/push")
+    suspend fun pushEvents(
+        @Body request: PushEventsRequestDto,
+    ): Response<PushEventsResponseDto>
+
+    @GET("api/sync/events/pull")
+    suspend fun pullEvents(
+        @Query("node_id") nodeId: String,
+        @Query("after_sequence") afterSequence: Long = 0,
+        @Query("limit") limit: Int = 100,
+    ): Response<PullEventsResponseDto>
+
+    @POST("api/sync/events/ack")
+    suspend fun ackEvents(
+        @Body request: AckEventsRequestDto,
+    ): Response<AckEventsResponseDto>
+
+    @GET("api/sync/status")
+    suspend fun syncStatus(): Response<SyncStatusResponseDto>
+
+    @GET("api/sync/conflicts")
+    suspend fun listConflicts(
+        @Query("status") status: String = "QUARANTINED",
+    ): Response<JsonObject>
+
+    @POST("api/sync/conflicts/{id}/resolve")
+    suspend fun resolveConflict(
+        @Path("id") conflictId: String,
+        @Body request: ResolveConflictRequestDto,
+    ): Response<JsonObject>
+
+    // ------------------------------------------------------------------
+    // Memory & Entity Knowledge Graph (server/routes/memory.py)
+    // ------------------------------------------------------------------
+
+    @GET("api/memory/overview")
+    suspend fun memoryOverview(): Response<MemoryOverviewDto>
+
+    @GET("api/memory/facts")
+    suspend fun listFacts(
+        @Query("category") category: String? = null,
+        @Query("q") q: String? = null,
+        @Query("limit") limit: Int = 100,
+    ): Response<MemoryFactsResponseDto>
+
+    @POST("api/memory/facts")
+    suspend fun upsertFact(
+        @Body request: FactUpsertRequestDto,
+    ): Response<MemoryActionResponseDto>
+
+    @DELETE("api/memory/facts/{key}")
+    suspend fun deleteFact(
+        @Path("key") key: String,
+    ): Response<MemoryActionResponseDto>
+
+    @GET("api/memory/graph")
+    suspend fun getGraph(
+        @Query("q") q: String? = null,
+        @Query("limit") limit: Int = 100,
+    ): Response<MemoryGraphDto>
+
+    @POST("api/memory/entities")
+    suspend fun createEntity(
+        @Body request: EntityCreateRequestDto,
+    ): Response<MemoryActionResponseDto>
+
+    @DELETE("api/memory/entities/{name}")
+    suspend fun deleteEntity(
+        @Path("name") name: String,
+    ): Response<MemoryActionResponseDto>
+
+    @POST("api/memory/relations")
+    suspend fun createRelation(
+        @Body request: RelationCreateRequestDto,
+    ): Response<MemoryActionResponseDto>
+
+    @DELETE("api/memory/relations")
+    suspend fun deleteRelation(
+        @Query("source") source: String,
+        @Query("relation") relation: String,
+        @Query("target") target: String,
+    ): Response<MemoryActionResponseDto>
+
+    @GET("api/memory/episodes")
+    suspend fun listEpisodes(
+        @Query("limit") limit: Int = 50,
+    ): Response<MemoryEpisodesResponseDto>
+
+    @DELETE("api/memory/episodes/{id}")
+    suspend fun deleteEpisode(
+        @Path("id") id: Int,
+    ): Response<MemoryActionResponseDto>
+
+    @POST("api/memory/purge")
+    suspend fun purgeMemories(
+        @Body request: PurgeMemoryRequestDto,
+    ): Response<MemoryActionResponseDto>
+
+    @GET("api/system/telemetry")
+    suspend fun getTelemetry(): Response<TelemetryDto>
+
+    // ------------------------------------------------------------------
+    // YUNA v2.2 Rust Mind & Autonomy (rust/yuna-transport/src/mind_routes.rs)
+    // ------------------------------------------------------------------
+
+    @GET("api/brain/mind-state")
+    suspend fun mindState(): Response<MindStateDto>
+
+    @POST("api/autonomy/level")
+    suspend fun setAutonomyLevel(
+        @Body request: AutonomyLevelRequestDto,
+    ): Response<AutonomyLevelResponseDto>
+
+    @POST("api/autonomy/kill")
+    suspend fun setKillSwitch(
+        @Body request: KillSwitchRequestDto,
+    ): Response<KillSwitchResponseDto>
 }

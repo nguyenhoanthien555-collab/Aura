@@ -47,7 +47,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
         // 1. Immediate visual feedback in notification shade
         val sendingNotification = NotificationCompat.Builder(context, AuraApplication.COMPANION_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Aura")
+            .setContentTitle("Yuna")
             .setContentText("Bạn: $replyText (Đang gửi...)")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
@@ -87,7 +87,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
 
                         val answeredNotification = NotificationCompat.Builder(context, AuraApplication.COMPANION_CHANNEL)
                             .setSmallIcon(R.drawable.ic_notification)
-                            .setContentTitle("Aura")
+                            .setContentTitle("Yuna")
                             .setContentText(replyMessage)
                             .setStyle(NotificationCompat.BigTextStyle().bigText("Bạn: $replyText\n\nAura: $replyMessage"))
                             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -98,7 +98,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
                     is AuraResult.Failed -> {
                         val failedNotification = NotificationCompat.Builder(context, AuraApplication.COMPANION_CHANNEL)
                             .setSmallIcon(R.drawable.ic_notification)
-                            .setContentTitle("Aura")
+                            .setContentTitle("Yuna")
                             .setContentText("Không thể gửi tin nhắn (${result.error.userMessage}).")
                             .setPriority(NotificationCompat.PRIORITY_LOW)
                             .setAutoCancel(true)

@@ -9,13 +9,29 @@ import com.aura.companion.data.remote.AuraApi
 import com.aura.companion.data.remote.ChatRequestDto
 import com.aura.companion.data.remote.DevicePollRequestDto
 import com.aura.companion.data.remote.DevicePollResponseDto
+import com.aura.companion.data.remote.DeviceCapabilityStatusDto
+import com.aura.companion.data.remote.DeviceCapabilityContextDto
 import com.aura.companion.data.remote.DeviceResultAckDto
 import com.aura.companion.data.remote.DeviceResultReportDto
 import com.aura.companion.data.remote.DeviceResultSubmissionDto
 import com.aura.companion.data.remote.DecisionDto
 import com.aura.companion.data.remote.HealthDto
+import com.aura.companion.data.remote.AutonomyLevelRequestDto
+import com.aura.companion.data.remote.AutonomyLevelResponseDto
+import com.aura.companion.data.remote.KillSwitchRequestDto
+import com.aura.companion.data.remote.KillSwitchResponseDto
+import com.aura.companion.data.remote.MindStateDto
+import com.aura.companion.data.remote.TelemetryDto
 import com.aura.companion.data.remote.NotificationDto
+import com.aura.companion.data.remote.NotificationAcknowledgementDto
+import com.aura.companion.data.remote.NotificationClaimDto
 import com.aura.companion.data.remote.AuraStreamClient
+import com.aura.companion.data.remote.ChatGPTWebViewBridge
+import com.aura.companion.data.remote.DirectOpenAiClient
+import com.aura.companion.data.remote.DirectWebPromptBuilder
+import com.aura.companion.data.remote.GeminiWebViewBridge
+import com.aura.companion.data.remote.ProviderTurnException
+import com.aura.companion.data.remote.providerError
 import com.aura.companion.data.remote.ProviderHealthDto
 import com.aura.companion.data.remote.ProviderTestRequestDto
 import com.aura.companion.data.remote.ProviderTestResponseDto
@@ -26,12 +42,42 @@ import com.aura.companion.data.remote.SettingsPatchResponseDto
 import com.aura.companion.data.remote.SettingsResetRequestDto
 import com.aura.companion.data.remote.SettingsResetResponseDto
 import com.aura.companion.data.remote.SettingsResponseDto
+import com.aura.companion.data.remote.EntityCreateRequestDto
+import com.aura.companion.data.remote.FactUpsertRequestDto
+import com.aura.companion.data.remote.MemoryActionResponseDto
+import com.aura.companion.data.remote.MemoryEpisodesResponseDto
+import com.aura.companion.data.remote.MemoryFactsResponseDto
+import com.aura.companion.data.remote.MemoryGraphDto
+import com.aura.companion.data.remote.MemoryOverviewDto
+import com.aura.companion.data.remote.PurgeMemoryRequestDto
+import com.aura.companion.data.remote.RelationCreateRequestDto
 import com.aura.companion.data.remote.StreamEvent
+import com.aura.companion.BuildConfig
+import com.aura.companion.data.chat.Author
+import com.aura.companion.data.chat.ChatDestination
+import com.aura.companion.data.chat.ChatTurn
+import com.aura.companion.data.chat.ContextMemoryRef
+import com.aura.companion.data.chat.ConversationStore
+import com.aura.companion.data.chat.ModeCapabilities
+import com.aura.companion.data.chat.PersonaOverride
+import com.aura.companion.data.chat.PersonaPreferences
 import com.aura.companion.data.chat.SessionStore
+import com.aura.companion.data.chat.SharedContextBuilder
+import com.aura.companion.data.chat.StoredMessage
+import com.aura.companion.data.chat.Transcript
+import com.aura.companion.data.chat.TranscriptStore
+import com.aura.companion.data.chat.YunaReplyStylizer
+import com.aura.companion.data.local.LocalLlmManager
+import com.aura.companion.data.settings.AuraSettings
 import com.aura.companion.data.settings.SettingsProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
@@ -49,6 +95,7 @@ import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -65,7 +112,49 @@ import java.util.concurrent.atomic.AtomicReference
 class AuraRepository(
     private val settings: SettingsProvider,
     private val session: SessionStore = SessionStore.None,
+    private val localLlm: LocalLlmManager? = null,
+    private val directWebChat: (suspend (
+        prompt: String,
+        sessionToken: String,
+        image: Pair<String, String>?,
+        onChunk: (String) -> Unit,
+    ) -> Result<String>)? = null,
+    private val directGeminiWebChat: (suspend (
+        prompt: String,
+        image: Pair<String, String>?,
+        onChunk: (String) -> Unit,
+    ) -> Result<String>)? = null,
+    private val directOpenAiChat: (suspend (
+        apiKey: String,
+        model: String,
+        userMessage: String,
+        history: List<com.aura.companion.data.chat.StoredMessage>,
+        onChunk: (String) -> Unit,
+    ) -> Result<String>)? = null,
 ) {
+
+    fun isLocalModelAvailable(): Boolean = localLlm?.isModelAvailable == true
+
+    fun capabilities(): ModeCapabilities = capabilities(settings.current)
+
+    private fun capabilities(current: AuraSettings): ModeCapabilities = ModeCapabilities.resolve(
+        settings = current,
+        localModelAvailable = isLocalModelAvailable(),
+        accessibilityAutomationBuild = BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION,
+    )
+
+    fun syncSessionFromStore() {
+        _sessionId.set(
+            runCatching { session.sessionId }.getOrNull()
+        )
+        ChatGPTWebViewBridge.reloadPage()
+        GeminiWebViewBridge.resetThread()
+    }
+
+    fun cancelActiveDirectTurns() {
+        ChatGPTWebViewBridge.cancelActiveTurn()
+        GeminiWebViewBridge.cancelActiveTurn()
+    }
 
     private val cached = AtomicReference<Pair<String, AuraApi>?>(null)
 
@@ -105,7 +194,7 @@ class AuraRepository(
      * connection pool - which on a mobile link costs a full TLS handshake
      * every message.
      */
-    private fun api(): AuraApi? {
+    internal fun api(): AuraApi? {
 
         val url = settings.current.serverUrl
 
@@ -126,6 +215,33 @@ class AuraRepository(
 
     suspend fun health(): AuraResult<HealthDto> = call { it.health() }
 
+    suspend fun morningBriefing(): AuraResult<com.aura.companion.data.remote.BriefingDto> =
+        call { it.morningBriefing() }
+
+    suspend fun telemetry(): AuraResult<TelemetryDto> = call { it.getTelemetry() }
+
+    // ------------------------------------------------------------------
+    // Mind & Autonomy (YUNA v2.2 yuna-transport)
+    // ------------------------------------------------------------------
+
+    suspend fun mindState(): AuraResult<MindStateDto> = call { it.mindState() }
+
+    suspend fun setAutonomyLevel(level: String): AuraResult<AutonomyLevelResponseDto> =
+        call { it.setAutonomyLevel(AutonomyLevelRequestDto(level = level)) }
+
+    suspend fun setKillSwitch(
+        active: Boolean,
+        reason: String = if (active) "android_manual_stop" else "android_resume",
+    ): AuraResult<KillSwitchResponseDto> = call {
+        it.setKillSwitch(
+            KillSwitchRequestDto(
+                active = active,
+                action = if (active) null else "reset",
+                reason = reason,
+            )
+        )
+    }
+
     // ------------------------------------------------------------------
     // Agent tool protocol
     // ------------------------------------------------------------------
@@ -139,8 +255,10 @@ class AuraRepository(
     suspend fun pollDeviceInvocations(
         deviceId: String,
         timeoutS: Double = 0.0,
+        capabilities: Map<String, DeviceCapabilityStatusDto> = emptyMap(),
+        deviceContext: DeviceCapabilityContextDto? = null,
     ): AuraResult<DevicePollResponseDto> =
-        call { it.pollDeviceInvocations(DevicePollRequestDto(deviceId, timeoutS)) }
+        call { it.pollDeviceInvocations(DevicePollRequestDto(deviceId, timeoutS, capabilities, deviceContext)) }
 
     /** Structured reports for invocations this device executed. */
     suspend fun submitDeviceResults(
@@ -154,55 +272,354 @@ class AuraRepository(
     // Chat
     // ------------------------------------------------------------------
 
-    suspend fun send(message: String, context: JsonObject = JsonObject(emptyMap())): AuraResult<ChatReply> {
+    private data class DirectTurnContext(
+        val recentHistory: List<StoredMessage>,
+        val summaryText: String?,
+        val memories: List<ContextMemoryRef>,
+        val persona: PersonaPreferences,
+        val perChatOverride: PersonaOverride?,
+    )
 
-        val result = call {
-            it.chat(
-                ChatRequestDto(
-                    sessionId = _sessionId.get(),
-                    message = message,
-                    context = context,
-                    metadata = JsonObject(mapOf("client" to JsonPrimitive("android"))),
-                )
+    internal fun captureChatDestination(): ChatDestination {
+        val current = settings.current
+        val store = session as? ConversationStore
+        val conversation = store?.currentConversation()
+        val id = if (conversation == null) _sessionId.get() else {
+            store?.providerSessionFor(conversation.id, current.intelligenceMode)
+        }
+        return ChatDestination(current, conversation, id, capabilities(current))
+    }
+
+    private fun buildDirectTurnContext(turn: ChatTurn): DirectTurnContext {
+        val convStore = session as? ConversationStore
+        val activeConv = turn.destination.conversation
+        val userMessage = turn.text
+        val rawHistory = when {
+            convStore != null && activeConv != null -> convStore.readMessages(activeConv.id)
+            session is Transcript -> session.read().messages
+            else -> emptyList()
+        }
+        val trimmedUser = userMessage.trim()
+        val dedupedHistory = if (
+            rawHistory.lastOrNull()?.author == Author.USER &&
+            rawHistory.lastOrNull()?.text?.trim() == trimmedUser
+        ) {
+            rawHistory.dropLast(1)
+        } else {
+            rawHistory
+        }
+        val summaryText = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
+            convStore.getWorkingSummary(activeConv.id)?.summaryText
+        } else {
+            null
+        }
+        val activeLocalMemories = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
+            convStore.listMemories(includeDeleted = false)
+        } else {
+            emptyList()
+        }
+        val ambiguousProjects = if (activeLocalMemories.isNotEmpty()) {
+            com.aura.companion.data.chat.MemoryCommandParser.detectAmbiguousProjectReference(
+                userText = userMessage,
+                activeMemories = activeLocalMemories,
             )
+        } else {
+            emptyList()
+        }
+        val memories = if (convStore != null && activeConv != null && !activeConv.excludeFromMemory) {
+            val relevant = convStore.searchRelevantMemories(query = userMessage, conversationId = activeConv.id, limit = 8)
+            val combined = (relevant + ambiguousProjects).distinctBy { it.id }.take(8)
+            combined.map { item ->
+                ContextMemoryRef(
+                    id = item.id,
+                    kind = item.kind.label,
+                    label = item.label,
+                    value = item.value,
+                    revision = item.revision,
+                    sourceConversationId = item.sourceConversationId,
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val effectiveSummary = if (ambiguousProjects.size >= 2) {
+            val projectList = ambiguousProjects.joinToString("; ") { it.value }
+            val note = "Lưu ý: Người dùng có thể đang nhắc mơ hồ giữa nhiều dự án/công việc đang nhớ ($projectList). Hãy hỏi lại ngắn gọn để xác nhận trước khi suy đoán."
+            listOfNotNull(summaryText?.takeIf { it.isNotBlank() }, note).joinToString("\n")
+        } else {
+            summaryText
+        }
+        return DirectTurnContext(
+            recentHistory = dedupedHistory,
+            summaryText = effectiveSummary,
+            memories = memories,
+            persona = turn.destination.settings.persona,
+            perChatOverride = activeConv?.personaOverride,
+        )
+    }
+
+    private suspend fun invokeDirectOpenAi(
+        apiKey: String,
+        model: String,
+        message: String,
+        turnContext: DirectTurnContext,
+        image: Pair<String, String>?,
+        onAttachmentReady: () -> Unit,
+        onChunk: (String) -> Unit,
+    ): Result<String> {
+        val custom = directOpenAiChat
+        if (custom != null) {
+            return custom(apiKey, model, message, turnContext.recentHistory, onChunk)
+        }
+        return DirectOpenAiClient.streamChat(
+            apiKey = apiKey,
+            model = model,
+            userMessage = message,
+            history = turnContext.recentHistory,
+            persona = turnContext.persona,
+            perChatOverride = turnContext.perChatOverride,
+            summaryText = turnContext.summaryText,
+            memories = turnContext.memories,
+            imageBase64 = image?.first,
+            imageMimeType = image?.second ?: "image/jpeg",
+            onRequestAccepted = { if (image != null) onAttachmentReady() },
+            onChunk = onChunk,
+        )
+    }
+
+suspend fun send(message: String, context: JsonObject = JsonObject(emptyMap())): AuraResult<ChatReply> =
+        send(ChatTurn(captureChatDestination(), message, context))
+
+    internal suspend fun send(turn: ChatTurn): AuraResult<ChatReply> {
+        unsupportedImage(turn)?.let { return AuraResult.Failed(it) }
+        val destination = turn.destination
+        val current = destination.settings
+        if (current.isOnDevice) {
+            val manager = localLlm ?: return AuraResult.Failed(AuraError.Unavailable("Hãy nạp mô hình On-Device để gửi tin."))
+            return manager.send(turn.text, destination.sessionId, turn.context).map { reply ->
+                adopt(reply.sessionId, destination)
+                reply
+            }
+        }
+        if (current.isStandalone) {
+            val sid = directSessionId(destination)
+            return runDirectTurn(turn).map { reply ->
+                adopt(sid, destination)
+                ChatReply(sessionId = sid, reply = reply.text, messageId = UUID.randomUUID().toString())
+            }
         }
 
-        return result.map { dto ->
-            // Adopt whatever session the server used, so a server that
-            // generated one becomes the conversation this app continues.
-            adopt(dto.sessionId)
-
-            ChatReply(
-                sessionId = dto.sessionId,
-                reply = dto.reply,
-                messageId = dto.messageId,
+        val metadata = buildMap<String, JsonElement> {
+            put("client", JsonPrimitive("android"))
+            destination.conversation?.id?.let { put("conversation_id", JsonPrimitive(it)) }
+            putAll(SharedContextBuilder.personaMetadata(current.persona, destination.conversation?.personaOverride))
+        }
+        return call(chatSettings = current) {
+            it.chat(
+                ChatRequestDto(
+                    sessionId = destination.sessionId,
+                    message = turn.text,
+                    context = turn.coreContext(),
+                    metadata = JsonObject(metadata),
+                )
             )
+        }.map { dto ->
+            adopt(dto.sessionId, destination)
+            ChatReply(sessionId = dto.sessionId, reply = dto.reply, messageId = dto.messageId)
         }
     }
 
-    /**
-     * The same turn as [send], delivered as it is generated.
-     *
-     * Session continuity works exactly as it does for [send]: whatever
-     * session the server names is adopted, so a reply that arrives over the
-     * socket and one that arrives over REST continue the same
-     * conversation. That is what lets a caller fall back from one to the
-     * other without the user losing their thread.
-     */
-    fun stream(
-        message: String,
-        context: JsonObject = JsonObject(emptyMap()),
-    ): Flow<StreamEvent> =
-        streamClient.stream(message, _sessionId.get(), context)
-            .onEach { event ->
-                when (event) {
-                    is StreamEvent.Started -> adopt(event.sessionId)
-                    is StreamEvent.Complete -> adopt(event.sessionId)
-                    else -> Unit
+    private fun unsupportedImage(turn: ChatTurn): AuraError? {
+        val caps = turn.destination.capabilities
+        return if (turn.image != null && !caps.supportsImageInput) {
+            AuraError.Unavailable(caps.unsupportedImageReason ?: "Chế độ ${caps.displayName} chưa hỗ trợ gửi ảnh.")
+        } else {
+            null
+        }
+    }
+
+    private data class DirectAnswer(val text: String, val provider: String)
+
+    private fun directSessionId(destination: ChatDestination): String =
+        destination.sessionId?.takeIf { it.isNotBlank() } ?: "${destination.capabilities.modeId.replace('_', '-')}-session"
+
+    private suspend fun runDirectTurn(
+        turn: ChatTurn,
+        onAttachmentReady: () -> Unit = {},
+        onProviderChanged: (String) -> Unit = {},
+        onChunk: (String) -> Unit = {},
+    ): AuraResult<DirectAnswer> {
+        val current = turn.destination.settings
+        var mode = current.intelligenceMode
+        return try {
+            val context = buildDirectTurnContext(turn)
+            val image = turn.image
+            var sawContent = false
+            val reply: String
+            val provider: String
+            if (current.isDirectOpenAi) {
+                val model = current.directOpenAiModel.ifBlank { DirectOpenAiClient.DEFAULT_MODEL }
+                val response = invokeDirectOpenAi(
+                    apiKey = current.directOpenAiApiKey,
+                    model = model,
+                    message = turn.text,
+                    turnContext = context,
+                    image = image,
+                    onAttachmentReady = onAttachmentReady,
+                ) { delta ->
+                    if (delta.isNotEmpty()) sawContent = true
+                    onChunk(delta)
                 }
+                val failure = (response.exceptionOrNull() as? ProviderTurnException)?.error
+                if (current.allowChatGptWebFallback && image == null && !sawContent && failure?.issue == ProviderIssue.QUOTA) {
+                    mode = "direct_web"
+                    onProviderChanged(mode)
+                    reply = invokeWebTurn(turn, context, mode, onAttachmentReady, onChunk).getOrThrow()
+                    provider = "chatgpt_web_fallback"
+                } else {
+                    reply = response.getOrThrow()
+                    provider = "openai:$model"
+                }
+            } else {
+                reply = invokeWebTurn(turn, context, mode, onAttachmentReady, onChunk).getOrThrow()
+                provider = if (current.isDirectGeminiWeb) "gemini_web_direct" else "chatgpt_web_direct"
             }
+            AuraResult.Ok(DirectAnswer(YunaReplyStylizer.clean(reply), provider))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AuraResult.Failed(directProviderError(mode, error))
+        }
+    }
+
+    private suspend fun invokeWebTurn(
+        turn: ChatTurn,
+        context: DirectTurnContext,
+        mode: String,
+        onAttachmentReady: () -> Unit,
+        onChunk: (String) -> Unit,
+    ): Result<String> {
+        val current = turn.destination.settings
+        val caps = if (mode == current.intelligenceMode) turn.destination.capabilities else {
+            capabilities(current.copy(intelligenceMode = mode))
+        }
+        val prompt = DirectWebPromptBuilder.build(
+            userMessage = turn.text,
+            recentMessages = context.recentHistory,
+            maxHistoryTurns = caps.historyBudgetMessages,
+            maxCharsPerTurn = caps.historyBudgetCharsPerMessage,
+            persona = context.persona,
+            perChatOverride = context.perChatOverride,
+            summaryText = context.summaryText,
+            memories = context.memories,
+            totalCharBudget = caps.totalContextCharBudget,
+        )
+        val image = turn.image
+        return if (mode == "direct_gemini_web") {
+            directGeminiWebChat?.invoke(prompt, image, onChunk)
+                ?: GeminiWebViewBridge.streamConversation(
+                    prompt, image, onAttachmentReady, turn.destination.conversation?.id, onChunk,
+                )
+        } else {
+            directWebChat?.invoke(prompt, current.chatgptSessionToken, image, onChunk)
+                ?: ChatGPTWebViewBridge.streamConversation(
+                    prompt = prompt,
+                    sessionToken = current.chatgptSessionToken,
+                    image = image,
+                    onAttachmentReady = onAttachmentReady,
+                    conversationId = turn.destination.conversation?.id,
+                    onChunk = onChunk,
+                )
+        }
+    }
+
+    private fun directProviderError(mode: String, cause: Throwable): AuraError.Provider {
+        val issue = when (cause.message?.substringBefore(':')) {
+            "NEEDS_WEB_LOGIN", "NEEDS_GEMINI_LOGIN", "WEB_LOGIN" -> ProviderIssue.LOGIN
+            "WEB_UPLOAD" -> ProviderIssue.UPLOAD
+            "WEB_UPLOAD_TIMEOUT" -> ProviderIssue.UPLOAD_TIMEOUT
+            "WEB_RATE_LIMIT" -> ProviderIssue.RATE_LIMIT
+            "WEB_NETWORK" -> ProviderIssue.CONNECTION
+            "WEB_TIMEOUT" -> ProviderIssue.TIMEOUT
+            "WEB_INTERRUPTED" -> ProviderIssue.INTERRUPTED
+            "WEB_PROTOCOL", "WEB_READ_AGAIN" -> ProviderIssue.PROTOCOL
+            else -> null
+        }
+        return if (issue == null) providerError(mode, cause) else AuraError.Provider(mode, issue)
+    }
+
+    private fun streamDirectTurn(turn: ChatTurn): Flow<StreamEvent> = callbackFlow {
+        val destination = turn.destination
+        val sessionId = directSessionId(destination)
+        val messageId = UUID.randomUUID().toString()
+        val start = System.nanoTime()
+        trySend(StreamEvent.Started(sessionId, messageId))
+
+        val job = launch(Dispatchers.IO) {
+            var firstChunk: Double? = null
+            var chunks = 0
+            try {
+                when (val answer = runDirectTurn(
+                    turn,
+                    onAttachmentReady = { trySend(StreamEvent.AttachmentReady) },
+                    onProviderChanged = { trySend(StreamEvent.ProviderChanged(it)) },
+                    onChunk = { delta ->
+                        if (firstChunk == null) firstChunk = (System.nanoTime() - start) / 1_000_000_000.0
+                        trySend(StreamEvent.Chunk(delta, chunks++))
+                    },
+                )) {
+                    is AuraResult.Ok -> {
+                        adopt(sessionId, destination)
+                        trySend(StreamEvent.Complete(
+                            sessionId, messageId, chunks, (System.nanoTime() - start) / 1_000_000_000.0,
+                            firstChunk, text = answer.value.text, provider = answer.value.provider,
+                        ))
+                    }
+                    is AuraResult.Failed -> trySend(StreamEvent.Failed(answer.error))
+                }
+            } finally {
+                close()
+            }
+        }
+        awaitClose { job.cancel() }
+    }
+
+    fun stream(message: String, context: JsonObject = JsonObject(emptyMap())): Flow<StreamEvent> =
+        stream(ChatTurn(captureChatDestination(), message, context))
+
+    internal fun stream(turn: ChatTurn): Flow<StreamEvent> {
+        unsupportedImage(turn)?.let { return flowOf(StreamEvent.Failed(it)) }
+        val destination = turn.destination
+        val current = destination.settings
+        val response = when {
+            current.isOnDevice -> {
+                val manager = localLlm ?: return flowOf(
+                    StreamEvent.Failed(AuraError.Unavailable("Hãy nạp mô hình On-Device để gửi tin."))
+                )
+                manager.stream(turn.text, destination.sessionId, turn.context)
+            }
+            current.isStandalone -> return streamDirectTurn(turn)
+            else -> {
+                val context = turn.coreContext()
+                val enriched = if (context.containsKey("persona_version")) context else JsonObject(
+                    context + SharedContextBuilder.personaMetadata(current.persona, destination.conversation?.personaOverride),
+                )
+                streamClient.stream(turn.text, destination.sessionId, enriched, current)
+            }
+        }
+        return response.onEach { event ->
+            if (event is StreamEvent.Complete) adopt(event.sessionId, destination)
+        }
+    }
+
+    fun sendToolConsentResponse(requestId: String, approved: Boolean): Boolean =
+
+        streamClient.sendToolConsentResponse(requestId, approved)
+
+
 
     /**
+
      * The one place a session id is written.
      *
      * REST used to set the field directly and only streaming came through
@@ -210,10 +627,19 @@ class AuraRepository(
      * store behind it a second writer is a second thing to forget, so both
      * paths now arrive here.
      */
-    private fun adopt(sessionId: String) {
-
+    private fun adopt(sessionId: String, destination: ChatDestination) {
         if (sessionId.isBlank()) return
-
+        val convStore = session as? ConversationStore
+        val conversation = destination.conversation
+        if (convStore != null && conversation != null) {
+            val modeId = destination.capabilities.modeId
+            if (convStore.conversations.value.none { it.id == conversation.id }) return
+            convStore.bindProviderSession(conversation.id, modeId, sessionId)
+            if (modeId == "cloud" && convStore.activeConversationId.value == conversation.id) {
+                _sessionId.set(sessionId)
+            }
+            return
+        }
         _sessionId.set(sessionId)
         remember(sessionId)
     }
@@ -299,6 +725,44 @@ class AuraRepository(
         call { it.notifications(settings.current.deviceId) }
             .map { it.notifications }
 
+    suspend fun claimNotifications(deviceId: String): AuraResult<List<NotificationDto>> {
+        if (deviceId.isBlank()) {
+            return call { it.notifications(deviceId) }.map { it.notifications }
+        }
+        return when (val result = call { it.claimNotifications(NotificationClaimDto(deviceId)) }) {
+            is AuraResult.Ok -> {
+                val notifications = result.value.notifications
+                if (notifications.any { it.leaseToken.isNullOrBlank() }) {
+                    AuraResult.Failed(AuraError.Incompatible("notification lease is missing"))
+                } else {
+                    AuraResult.Ok(notifications)
+                }
+            }
+            is AuraResult.Failed -> if (result.error == AuraError.NotSupported) {
+                call { it.notifications(deviceId) }.map { it.notifications }
+            } else {
+                result
+            }
+        }
+    }
+
+    suspend fun acknowledgeNotification(
+        deviceId: String,
+        notificationId: String,
+        leaseToken: String,
+    ): AuraResult<Unit> = when (
+        val result = call {
+            it.acknowledgeNotification(NotificationAcknowledgementDto(deviceId, notificationId, leaseToken))
+        }
+    ) {
+        is AuraResult.Ok -> if (result.value.acknowledged) {
+            AuraResult.Ok(Unit)
+        } else {
+            AuraResult.Failed(AuraError.Incompatible("notification acknowledgement was declined"))
+        }
+        is AuraResult.Failed -> result
+    }
+
     // ------------------------------------------------------------------
     // Control Hub
     //
@@ -360,14 +824,79 @@ class AuraRepository(
         call { it.deleteProviderKey(provider) }
 
     // ------------------------------------------------------------------
+    // Memory & Entity Knowledge Graph
+    // ------------------------------------------------------------------
+
+    suspend fun getMemoryOverview(): AuraResult<MemoryOverviewDto> =
+        call { it.memoryOverview() }
+
+    suspend fun getMemoryFacts(
+        category: String? = null,
+        q: String? = null,
+        limit: Int = 100,
+    ): AuraResult<MemoryFactsResponseDto> =
+        call { it.listFacts(category = category, q = q, limit = limit) }
+
+    suspend fun upsertFact(
+        key: String,
+        value: String,
+        category: String = "profile",
+    ): AuraResult<MemoryActionResponseDto> =
+        call { it.upsertFact(FactUpsertRequestDto(key = key, value = value, category = category)) }
+
+    suspend fun deleteFact(key: String): AuraResult<MemoryActionResponseDto> =
+        call { it.deleteFact(key) }
+
+    suspend fun getMemoryGraph(
+        q: String? = null,
+        limit: Int = 100,
+    ): AuraResult<MemoryGraphDto> =
+        call { it.getGraph(q = q, limit = limit) }
+
+    suspend fun createEntity(
+        name: String,
+        entityType: String = "CONCEPT",
+        description: String = "",
+    ): AuraResult<MemoryActionResponseDto> =
+        call { it.createEntity(EntityCreateRequestDto(name = name, entityType = entityType, description = description)) }
+
+    suspend fun deleteEntity(name: String): AuraResult<MemoryActionResponseDto> =
+        call { it.deleteEntity(name) }
+
+    suspend fun createRelation(
+        source: String,
+        relation: String,
+        target: String,
+        confidence: Double = 1.0,
+    ): AuraResult<MemoryActionResponseDto> =
+        call { it.createRelation(RelationCreateRequestDto(source = source, relation = relation, target = target, confidence = confidence)) }
+
+    suspend fun deleteRelation(
+        source: String,
+        relation: String,
+        target: String,
+    ): AuraResult<MemoryActionResponseDto> =
+        call { it.deleteRelation(source = source, relation = relation, target = target) }
+
+    suspend fun getMemoryEpisodes(limit: Int = 50): AuraResult<MemoryEpisodesResponseDto> =
+        call { it.listEpisodes(limit = limit) }
+
+    suspend fun deleteEpisode(id: Int): AuraResult<MemoryActionResponseDto> =
+        call { it.deleteEpisode(id) }
+
+    suspend fun purgeMemory(target: String = "all", category: String? = null): AuraResult<MemoryActionResponseDto> =
+        call { it.purgeMemories(PurgeMemoryRequestDto(target = target, category = category)) }
+
+    // ------------------------------------------------------------------
     // The one place an HTTP failure becomes an AuraError
     // ------------------------------------------------------------------
 
     private suspend fun <T> call(
+        chatSettings: AuraSettings? = null,
         block: suspend (AuraApi) -> Response<T>,
     ): AuraResult<T> = withContext(Dispatchers.IO) {
 
-        val api = api()
+        val api = (if (chatSettings == null) api() else runCatching { ApiFactory.chatApi(chatSettings) }.getOrNull())
             ?: return@withContext AuraResult.Failed(AuraError.NotConfigured)
 
         try {
@@ -413,6 +942,9 @@ class AuraRepository(
                 }
             )
 
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+
         } catch (e: SocketTimeoutException) {
             AuraResult.Failed(AuraError.Timeout)
 
@@ -429,7 +961,7 @@ class AuraRepository(
             // The converter threw: the server answered, and this build cannot
             // read what it said. Caught *before* the generic clause because a
             // SerializationException is a RuntimeException, so it used to land
-            // in `Unknown` - "something went wrong reaching Aura" - about a
+            // in `Unknown` - "something went wrong reaching Yuna" - about a
             // server that had been reached perfectly. Its message is dropped
             // rather than passed on: it quotes the JSON it choked on.
             AuraResult.Failed(AuraError.Incompatible("unreadable body"))
@@ -440,7 +972,7 @@ class AuraRepository(
     }
 
     /**
-     * Tell "Aura says no" apart from "Aura is not up yet".
+     * Tell "Yuna says no" apart from "Yuna is not up yet".
      *
      * Both arrive as 503. Aura itself only ever sends one - the screen
      * endpoints, when observation is switched off server-side - and it
@@ -460,7 +992,7 @@ class AuraRepository(
 
         return if (SCREEN_DISABLED in body) {
             AuraError.Unavailable(
-                "Screen observation is switched off on the Aura server."
+                "Screen observation is switched off on the Yuna server."
             )
         } else {
             AuraError.Waking

@@ -48,7 +48,7 @@ fun LanDiscoveryPicker(onSelected: (String) -> Unit) {
                     withTimeoutOrNull(12_000) {
                         LanDiscovery(context).scan().collect { cores = it }
                     }
-                    status = if (cores.isEmpty()) "No Aura Core found. Check Wi-Fi and Core discovery settings."
+                    status = if (cores.isEmpty()) "No Yuna Core found. Check Wi-Fi and Core discovery settings."
                         else "Choose your Core, then enter its token and test the connection."
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     status = "Search stopped."
@@ -57,7 +57,7 @@ fun LanDiscoveryPicker(onSelected: (String) -> Unit) {
                     status = "Discovery unavailable. You can still enter the server address below."
                 } finally { scanning = false }
             }
-        }) { Text(if (scanning) "Searching…" else "Find Aura on Wi-Fi") }
+        }) { Text(if (scanning) "Searching…" else "Find Yuna on Wi-Fi") }
         if (status.isNotEmpty()) Text(status)
         cores.forEach { core ->
             TextButton(onClick = {

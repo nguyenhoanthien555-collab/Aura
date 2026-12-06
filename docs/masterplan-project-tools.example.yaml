@@ -1,0 +1,22 @@
+# Merge deliberately into config.yaml; do not replace your other settings.
+# This preset permits proposals from AURA source and edits ONLY under tests/.
+# It does not enable general read_file/write_file tools or ambient host control.
+tools:
+  enabled: true
+  allow_all: false
+  allowed:
+    - engineering.propose_patch
+    - engineering.apply_patch
+    - run_command
+  allowed_paths:
+    - D:/AURA
+  writable_paths:
+    - D:/AURA/tests
+  commands:
+    project_tests:
+      argv: [D:/AURA/.venv/Scripts/python.exe, -m, pytest, -q]
+      cwd: D:/AURA
+      timeout: 1500
+# For refactoring application source, explicitly extend writable_paths only to
+# the intended source subtree. optimize mode additionally requires a configured
+# project_benchmark command with cwd D:/AURA. No arbitrary shell string is run.

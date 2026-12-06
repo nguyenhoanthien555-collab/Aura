@@ -8,6 +8,9 @@ import com.aura.companion.accessibility.DeviceActionLifecycle
 import com.aura.companion.accessibility.DeviceActionLimits
 import com.aura.companion.accessibility.FileDeviceActionStateStore
 import com.aura.companion.data.AuraRepository
+import com.aura.companion.data.chat.ConversationStore
+import com.aura.companion.data.chat.SqliteConversationStore
+import com.aura.companion.data.chat.Transcript
 import com.aura.companion.data.chat.TranscriptStore
 import com.aura.companion.data.settings.SettingsStore
 import com.aura.companion.sync.CursorStore
@@ -41,10 +44,14 @@ class AuraApplication : Application() {
         container.deviceActionLifecycle.onProcessRestart()
         createNotificationChannel()
 
-        // Prime ChatGPT WebView Bridge in background to solve Turnstile and keep session warm
-        val sessionToken = container.settings.current.chatgptSessionToken
-        if (sessionToken.isNotBlank()) {
+        // Prime ChatGPT & Gemini WebView Bridges when standalone web/API modes are active
+        val currentSettings = container.settings.current
+        val sessionToken = currentSettings.chatgptSessionToken
+        if (currentSettings.isDirectWeb || currentSettings.isDirectOpenAi || sessionToken.isNotBlank()) {
             com.aura.companion.data.remote.ChatGPTWebViewBridge.initialize(this, sessionToken)
+        }
+        if (currentSettings.isDirectGeminiWeb) {
+            com.aura.companion.data.remote.GeminiWebViewBridge.initialize(this)
         }
     }
 
@@ -103,13 +110,29 @@ class AppContainer(application: Application) {
      * avoiding - a restored transcript beside a session the server has never
      * heard of.
      */
-    val transcript: TranscriptStore by lazy { TranscriptStore(application) }
+    private val legacyTranscript: TranscriptStore by lazy { TranscriptStore(application) }
+
+    /**
+     * Authoritative SQLite multi-conversation store with idempotent migration from
+     * [legacyTranscript] (which stays intact as recovery backup). Serves [ConversationStore],
+     * [Transcript], and [SessionStore] as ONE singleton across ChatScreen, FloatingChatService,
+     * LiveDuplexCallActivity, and AuraRepository.
+     */
+    val conversationStore: ConversationStore by lazy {
+        SqliteConversationStore(application, legacyTranscript)
+    }
+
+    val attachmentStore: com.aura.companion.data.chat.AttachmentStore by lazy {
+        com.aura.companion.data.chat.AttachmentStore(application.filesDir)
+    }
+
+    val transcript: Transcript get() = conversationStore
 
     val localLlm: com.aura.companion.data.local.LocalLlmManager by lazy {
         com.aura.companion.data.local.LocalLlmManager(application, settings)
     }
 
-    val repository: AuraRepository by lazy { AuraRepository(settings, transcript, localLlm) }
+    val repository: AuraRepository by lazy { AuraRepository(settings, conversationStore, localLlm) }
 
     val syncOutbox: EventOutbox by lazy {
         FileEventOutbox(File(application.filesDir, "sync/outbox"))
@@ -142,14 +165,26 @@ class AppContainer(application: Application) {
      * hanging. Any failure reading connectivity is treated as offline — the
      * safe default is the model that needs nothing.
      */
-    fun isOnline(): Boolean = try {
-        val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
-        val network = cm?.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    } catch (e: Exception) {
-        false
+    fun isOnline(): Boolean {
+        if (isLoopbackServerUrl(settings.current.serverUrl)) {
+            return true
+        }
+        return try {
+            val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+            val network = cm?.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun isLoopbackServerUrl(url: String): Boolean {
+        val raw = url.trim()
+        if (raw.isEmpty()) return false
+        val host = android.net.Uri.parse(raw).host?.lowercase() ?: return false
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
     val syncClient: SyncClient by lazy {

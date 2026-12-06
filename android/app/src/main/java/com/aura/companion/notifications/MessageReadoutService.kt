@@ -61,12 +61,12 @@ class MessageReadoutService : Service() {
         if (!NotificationReplyBridge.allowed(this)) { stopSelf(); return START_NOT_STICKY }
         val channel = "aura_message_readout"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel, "Aura đọc tin qua tai nghe", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(channel, "Yuna đọc tin qua tai nghe", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 211, Intent(this, MessageReadoutService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val open = PendingIntent.getActivity(this, 212, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         startForeground(21121, NotificationCompat.Builder(this, channel).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Aura đọc tin qua tai nghe").setContentText("Tin mới qua đầu ra ngoài; áp dụng cài đặt đọc khi khóa màn hình")
+            .setContentTitle("Yuna đọc tin qua tai nghe").setContentText("Tin mới qua đầu ra ngoài; áp dụng cài đặt đọc khi khóa màn hình")
             .setContentIntent(open).setOngoing(true).addAction(0, "Dừng đọc tin", stop).build())
         current = this; running.value = true; state.value = "Chờ tin nhắn mới qua tai nghe"
         if (worker == null) worker = scope.launch {

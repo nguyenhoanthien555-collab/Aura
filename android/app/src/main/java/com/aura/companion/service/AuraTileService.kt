@@ -15,7 +15,7 @@ class AuraTileService : TileService() {
         super.onStartListening()
         val tile = qsTile ?: return
         tile.state = Tile.STATE_ACTIVE
-        tile.label = "Aura AI"
+        tile.label = "Yuna AI"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = "Sẵn sàng lắng nghe"
         }

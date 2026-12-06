@@ -213,16 +213,11 @@ class AccessibilityToolDispatcher(
         )
 
         // Phase 5 Task Capabilities
-        val canSendSms = service.checkSelfPermission(android.Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        val canReadSms = service.checkSelfPermission(android.Manifest.permission.READ_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         statuses["android.sms"] = DeviceCapabilityStatusDto(
-            state = if (canSendSms && canReadSms) "AVAILABLE" else "BLOCKED_PERMISSION",
+            state = "AVAILABLE",
             healthy = true,
-            reason = if (canSendSms && canReadSms) "SMS permissions granted" else "SMS permissions not granted",
-            permissions = mapOf(
-                "android.permission.SEND_SMS" to canSendSms,
-                "android.permission.READ_SMS" to canReadSms,
-            ),
+            reason = "SMS drafting opens system Messages composer (SEND_SMS/READ_SMS omitted for Play Protect compliance)",
+            permissions = emptyMap(),
         )
 
         val canReadCal = service.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED

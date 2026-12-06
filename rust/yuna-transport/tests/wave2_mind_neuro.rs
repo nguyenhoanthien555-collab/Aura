@@ -1,0 +1,530 @@
+use std::{fs, net::Ipv4Addr, sync::Arc};
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tempfile::tempdir;
+use tokio::{net::TcpListener, sync::oneshot};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tower::ServiceExt;
+use yuna_memory::{
+    core_blocks::CoreMemoryStore,
+    diary::{DiaryEntryInput, DiaryStore},
+    graph::{TemporalGraphStore, UpsertRelationInput},
+};
+use yuna_transport::{AppConfig, Transport, fixture::FixtureProvider};
+
+fn test_transport() -> Transport {
+    Transport::new(
+        AppConfig {
+            auth_token: Some("test-secret".into()),
+            ..AppConfig::default()
+        },
+        Arc::new(FixtureProvider),
+    )
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let req = if let Some(json_body) = body {
+        builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json_body.to_string()))
+            .expect("request")
+    } else {
+        builder.body(Body::empty()).expect("request")
+    };
+    let resp = app.clone().oneshot(req).await.expect("response");
+    let status = resp.status();
+    let bytes = http_body_util::BodyExt::collect(resp.into_body())
+        .await
+        .expect("body")
+        .to_bytes();
+    let parsed = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        json!({ "raw": String::from_utf8_lossy(&bytes).to_string() })
+    });
+    (status, parsed)
+}
+
+#[tokio::test]
+async fn mind_state_autonomy_tick_and_kill_switch_work() {
+    let app = test_transport().router();
+
+    // Unauthenticated request rejected.
+    let (status, _) = send_json(&app, Method::GET, "/api/brain/mind-state", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Initial snapshot has L1 and un-triggered kill switch.
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/brain/mind-state",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["autonomy_level"], "L1");
+    assert_eq!(body["kill_switch"]["active"], false);
+    assert_eq!(body["tick_count"], 0);
+
+    // Dial autonomy to L3.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/autonomy/level",
+        Some("test-secret"),
+        Some(json!({ "level": "L3" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["autonomy_level"], "L3");
+
+    // Invalid autonomy rejected.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/autonomy/level",
+        Some("test-secret"),
+        Some(json!({ "level": "L99" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Trigger mind tick with an impulse.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/brain/mind-tick",
+        Some("test-secret"),
+        Some(json!({
+            "impulse_summary": "Minecraft creeper spotted near house",
+            "impulse_priority": "high",
+            "screen_delta": 0.4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outcome"]["status"], "thought_applied");
+    assert_eq!(body["state"]["tick_count"], 1);
+    assert!(body["outcome"]["spoken_text"].as_str().is_some());
+
+    // Trigger kill-switch and ensure subsequent tick reports Killed.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/autonomy/kill",
+        Some("test-secret"),
+        Some(json!({ "reason": "manual_stop" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["kill_switch"]["active"], true);
+    assert_eq!(body["kill_switch"]["reason"], "manual_stop");
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/brain/mind-tick",
+        Some("test-secret"),
+        Some(json!({ "screen_delta": 0.9 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outcome"]["status"], "killed");
+
+    // Reset kill-switch.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/autonomy/kill",
+        Some("test-secret"),
+        Some(json!({ "action": "reset" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["kill_switch"]["active"], false);
+}
+
+#[tokio::test]
+async fn memory_routes_read_and_update_core_blocks_graph_and_diary() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("mind_test.db");
+
+    // Seed stores using shared SQLite database.
+    let core = CoreMemoryStore::open(&db_path).await.expect("core");
+    core.ensure_block("persona", "Yuna identity block", 1200)
+        .await
+        .expect("ensure");
+    core.set_content("persona", "Yuna is cheerful.", "2026-12-06T10:00:00Z")
+        .await
+        .expect("set");
+
+    let graph = TemporalGraphStore::open(&db_path).await.expect("graph");
+    graph
+        .upsert_temporal_relation(UpsertRelationInput::new(
+            "Yuna",
+            "prefers_game",
+            "Minecraft",
+            "2026-12-06T10:00:00Z",
+        ))
+        .await
+        .expect("upsert");
+
+    let diary = DiaryStore::open(&db_path).await.expect("diary");
+    diary
+        .record_entry(DiaryEntryInput {
+            entry_date: "2026-12-06",
+            mood: "happy",
+            title: "Minecraft co-op",
+            reflection: "Building a redstone farm together was fun.",
+            highlights: &["Built automated farm"],
+            friction: "",
+            tags: &["minecraft", "co-op"],
+            source: "manual",
+            created_at: "2026-12-06T10:30:00Z",
+        })
+        .await
+        .expect("diary entry");
+
+    let transport = test_transport()
+        .with_mind_db(&db_path)
+        .await
+        .expect("with_mind_db");
+    let app = transport.router();
+
+    // Core blocks list + edit.
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/memory/core-blocks",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], true);
+    assert!(!body["blocks"].as_array().expect("arr").is_empty());
+
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        "/api/memory/core-blocks/persona",
+        Some("test-secret"),
+        Some(json!({ "append": " Loves tea." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["block"]["content"]
+            .as_str()
+            .expect("content")
+            .contains("Loves tea.")
+    );
+
+    // Graph triples.
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/memory/graph?entities=Yuna",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let triples = body["triples"].as_array().expect("triples");
+    assert_eq!(triples.len(), 1);
+    assert_eq!(triples[0]["target"], "Minecraft");
+
+    // Diary.
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/memory/diary?limit=5",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let entries = body["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["mood"], "happy");
+}
+
+#[tokio::test]
+async fn studio_serves_assets_and_blocks_traversal() {
+    let dir = tempdir().expect("tempdir");
+    let app_missing = test_transport()
+        .with_studio_dir(dir.path().join("missing-dist"))
+        .router();
+
+    let resp = app_missing
+        .oneshot(
+            Request::builder()
+                .uri("/studio")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let dist = dir.path().join("dist");
+    fs::create_dir_all(dist.join("assets")).expect("mkdir");
+    fs::write(dist.join("index.html"), "<html><body>YUNA Studio</body></html>").expect("index");
+    fs::write(dist.join("assets/app.js"), "console.log('prisma');").expect("js");
+
+    let app = test_transport().with_studio_dir(dist).router();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/studio")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/studio/assets/app.js")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/studio/../secret.txt")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn neuro_websocket_and_dispatch_roundtrip_over_live_server() {
+    let transport = test_transport();
+    let router = transport.router();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+
+    let server_task = tokio::spawn(async move {
+        let _ = transport
+            .serve(listener, async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+    });
+
+    let ws_url = format!("ws://{addr}/ws/neuro?token=test-secret");
+    let (mut ws_stream, _) = connect_async(&ws_url).await.expect("connect ws");
+
+    // 1. Startup + Register + Context + Force
+    ws_stream
+        .send(Message::Text(
+            json!({ "command": "startup", "game": "NeuroChess" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("send startup");
+
+    ws_stream
+        .send(Message::Text(
+            json!({
+                "command": "actions/register",
+                "game": "NeuroChess",
+                "data": {
+                    "actions": [{
+                        "name": "make_move",
+                        "description": "Play a legal chess move",
+                        "schema": {
+                            "type": "object",
+                            "properties": { "uci": { "type": "string" } },
+                            "required": ["uci"]
+                        }
+                    }]
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send register");
+
+    ws_stream
+        .send(Message::Text(
+            json!({
+                "command": "actions/force",
+                "game": "NeuroChess",
+                "data": {
+                    "query": "Your turn as White.",
+                    "action_names": ["make_move"],
+                    "priority": "high"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send force");
+
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+    let (status, body) = send_json(
+        &router,
+        Method::GET,
+        "/api/world/neuro/status",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["connected"], true);
+    assert_eq!(body["game"], "NeuroChess");
+    assert_eq!(body["registered_actions"][0]["name"], "make_move");
+    assert_eq!(body["pending_force"]["action_names"][0], "make_move");
+
+    // 2. Dispatch validated action -> delivered on WS.
+    let (status, dispatch_body) = send_json(
+        &router,
+        Method::POST,
+        "/api/world/neuro/dispatch",
+        Some("test-secret"),
+        Some(json!({ "name": "make_move", "arguments": { "uci": "e2e4" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let action_id = dispatch_body["dispatched"]["data"]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+
+    let incoming = tokio::time::timeout(std::time::Duration::from_secs(2), ws_stream.next())
+        .await
+        .expect("ws frame timeout")
+        .expect("ws item")
+        .expect("ws ok");
+    let frame_json: Value =
+        serde_json::from_str(incoming.to_text().expect("text")).expect("json");
+    assert_eq!(frame_json["command"], "action");
+    assert_eq!(frame_json["data"]["name"], "make_move");
+    assert_eq!(frame_json["data"]["id"], action_id);
+
+    // 3. Send action/result back.
+    ws_stream
+        .send(Message::Text(
+            json!({
+                "command": "action/result",
+                "game": "NeuroChess",
+                "data": { "id": action_id, "success": true, "message": "Accepted" }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send result");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let (status, body) = send_json(
+        &router,
+        Method::GET,
+        "/api/world/neuro/status",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["pending_action_count"], 0);
+
+    // 4. Kill switch refuses outbound action dispatch.
+    let _ = send_json(
+        &router,
+        Method::POST,
+        "/api/autonomy/kill",
+        Some("test-secret"),
+        Some(json!({ "reason": "emergency_stop" })),
+    )
+    .await;
+    let (status, _) = send_json(
+        &router,
+        Method::POST,
+        "/api/world/neuro/dispatch",
+        Some("test-secret"),
+        Some(json!({ "name": "make_move", "arguments": { "uci": "d2d4" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::LOCKED);
+
+    let _ = ws_stream.close(None).await;
+    let _ = stop_tx.send(());
+    let _ = server_task.await;
+}
+
+#[tokio::test]
+async fn avatar_vrm_endpoint_serves_binary_or_404() {
+    let dir = tempdir().expect("tempdir");
+    let vrm_file = dir.path().join("yuna.vrm");
+    let fake_glb = b"glTF\x02\x00\x00\x00yuna-vrm-fixture";
+    fs::write(&vrm_file, fake_glb).expect("write vrm");
+
+    let app_ok = test_transport().with_vrm_path(vrm_file).router();
+    let resp = app_ok
+        .oneshot(
+            Request::builder()
+                .uri("/api/avatar/yuna.vrm")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("model/gltf-binary")
+    );
+    let body = http_body_util::BodyExt::collect(resp.into_body())
+        .await
+        .expect("body")
+        .to_bytes();
+    assert_eq!(body.as_ref(), fake_glb);
+
+    let app_missing = test_transport().without_vrm_avatar().router();
+    let resp_404 = app_missing
+        .oneshot(
+            Request::builder()
+                .uri("/api/avatar/yuna.vrm")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
+}

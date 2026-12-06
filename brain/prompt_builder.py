@@ -2,7 +2,7 @@
 Prompt builder.
 """
 
-from brain.message import Message
+from brain.message import Message, StructuredChatPrompt
 from brain.ports import VisionContextLike
 
 from brain.system import SystemPrompt
@@ -47,11 +47,14 @@ class PromptBuilder:
         system: SystemPrompt | None = None,
         personality: Personality | None = None,
         context_loader: ContextLoader | None = None,
+        *,
+        structured_chat: bool = False,
     ):
 
         self.system = system or SystemPrompt()
         self.personality = personality or Personality()
         self.context_loader = context_loader or ContextLoader()
+        self.structured_chat = structured_chat
 
 
     def _build_system(self):
@@ -703,91 +706,43 @@ class PromptBuilder:
             contexts = []
 
 
-        prompt = []
+        opening = [
+            self._build_system(),
+            self._build_personality(),
+            self._build_persona(persona),
+            self._build_tools(tools),
+            self._build_capabilities(capabilities),
+            self._build_contexts(contexts),
+            self._build_host_environment(host_environment),
+            self._build_time(temporal),
+            self._build_memory(knowledge),
+            self._build_vision(vision),
+            self._build_current_app(context),
+        ]
+        transcript = self._build_history(history)
+        results = self._build_tool_results(tool_results)
+        closing = [self._build_identity(identity), self._build_style(style)]
+        sections = [*opening, transcript, results, *closing, self._build_user(user_message)]
+        text = "\n\n".join(line for section in sections for line in section)
+        if not self.structured_chat:
+            return text
 
-
-        prompt.extend(
-            self._build_system()
+        system_instruction = "\n\n".join(
+            _model_section(section) for section in [*opening, *closing] if section
         )
+        model_messages = [
+            Message(msg.role, msg.content.strip())
+            for msg in history if msg.role in {"user", "assistant"}
+        ]
+        if results:
+            model_messages.append(Message("user", _model_section(results)))
+        current = user_message.content.strip()
+        if current or not model_messages:
+            model_messages.append(Message("user", current))
+        return StructuredChatPrompt(text, system_instruction, model_messages)
 
 
-        prompt.extend(
-            self._build_personality()
-        )
-
-
-        prompt.extend(
-            self._build_persona(persona)
-        )
-
-
-        prompt.extend(
-            self._build_tools(tools)
-        )
-
-
-        prompt.extend(
-            self._build_capabilities(capabilities)
-        )
-
-
-        prompt.extend(
-            self._build_contexts(contexts)
-        )
-
-
-        prompt.extend(
-            self._build_host_environment(host_environment)
-        )
-
-
-        prompt.extend(
-            self._build_time(temporal)
-        )
-
-
-        prompt.extend(
-            self._build_memory(knowledge)
-        )
-
-
-        prompt.extend(
-            self._build_vision(vision)
-        )
-
-        # After VISION rather than beside DEVICE STATE: this section
-        # belongs to the same category of fact - what is in front of the
-        # owner - but arrives through the conversation door, so it sits
-        # where vision's description would, keeping the agent prompt's
-        # section order untouched.
-        prompt.extend(
-            self._build_current_app(context)
-        )
-
-
-        prompt.extend(
-            self._build_history(history)
-        )
-
-
-        prompt.extend(
-            self._build_tool_results(tool_results)
-        )
-
-
-        prompt.extend(
-            self._build_identity(identity)
-        )
-
-
-        prompt.extend(
-            self._build_style(style)
-        )
-
-
-        prompt.extend(
-            self._build_user(user_message)
-        )
-
-
-        return "\n\n".join(prompt)
+def _model_section(section: list[str]) -> str:
+    header, *lines = section
+    content = "\n\n".join(lines).strip()
+    return f"{header}\n{content}" if content else header

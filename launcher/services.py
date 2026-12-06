@@ -44,6 +44,7 @@ class Services:
     cognitive: Any = None            # core.cognitive.CognitiveStore
     avatar: Any = None               # avatar.controller.AvatarController
     plugins: Any = None              # plugins.manager.PluginManager
+    invocation_ledger: Any = None    # core.sync.invocation_ledger.DurableInvocationLedger
 
     def summary(self) -> str:
         """One line description of what actually came up."""
@@ -109,6 +110,16 @@ def build_services(
 
     profile, knowledge, companion = _build_knowledge(config, memory)
 
+    # Hardware and host environment probe (first boot or forced re-scan)
+    rescan_hw = bool(config.get("rescan_hardware", False))
+    if profile is not None:
+        try:
+            from core.hardware_probe import probe_and_persist
+
+            probe_and_persist(profile, force=rescan_hw, show_ui=True)
+        except Exception as error:  # noqa: BLE001
+            logger.debug("Hardware probe initialization deferred or failed: %s", error)
+
     # The clock before anything that reads a time. One clock for the whole
     # process, so the memory pipeline, the proactive engine and the prompt
     # all agree on what "now" is - and so pinning it in a test pins all
@@ -136,13 +147,20 @@ def build_services(
     # behind it - or worse, with a second manager of its own.
     tools = _build_tools(config, bus, pipeline, vision)
 
+    try:
+        from core.sync.invocation_ledger import DurableInvocationLedger
+        invocation_ledger = DurableInvocationLedger()
+    except Exception as ledger_err:
+        logger.debug("Invocation ledger build fallback: %s", ledger_err)
+        invocation_ledger = None
+
     engine = _build_engine(
         config, bus, vision, knowledge, memory, tools, clock, pipeline,
-        cognitive,
+        cognitive, invocation_ledger=invocation_ledger,
     )
 
     # After the pipeline, which is where its pending work comes from.
-    proactive = _build_proactive(config, bus, pipeline, clock, memory)
+    proactive = _build_proactive(config, bus, pipeline, clock, memory, companion=companion)
 
     tts = _build_tts(config, bus)
 
@@ -173,6 +191,7 @@ def build_services(
         cognitive=cognitive,
         avatar=avatar,
         plugins=plugins,
+        invocation_ledger=invocation_ledger,
     )
 
 
@@ -197,6 +216,7 @@ def _build_engine(
     clock=None,
     pipeline=None,
     cognitive=None,
+    invocation_ledger=None,
 ):
     """
     The chat engine, wired to the objects this composition root already
@@ -222,6 +242,10 @@ def _build_engine(
         done. Built here rather than inside the engine so that a second
         one cannot exist: two records of completed actions is how an agent
         opens the same app twice.
+      * `verifier` - the Phase 4 claim -> evidence boundary. Built here
+        for the same reason as the rest: it reads `response.verify` from
+        *this* config dict, so a caller-supplied override is honoured
+        instead of silently ignored.
     """
 
     from brain.chat_engine import ChatEngine
@@ -260,7 +284,45 @@ def _build_engine(
         clock=clock,
         pipeline=pipeline,
         cognitive=cognitive,
+        verifier=_build_verifier(config),
+        invocation_ledger=invocation_ledger,
     )
+
+
+def _build_verifier(config: dict):
+    """
+    The response verifier, or None when the owner turned it off.
+
+    None is a real configuration, not a degraded one: `ConversationManager`
+    builds no evidence ledger without a verifier, so `enabled: false`
+    produces exactly the pre-Phase-4 pipeline rather than a checked
+    pipeline whose checks are ignored.
+
+    A failure to import or construct it is logged and swallowed. A
+    grounding layer that cannot start must cost its own function, never
+    the whole chat engine - the same rule the verifier itself follows
+    when a single verification fails.
+    """
+
+    settings = ((config.get("response") or {}).get("verify") or {})
+
+    if not settings.get("enabled", True):
+        logger.info("Response verifier disabled by configuration.")
+        return None
+
+    try:
+        from brain.verify import ResponseVerifier
+
+        repair = bool(settings.get("repair", True))
+
+        if not repair:
+            logger.info("Response verifier in observe-only mode (no repair).")
+
+        return ResponseVerifier(repair=repair)
+
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Response verifier unavailable: %s", error)
+        return None
 
 
 def _build_cognitive(clock):
@@ -338,7 +400,7 @@ def _build_pipeline(config: dict, memory, clock):
     return pipeline
 
 
-def _build_proactive(config: dict, bus, pipeline, clock, memory):
+def _build_proactive(config: dict, bus, pipeline, clock, memory, companion=None):
     """
     The proactive engine.
 
@@ -360,23 +422,31 @@ def _build_proactive(config: dict, bus, pipeline, clock, memory):
     fire in a real process however well its own tests passed.
     """
 
-    from proactive import build_proactive_engine
+    from proactive import (
+        CompanionGoalSource,
+        DailyTopicSource,
+        build_proactive_engine,
+    )
     from proactive.ledger import SendLedger
     from proactive.memories import EpisodicMemorySource
     from proactive.tasks import EpisodicTaskSource
 
     tasks = None
     memories = None
+    episodic_store = None
 
     if pipeline is not None:
-        tasks = EpisodicTaskSource(pipeline.episodic, clock=clock.now)
+        episodic_store = pipeline.episodic
+        tasks = EpisodicTaskSource(episodic_store, clock=clock.now)
+        memories = EpisodicMemorySource(episodic_store, clock=clock.now)
 
-        # And the source without which one of the four categories could
-        # not fire at all. `memories` was never passed here, so
-        # `relevant_memories` was empty in every real process and the
-        # appreciation branch was dead code that three tests covered
-        # (sections 21, 44).
-        memories = EpisodicMemorySource(pipeline.episodic, clock=clock.now)
+    active_goals = CompanionGoalSource(companion) if companion is not None else None
+    daily_topics = DailyTopicSource(
+        episodic_store=episodic_store,
+        companion=companion,
+        memory=memory,
+        clock=clock.now,
+    )
 
     # Every limit the owner sets on proactive messaging - how many a day,
     # how long between them, no repeats - was enforced from a deque that
@@ -396,6 +466,8 @@ def _build_proactive(config: dict, bus, pipeline, clock, memory):
         # it a restart reads as "away forever" and Aura greets somebody
         # who was mid-conversation a minute ago (sections 8, 19, 21).
         last_user_message=memory.last_said_at,
+        active_goals=active_goals,
+        daily_topics=daily_topics,
     )
 
 
@@ -428,6 +500,7 @@ def _build_knowledge(config: dict, memory):
     from memory.profile import ProfileStore
     from memory.retrieval import KeywordRetriever, NullRetriever
     from memory.companion import CompanionMemory
+    from memory.companion_sqlite import build_sqlite_companion_stores
 
     session = getattr(memory, "session", None)
 
@@ -449,11 +522,23 @@ def _build_knowledge(config: dict, memory):
         max_recalled=settings.get("max_recalled", 3),
     )
 
-    # Companion context (facts, preferences, goals, projects, style, highlights)
-    companion = CompanionMemory(
-        max_lines=settings.get("max_companion", 10),
-        max_highlights=settings.get("max_highlights", 3),
-    ) if use_companion else None
+    # Companion context (facts, preferences, goals, projects, style, highlights).
+    # Persisted to SQLite by default so Aura still knows the person she is talking
+    # to after a restart; set companion.persist=false to fall back to session-only
+    # in-memory stores (the old behaviour, still what the tests construct).
+    if use_companion:
+        durable_stores = (
+            build_sqlite_companion_stores()
+            if settings.get("persist_companion", True)
+            else {}
+        )
+        companion = CompanionMemory(
+            **durable_stores,
+            max_lines=settings.get("max_companion", 10),
+            max_highlights=settings.get("max_highlights", 3),
+        )
+    else:
+        companion = None
 
     # Compose both into one knowledge provider
     if companion:
@@ -469,7 +554,8 @@ class _CompositeKnowledge:
     Merges two knowledge providers into one.
 
     ProfileStore lives in SQLite and persists across sessions.
-    CompanionMemory is in-memory and session-only for now.
+    CompanionMemory now persists too (SQLite, via companion_sqlite), unless
+    companion.persist is set false, in which case it is session-only.
 
     Both are queried, both contribute lines, and max_lines is applied
     after merging so neither source can crowd out the other.
@@ -506,7 +592,7 @@ class _CompositeKnowledge:
 def _build_vision(config: dict, bus):
     settings = config.get("vision") or {}
 
-    if not settings.get("enabled", False):
+    if settings.get("enabled") is False:
         return None
 
     from vision.manager import VisionManager
@@ -594,7 +680,6 @@ def _build_vision_processor(settings: dict, config: dict):
     from vision.processor import ProcessorChain, WindowTitleProcessor
 
     pixels = [
-        _build_ollama_vision(settings, config),
         _build_cloud_vision(settings, config),
     ]
 
@@ -607,51 +692,6 @@ def _build_vision_processor(settings: dict, config: dict):
     # because the manager only reaches its default when `processor` is
     # None, and from here on it never will be.
     return ProcessorChain([*pixels, WindowTitleProcessor()])
-
-
-def _build_ollama_vision(settings: dict, config: dict):
-    """
-    The local pixel processor.
-
-    The model comes from `vision.settings.ollama_model`, which is also
-    what keeps this path from being handed the server's cloud model
-    name: the two processors have separate keys (`ollama_model` and
-    `cloud_model`) rather than one shared `vision.model`. The log line
-    below is deliberately the model and the host together, so a
-    mismatch is visible at startup rather than as an empty vision
-    section later.
-
-    Not gated on the daemon answering. A startup probe would add a
-    connect to every launch and a second failure mode to read, and it
-    would answer a question that has already changed by the time vision
-    first runs - Ollama can be started after Aura. An unreachable daemon
-    costs one refused connection per observation, and the chain behind
-    it is what makes that cost a fall-through rather than a silence.
-    """
-
-    from vision.ollama_processor import (
-        DEFAULT_HOST,
-        DEFAULT_TIMEOUT,
-        OllamaVisionProcessor,
-    )
-    from vision.settings import ollama_model
-
-    llm = config.get("llm") or {}
-
-    model = ollama_model(config)
-    host = settings.get("host") or llm.get("host") or DEFAULT_HOST
-    timeout = settings.get("timeout") or DEFAULT_TIMEOUT
-
-    debug_path = settings.get("debug_frame") or None
-
-    logger.info("Vision: %s at %s", model, host)
-
-    return OllamaVisionProcessor(
-        model=model,
-        host=host,
-        timeout=timeout,
-        debug_path=debug_path,
-    )
 
 
 def _build_cloud_vision(settings: dict, config: dict):
@@ -729,7 +769,9 @@ def _build_tts(config: dict, bus):
         settings,
     )
 
-    engine = TTSEngine(provider=provider, events=bus)
+    engine = TTSEngine(
+        provider=provider, events=bus, streaming=settings.get("streaming") is True,
+    )
 
     engine.attach(bus)
 
@@ -755,7 +797,8 @@ def _build_stt(config: dict, bus):
         settings,
     )
 
-    microphone = create_microphone(voice.get("microphone") or {})
+    microphone_settings = voice.get("microphone") or {}
+    microphone = create_microphone(microphone_settings)
 
     phrase = (settings.get("wake_word") or "").strip()
 
@@ -765,6 +808,7 @@ def _build_stt(config: dict, bus):
         events=bus,
         wake_word=KeywordWakeWord([phrase]) if phrase else None,
         record_seconds=settings.get("record_seconds", 5.0),
+        interrupt_threshold=microphone_settings.get("interrupt_threshold"),
     )
 
     if not engine.is_available():
@@ -803,12 +847,26 @@ def _build_tools(config: dict, bus, pipeline=None, vision=None):
 
     from tools.factory import build_tools
 
-    return build_tools(
-        config.get("tools") or {},
+    tools_config = dict(config.get("tools") or {})
+    executor = build_tools(
+        tools_config,
         events=bus,
         memory=pipeline,
         vision=vision,
     )
+
+    # Chat can reach the shared bounded coordinator only when the owner has
+    # explicitly enabled AgentJev. ToolPolicy's existing allowlist remains
+    # authoritative; enabling AgentJev does not implicitly authorize the
+    # task tool.
+    agentjev_config = config.get("agentjev") or {}
+    if isinstance(agentjev_config, dict) and agentjev_config.get("enabled") is True:
+        from agent.jev.coordinator import AuraJevTaskTool
+
+        if not executor.registry.has(AuraJevTaskTool.name):
+            executor.registry.register(AuraJevTaskTool())
+
+    return executor
 
 
 def _build_plugins(config: dict, bus, tools):

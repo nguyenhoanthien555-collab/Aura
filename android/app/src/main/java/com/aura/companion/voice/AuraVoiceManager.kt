@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -54,6 +55,7 @@ class AuraVoiceManager(
     companion object {
         private const val TAG = "AuraVoiceManager"
         private const val UTTERANCE_PREFIX = "aura_voice_"
+        const val MAX_TTS_QUEUE_DEPTH = 6
 
         /** Clean text for speech synthesis so symbols and markdown don't sound awkward. */
         fun cleanForSpeech(raw: String): String {
@@ -110,7 +112,125 @@ class AuraVoiceManager(
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private var audioFocusRequest: AudioFocusRequest? = null
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change == AudioManager.AUDIOFOCUS_LOSS) stopSpeaking()
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            stopSpeaking()
+        }
+    }
+
+    // --- Bounded Sentence TTS Queue (Plan F2-04, F3-05, V03, V04) ---
+    private data class QueuedSentence(val text: String, val turnToken: String, val generation: Long)
+    private val speechGeneration = java.util.concurrent.atomic.AtomicLong(0)
+    private val queueLock = Any()
+    private val sentenceQueue = ArrayDeque<QueuedSentence>()
+    private var activeQueueTurnToken: String? = null
+    private var queuePlaying = false
+    private var speechRateOverride: Float? = null
+
+    private fun effectiveSpeechRate(): Float =
+        (speechRateOverride ?: settingsProvider?.current?.voiceSpeechRate ?: 1.0f).coerceIn(0.75f, 1.5f)
+
+    fun setSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.75f, 1.5f)
+        speechRateOverride = clamped
+        runCatching { tts?.setSpeechRate(clamped) }
+    }
+
+    /** Formats [effectiveSpeechRate] into Edge-TTS percentage string, e.g. "+15%" or "-15%". */
+    private fun edgeRateString(): String {
+        val pct = kotlin.math.round((effectiveSpeechRate() - 1.0f) * 100f).toInt()
+        return if (pct >= 0) "+${pct}%" else "${pct}%"
+    }
+
+    /**
+     * Enqueues a clean sentence for sequential streaming playback bound to [turnToken].
+     * Switching to a new [turnToken] flushes any stale previous turn automatically.
+     * Queue depth is bounded to [MAX_TTS_QUEUE_DEPTH] to prevent runaway backlog.
+     */
+    fun enqueueSentence(sentence: String, turnToken: String) {
+        val cleaned = cleanForSpeech(sentence)
+        if (cleaned.isBlank()) return
+
+        var shouldStartDrain = false
+        synchronized(queueLock) {
+            if (activeQueueTurnToken != null && activeQueueTurnToken != turnToken) {
+                sentenceQueue.clear()
+                speechGeneration.incrementAndGet()
+                queuePlaying = false
+            }
+            activeQueueTurnToken = turnToken
+            val gen = speechGeneration.get()
+            if (sentenceQueue.size >= MAX_TTS_QUEUE_DEPTH) {
+                val tail = sentenceQueue.removeLast()
+                val merged = "${tail.text} $cleaned".take(500)
+                sentenceQueue.addLast(tail.copy(text = merged))
+            } else {
+                sentenceQueue.addLast(QueuedSentence(cleaned, turnToken, gen))
+            }
+            if (!queuePlaying) {
+                queuePlaying = true
+                shouldStartDrain = true
+            }
+        }
+        if (shouldStartDrain) {
+            drainNextQueuedSentence()
+        }
+    }
+
+    /** Current pending sentence count (useful for unit tests & diagnostics). */
+    fun pendingQueueSize(): Int = synchronized(queueLock) { sentenceQueue.size }
+
+    private fun drainNextQueuedSentence() {
+        val next = synchronized(queueLock) {
+            while (sentenceQueue.isNotEmpty()) {
+                val head = sentenceQueue.removeFirst()
+                if (head.generation == speechGeneration.get()) {
+                    return@synchronized head
+                }
+            }
+            queuePlaying = false
+            null
+        }
+        if (next == null) {
+            _isSpeaking.value = false
+            abandonAudioFocus()
+            mainHandler.postDelayed({
+                if (!_isSpeaking.value) onSpeechDoneListener?.invoke()
+            }, 350L)
+            return
+        }
+        if (!requestAudioFocus()) {
+            synchronized(queueLock) {
+                sentenceQueue.clear()
+                queuePlaying = false
+            }
+            return
+        }
+
+        val serverUrl = serverUrlProvider?.invoke()?.trimEnd('/')
+        val useCloud = settingsProvider?.current?.isStandalone != true &&
+            !serverUrl.isNullOrBlank() &&
+            (serverUrl.startsWith("http://") || serverUrl.startsWith("https://"))
+
+        if (useCloud && serverUrl != null) {
+            activeTtsJob = voiceScope.launch {
+                val success = synthesizeAndPlayCloud(
+                    text = next.text,
+                    serverUrl = serverUrl,
+                    rate = edgeRateString(),
+                    fromQueue = true,
+                    generation = next.generation,
+                )
+                if (!success && next.generation == speechGeneration.get()) {
+                    withContext(Dispatchers.Main) {
+                        speakNativeInternal(next.text, TextToSpeech.QUEUE_FLUSH, fromQueue = true, generation = next.generation)
+                    }
+                }
+            }
+        } else {
+            runOnMain {
+                speakNativeInternal(next.text, TextToSpeech.QUEUE_FLUSH, fromQueue = true, generation = next.generation)
+            }
+        }
     }
     private val httpClient: OkHttpClient by lazy {
         (settingsProvider?.let { ApiFactory.client(it).newBuilder() } ?: OkHttpClient.Builder())
@@ -132,15 +252,36 @@ class AuraVoiceManager(
     /** Callback invoked when Aura finishes speaking an utterance (with echo mitigation delay). */
     var onSpeechDoneListener: (() -> Unit)? = null
     var onSpeechStartedListener: (() -> Unit)? = null
+    @Volatile internal var onPlaybackStartedListener: (() -> Unit)? = null
 
     // --- Speech-to-Text (STT) ---
     private var speechRecognizer: SpeechRecognizer? = null
+    private var speechRequest = 0L
+    private var speechClosed = false
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
 
     private val _rmsDb = MutableStateFlow(0f)
     val rmsDb: StateFlow<Float> = _rmsDb.asStateFlow()
+
+    private val _partialTranscript = MutableStateFlow("")
+    val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
+
+    // --- JNI VAD & Bounded PCM16 Recovery Hook (rust/mobile-rs S5.3) ---
+    private val vadRecoveryLock = Any()
+    private var vadSessionHandle: Long = 0L
+    private var pcmRingHandle: Long = 0L
+    private var vadRingCapacitySamples: Int = 32_000
+
+    private val _vadSpeechActive = MutableStateFlow(false)
+    val vadSpeechActive: StateFlow<Boolean> = _vadSpeechActive.asStateFlow()
+
+    private val _vadRecoveryActive = MutableStateFlow(false)
+    val vadRecoveryActive: StateFlow<Boolean> = _vadRecoveryActive.asStateFlow()
+
+    var onVadSpeechEndedListener: ((ByteArray) -> Unit)? = null
+    var onVadRecoveryNeededListener: ((Int) -> Unit)? = null
 
     init {
         initTts()
@@ -172,14 +313,19 @@ class AuraVoiceManager(
             }
 
             ttsEngine.setPitch(1.0f)
-            ttsEngine.setSpeechRate(1.0f)
+            ttsEngine.setSpeechRate(effectiveSpeechRate())
 
             ttsEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     _isSpeaking.value = true
+                    onPlaybackStartedListener?.invoke()
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    if (utteranceId?.startsWith("${UTTERANCE_PREFIX}q_") == true) {
+                        drainNextQueuedSentence()
+                        return
+                    }
                     _isSpeaking.value = false
                     abandonAudioFocus()
                     mainHandler.postDelayed({
@@ -189,11 +335,19 @@ class AuraVoiceManager(
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    if (utteranceId?.startsWith("${UTTERANCE_PREFIX}q_") == true) {
+                        drainNextQueuedSentence()
+                        return
+                    }
                     _isSpeaking.value = false
                     abandonAudioFocus()
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
+                    if (utteranceId?.startsWith("${UTTERANCE_PREFIX}q_") == true) {
+                        drainNextQueuedSentence()
+                        return
+                    }
                     _isSpeaking.value = false
                     abandonAudioFocus()
                     Log.w(TAG, "TTS error on utterance: $utteranceId, code: $errorCode")
@@ -301,10 +455,22 @@ class AuraVoiceManager(
         if (!requestAudioFocus()) return
 
         val serverUrl = serverUrlProvider?.invoke()?.trimEnd('/')
-        if (!serverUrl.isNullOrBlank() && (serverUrl.startsWith("http://") || serverUrl.startsWith("https://"))) {
+        val useCloud = settingsProvider?.current?.isStandalone != true &&
+            !serverUrl.isNullOrBlank() &&
+            (serverUrl.startsWith("http://") || serverUrl.startsWith("https://"))
+        if (useCloud && serverUrl != null) {
+            val gen = speechGeneration.get()
             activeTtsJob = voiceScope.launch {
-                val success = synthesizeAndPlayCloud(cleaned, serverUrl, voice, pitch, rate)
-                if (!success) {
+                val success = synthesizeAndPlayCloud(
+                    text = cleaned,
+                    serverUrl = serverUrl,
+                    voice = voice,
+                    pitch = pitch,
+                    rate = rate,
+                    fromQueue = false,
+                    generation = gen,
+                )
+                if (!success && gen == speechGeneration.get()) {
                     withContext(Dispatchers.Main) {
                         speakNative(cleaned, queueMode)
                     }
@@ -319,25 +485,54 @@ class AuraVoiceManager(
      * Speaks the given text using Android's native on-device TTS engine.
      */
     fun speakNative(text: String, queueMode: Int = TextToSpeech.QUEUE_FLUSH) {
+        speakNativeInternal(text, queueMode, fromQueue = false, generation = speechGeneration.get())
+    }
+
+    private fun speakNativeInternal(
+        text: String,
+        queueMode: Int,
+        fromQueue: Boolean,
+        generation: Long,
+    ) {
+        if (generation != speechGeneration.get()) return
         if (!isTtsInitialized || tts == null) {
             Log.w(TAG, "Cannot speak natively: TTS not initialized yet")
+            if (fromQueue) drainNextQueuedSentence()
             return
         }
 
         val cleaned = cleanForSpeech(text)
-        if (cleaned.isBlank()) return
-        if (!requestAudioFocus()) return
+        if (cleaned.isBlank()) {
+            if (fromQueue) drainNextQueuedSentence()
+            return
+        }
+        if (!requestAudioFocus()) {
+            if (fromQueue) {
+                synchronized(queueLock) {
+                    sentenceQueue.clear()
+                    queuePlaying = false
+                }
+            }
+            return
+        }
 
-        val utteranceId = "${UTTERANCE_PREFIX}${System.currentTimeMillis()}"
+        val prefix = if (fromQueue) "${UTTERANCE_PREFIX}q_" else UTTERANCE_PREFIX
+        val utteranceId = "${prefix}${System.currentTimeMillis()}"
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
 
         try {
-            tts?.speak(cleaned, queueMode, params, utteranceId)
+            tts?.setSpeechRate(effectiveSpeechRate())
+            val status = tts?.speak(cleaned, queueMode, params, utteranceId)
+            if (status != TextToSpeech.SUCCESS) {
+                _isSpeaking.value = false
+                if (fromQueue) drainNextQueuedSentence()
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Exception during tts.speak", e)
             _isSpeaking.value = false
+            if (fromQueue) drainNextQueuedSentence()
         }
     }
 
@@ -346,7 +541,9 @@ class AuraVoiceManager(
         serverUrl: String,
         voice: String = "vi-VN-HoaiMyNeural",
         pitch: String = "+8Hz",
-        rate: String = "+5%"
+        rate: String = "+5%",
+        fromQueue: Boolean = false,
+        generation: Long = speechGeneration.get(),
     ): Boolean {
         return withContext(Dispatchers.IO) {
             var tempFile: File? = null
@@ -377,8 +574,12 @@ class AuraVoiceManager(
                 }
 
                 val audioFile = tempFile
+                if (generation != speechGeneration.get()) {
+                    audioFile.delete()
+                    return@withContext true
+                }
                 withContext(Dispatchers.Main) {
-                    playAudioFile(audioFile)
+                    playAudioFile(audioFile, fromQueue = fromQueue, generation = generation)
                 }
                 true
             } catch (e: Exception) {
@@ -404,7 +605,15 @@ class AuraVoiceManager(
         return request.build()
     }
 
-    private fun playAudioFile(file: File) {
+    private fun playAudioFile(
+        file: File,
+        fromQueue: Boolean = false,
+        generation: Long = speechGeneration.get(),
+    ) {
+        if (generation != speechGeneration.get()) {
+            runCatching { file.delete() }
+            return
+        }
         try {
             val mp = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
@@ -421,11 +630,15 @@ class AuraVoiceManager(
                     if (mediaPlayer == player) {
                         mediaPlayer = null
                     }
-                    _isSpeaking.value = false
                     try {
                         file.delete()
                     } catch (_: Exception) {}
                     if (currentAudioFile == file) currentAudioFile = null
+                    if (fromQueue && generation == speechGeneration.get()) {
+                        drainNextQueuedSentence()
+                        return@setOnCompletionListener
+                    }
+                    _isSpeaking.value = false
                     abandonAudioFocus()
                     mainHandler.postDelayed({
                         onSpeechDoneListener?.invoke()
@@ -439,11 +652,15 @@ class AuraVoiceManager(
                     if (mediaPlayer == player) {
                         mediaPlayer = null
                     }
-                    _isSpeaking.value = false
                     try {
                         file.delete()
                     } catch (_: Exception) {}
                     if (currentAudioFile == file) currentAudioFile = null
+                    if (fromQueue && generation == speechGeneration.get()) {
+                        drainNextQueuedSentence()
+                        return@setOnErrorListener true
+                    }
+                    _isSpeaking.value = false
                     abandonAudioFocus()
                     true
                 }
@@ -453,17 +670,27 @@ class AuraVoiceManager(
             mediaPlayer = mp
             currentAudioFile = file
             _isSpeaking.value = true
+            onPlaybackStartedListener?.invoke()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start MediaPlayer for synthesized speech", e)
             try {
                 file.delete()
             } catch (_: Exception) {}
             _isSpeaking.value = false
+            if (fromQueue && generation == speechGeneration.get()) {
+                drainNextQueuedSentence()
+            }
         }
     }
 
-    /** Stops any currently ongoing speech playback immediately. */
+    /** Stops any currently ongoing speech playback and clears queued sentences immediately. */
     fun stopSpeaking() {
+        speechGeneration.incrementAndGet()
+        synchronized(queueLock) {
+            sentenceQueue.clear()
+            queuePlaying = false
+            activeQueueTurnToken = null
+        }
         activeTtsJob?.cancel()
         activeTtsJob = null
         abandonAudioFocus()
@@ -536,138 +763,169 @@ class AuraVoiceManager(
         }
     }
 
-    /**
-     * Activates on-device speech recognition to capture spoken user query.
-     */
+    /** Captures a spoken query through the Android speech service. */
     fun startListening(
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
         onSilenceTimeout: (() -> Unit)? = null,
         onDeviceOnly: Boolean = false,
+        onPartialResult: ((String) -> Unit)? = null,
+        onSpeechEnded: ((Long) -> Unit)? = null,
     ) {
-        mainHandler.post {
-            if (onDeviceOnly && (android.os.Build.VERSION.SDK_INT < 31 ||
-                    !SpeechRecognizer.isOnDeviceRecognitionAvailable(context))) {
+        runOnMain {
+            if (speechClosed) return@runOnMain
+            finishSpeechCapture(SpeechRecognizer::cancel)
+            val request = speechRequest
+            val hasOnDeviceService = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            if (onDeviceOnly && !hasOnDeviceService) {
                 onError("Thiết bị chưa có nhận diện giọng nói ngoại tuyến. Cậu có thể bắt đầu cuộc gọi thông thường.")
-                return@post
+                return@runOnMain
             }
-            if (!onDeviceOnly && !SpeechRecognizer.isRecognitionAvailable(context)) {
+            val useSystemService = !onDeviceOnly && SpeechRecognizer.isRecognitionAvailable(context)
+            if (!useSystemService && !hasOnDeviceService) {
                 onError("Thiết bị không hỗ trợ nhận diện giọng nói (SpeechRecognizer)")
-                return@post
+                return@runOnMain
             }
 
-            stopListening()
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            }
             VoiceCapturePriority.beginForeground(this@AuraVoiceManager)
 
-            try {
-                speechRecognizer = (if (onDeviceOnly && android.os.Build.VERSION.SDK_INT >= 31)
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                    else SpeechRecognizer.createSpeechRecognizer(context)).apply {
-                    setRecognitionListener(object : RecognitionListener {
+            fun startAttempt(attempt: SpeechRecognitionAttempt) {
+                if (speechRequest != request) return
+                try {
+                    val recognizer = if (attempt.onDevice) {
+                        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                        SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                    } else {
+                        SpeechRecognizer.createSpeechRecognizer(context)
+                    }
+                    speechRecognizer = recognizer
+                    var speechStarted = false
+                    fun isCurrent() = speechRequest == request && speechRecognizer === recognizer
+
+                    recognizer.setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
+                            if (!isCurrent()) return
                             _isListening.value = true
                             _rmsDb.value = 0f
+                            _partialTranscript.value = ""
                         }
 
-                        override fun onBeginningOfSpeech() { onSpeechStartedListener?.invoke() }
+                        override fun onBeginningOfSpeech() {
+                            if (!isCurrent()) return
+                            speechStarted = true
+                            onSpeechStartedListener?.invoke()
+                        }
 
                         override fun onRmsChanged(rmsdB: Float) {
-                            _rmsDb.value = rmsdB.coerceAtLeast(0f)
+                            if (isCurrent()) _rmsDb.value = rmsdB.coerceAtLeast(0f)
                         }
 
                         override fun onBufferReceived(buffer: ByteArray?) {}
 
                         override fun onEndOfSpeech() {
+                            if (!isCurrent()) return
+                            speechStarted = true
                             _rmsDb.value = 0f
+                            onSpeechEnded?.invoke(System.nanoTime())
                         }
 
                         override fun onError(error: Int) {
-                            _isListening.value = false
-                            _rmsDb.value = 0f
-                            try {
-                                speechRecognizer?.destroy()
-                            } catch (_: Exception) {}
-                            speechRecognizer = null
-                            VoiceCapturePriority.endForeground(this@AuraVoiceManager)
-                            val errorMsg = mapSpeechError(error)
-                            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                                onSilenceTimeout?.invoke()
+                            if (!isCurrent()) return
+                            val retry = attempt.afterError(error, speechStarted, hasOnDeviceService)
+                            if (retry != null) {
+                                releaseSpeechRecognizer()
+                                Log.i(TAG, "Speech service disconnected before speech. Next attempt: $retry")
+                                mainHandler.postDelayed({ startAttempt(retry) }, 250L)
+                                return
+                            }
+                            finishSpeechCapture()
+                            if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
+                                error == SpeechRecognizer.ERROR_AUDIO
+                            ) {
+                                resetVadRecoverySession()
+                                onVadRecoveryNeededListener?.invoke(error)
+                            }
+                            if (onSilenceTimeout != null && (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                            ) {
+                                onSilenceTimeout()
                             } else {
-                                onError(errorMsg)
+                                onError(mapSpeechError(error))
                             }
                         }
 
                         override fun onResults(results: Bundle?) {
-                            _isListening.value = false
-                            _rmsDb.value = 0f
+                            if (!isCurrent()) return
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val recognized = matches?.firstOrNull()?.trim()
-                            try {
-                                speechRecognizer?.destroy()
-                            } catch (_: Exception) {}
-                            speechRecognizer = null
-                            VoiceCapturePriority.endForeground(this@AuraVoiceManager)
+                            finishSpeechCapture()
                             if (!recognized.isNullOrBlank()) {
                                 onResult(recognized)
+                            } else {
+                                onSilenceTimeout?.invoke() ?: onError(mapSpeechError(SpeechRecognizer.ERROR_NO_MATCH))
                             }
                         }
 
-                        override fun onPartialResults(partialResults: Bundle?) {}
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            if (!isCurrent()) return
+                            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            val partial = matches?.firstOrNull()?.trim().orEmpty()
+                            if (partial.isNotBlank() && partial != _partialTranscript.value) {
+                                speechStarted = true
+                                _partialTranscript.value = partial
+                                onPartialResult?.invoke(partial)
+                            }
+                        }
 
                         override fun onEvent(eventType: Int, params: Bundle?) {}
                     })
+                    recognizer.startListening(intent)
+                } catch (error: RuntimeException) {
+                    if (speechRequest != request) return
+                    Log.w(TAG, "Could not start speech recognition (${error.javaClass.simpleName})")
+                    finishSpeechCapture()
+                    onError("Không khởi động được nhận diện giọng nói. Hãy thử lại.")
                 }
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
-                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                }
-
-                speechRecognizer?.startListening(intent)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start speech recognition", e)
-                _isListening.value = false
-                VoiceCapturePriority.endForeground(this@AuraVoiceManager)
-                onError("Lỗi khởi động micro: ${e.message}")
             }
+
+            startAttempt(if (useSystemService) SpeechRecognitionAttempt.SYSTEM else SpeechRecognitionAttempt.ON_DEVICE)
         }
     }
 
-    /** Stops recording and processes speech input. */
+    /** Stops the capture and invalidates events from its recognizer. */
     fun stopListening() {
-        runOnMain {
-            try {
-                speechRecognizer?.stopListening()
-                speechRecognizer?.destroy()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error stopping speech recognizer", e)
-            } finally {
-                speechRecognizer = null
-                VoiceCapturePriority.endForeground(this@AuraVoiceManager)
-                _isListening.value = false
-                _rmsDb.value = 0f
-            }
-        }
+        runOnMain { finishSpeechCapture(SpeechRecognizer::stopListening) }
     }
 
     /** Cancels listening immediately without processing. */
     fun cancelListening() {
-        runOnMain {
-            try {
-                speechRecognizer?.cancel()
-                speechRecognizer?.destroy()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error cancelling speech recognizer", e)
-            } finally {
-                speechRecognizer = null
-                VoiceCapturePriority.endForeground(this@AuraVoiceManager)
-                _isListening.value = false
-                _rmsDb.value = 0f
-            }
+        runOnMain { finishSpeechCapture(SpeechRecognizer::cancel) }
+    }
+
+    private fun finishSpeechCapture(stop: ((SpeechRecognizer) -> Unit)? = null) {
+        speechRequest++
+        releaseSpeechRecognizer(stop)
+        VoiceCapturePriority.endForeground(this)
+    }
+
+    private fun releaseSpeechRecognizer(stop: ((SpeechRecognizer) -> Unit)? = null) {
+        val recognizer = speechRecognizer
+        speechRecognizer = null
+        _isListening.value = false
+        _rmsDb.value = 0f
+        _partialTranscript.value = ""
+        if (recognizer != null) {
+            runCatching { stop?.invoke(recognizer) }
+            runCatching { recognizer.destroy() }
         }
     }
 
@@ -681,8 +939,108 @@ class AuraVoiceManager(
         SpeechRecognizer.ERROR_NO_MATCH -> "Không nghe rõ câu lệnh"
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Bộ nhận diện đang bận"
         SpeechRecognizer.ERROR_SERVER -> "Lỗi từ máy chủ nhận diện"
+        SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "Dịch vụ nhận diện giọng nói đã ngắt. Hãy bấm micro để kết nối lại."
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+            "Bộ nhận diện chưa có tiếng Việt. Hãy kiểm tra ngôn ngữ nhận diện trong cài đặt Android."
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Không nhận thấy giọng nói"
         else -> "Lỗi nhận diện giọng nói (Mã $errorCode)"
+    }
+
+    // ------------------------------------------------------------------
+    // JNI VAD & Bounded PCM16 Recovery (rust/mobile-rs S5.3)
+    // ------------------------------------------------------------------
+
+    fun isUsingNativeVad(): Boolean = VoiceNativeBridge.isNativeLoaded
+
+    fun startVadRecoverySession(
+        thresholdDb: Float = -38.0f,
+        onsetFrames: Int = 2,
+        hangoverFrames: Int = 8,
+        ringCapacitySamples: Int = 32_000,
+    ): Boolean {
+        synchronized(vadRecoveryLock) {
+            if (vadSessionHandle != 0L) {
+                VoiceNativeBridge.destroyVadSession(vadSessionHandle)
+                vadSessionHandle = 0L
+            }
+            if (pcmRingHandle != 0L) {
+                VoiceNativeBridge.destroyPcmRingBuffer(pcmRingHandle)
+                pcmRingHandle = 0L
+            }
+            vadRingCapacitySamples = ringCapacitySamples.coerceAtLeast(160)
+            vadSessionHandle = VoiceNativeBridge.createVadSession(thresholdDb, onsetFrames, hangoverFrames)
+            pcmRingHandle = VoiceNativeBridge.createPcmRingBuffer(vadRingCapacitySamples)
+            _vadSpeechActive.value = false
+            _vadRecoveryActive.value = vadSessionHandle != 0L && pcmRingHandle != 0L
+            return _vadRecoveryActive.value
+        }
+    }
+
+    fun processRecoveryPcmFrame(pcm16LeBytes: ByteArray): VoiceNativeBridge.VadFrameResult {
+        val (vadHandle, ringHandle) = synchronized(vadRecoveryLock) {
+            if (vadSessionHandle == 0L || pcmRingHandle == 0L) {
+                startVadRecoverySession(ringCapacitySamples = vadRingCapacitySamples)
+            }
+            vadSessionHandle to pcmRingHandle
+        }
+
+        if (ringHandle != 0L && pcm16LeBytes.isNotEmpty()) {
+            VoiceNativeBridge.writePcmRingBuffer(ringHandle, pcm16LeBytes)
+        }
+        val result = if (vadHandle != 0L) {
+            VoiceNativeBridge.processVadFrame(vadHandle, pcm16LeBytes)
+        } else {
+            VoiceNativeBridge.classifyFrameVad(pcm16LeBytes)
+        }
+
+        _vadSpeechActive.value = result.isSpeech
+        _rmsDb.value = ((result.rmsDb + 96.0f) / 4.8f).coerceIn(0f, 20f)
+
+        if (result.speechStarted) {
+            onSpeechStartedListener?.invoke()
+        }
+        if (result.speechEnded) {
+            val captured = if (ringHandle != 0L) {
+                VoiceNativeBridge.readPcmRingBuffer(ringHandle, vadRingCapacitySamples)
+            } else {
+                ByteArray(0)
+            }
+            onVadSpeechEndedListener?.invoke(captured)
+        }
+        return result
+    }
+
+    fun drainRecoveryAudio(maxSamples: Int = vadRingCapacitySamples): ByteArray {
+        val ringHandle = synchronized(vadRecoveryLock) { pcmRingHandle }
+        return if (ringHandle != 0L) VoiceNativeBridge.readPcmRingBuffer(ringHandle, maxSamples) else ByteArray(0)
+    }
+
+    fun availableRecoverySamples(): Int {
+        val ringHandle = synchronized(vadRecoveryLock) { pcmRingHandle }
+        return if (ringHandle != 0L) VoiceNativeBridge.availablePcmRingBuffer(ringHandle) else 0
+    }
+
+    fun resetVadRecoverySession() {
+        synchronized(vadRecoveryLock) {
+            if (vadSessionHandle != 0L) VoiceNativeBridge.resetVadSession(vadSessionHandle)
+            if (pcmRingHandle != 0L) VoiceNativeBridge.clearPcmRingBuffer(pcmRingHandle)
+            _vadSpeechActive.value = false
+        }
+    }
+
+    fun stopVadRecoverySession() {
+        synchronized(vadRecoveryLock) {
+            if (vadSessionHandle != 0L) {
+                VoiceNativeBridge.destroyVadSession(vadSessionHandle)
+                vadSessionHandle = 0L
+            }
+            if (pcmRingHandle != 0L) {
+                VoiceNativeBridge.destroyPcmRingBuffer(pcmRingHandle)
+                pcmRingHandle = 0L
+            }
+            _vadSpeechActive.value = false
+            _vadRecoveryActive.value = false
+        }
     }
 
     fun destroy() {
@@ -694,8 +1052,14 @@ class AuraVoiceManager(
         }
         onSpeechDoneListener = null
         onSpeechStartedListener = null
+        onVadSpeechEndedListener = null
+        onVadRecoveryNeededListener = null
+        stopVadRecoverySession()
         stopSpeaking()
-        stopListening()
+        runOnMain {
+            speechClosed = true
+            finishSpeechCapture(SpeechRecognizer::cancel)
+        }
         voiceScope.cancel()
         try {
             tts?.shutdown()

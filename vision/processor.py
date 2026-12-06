@@ -6,12 +6,13 @@ Turns a raw observation into one sentence a language model can use.
 The cheapest processor reads the foreground window title, because that
 single string is the cheapest honest answer to "what is the user doing"
 - no pixels, no OCR, no model, no privacy surprise. Pixel processors
-live beside it (`OllamaVisionProcessor`, `CloudVisionProcessor`) and
-implement the same `describe()` method; `ProcessorChain` puts one in
-front of the other so a description degrades to the title rather than
-disappearing when the image model cannot answer.
+live beside it (`CloudVisionProcessor`) and implement the same
+`describe()` method; `ProcessorChain` puts one in front of the other so
+a description degrades to the title rather than disappearing when the
+image model cannot answer.
 """
 
+import functools
 import os
 import re
 from typing import Protocol, runtime_checkable
@@ -100,6 +101,7 @@ LANGUAGES = {
 
 
 FILENAME = re.compile(r"[\w\-. ]+\.[A-Za-z0-9]{1,6}")
+_SPLIT_PATTERN = re.compile(r"\s+[-–—]\s+")
 
 
 class WindowTitleProcessor:
@@ -126,11 +128,16 @@ class WindowTitleProcessor:
         if not title:
             return ""
 
-        subject, app = self._split(title)
+        return self._describe_cached(title)
+
+    @classmethod
+    @functools.lru_cache(maxsize=256)
+    def _describe_cached(cls, title: str) -> str:
+        subject, app = cls._split(title)
 
         app_key = app.lower()
 
-        description = self._describe_app(app, app_key, subject)
+        description = cls._describe_app(app, app_key, subject)
 
         return description[:MAX_DESCRIPTION]
 
@@ -147,7 +154,7 @@ class WindowTitleProcessor:
 
         parts = [
             part.strip()
-            for part in re.split(r"\s+[-–—]\s+", title)
+            for part in _SPLIT_PATTERN.split(title)
             if part.strip()
         ]
 
@@ -156,37 +163,39 @@ class WindowTitleProcessor:
 
         return parts[0], parts[-1]
 
-    def _describe_app(self, app: str, app_key: str, subject: str) -> str:
+    @classmethod
+    def _describe_app(cls, app: str, app_key: str, subject: str) -> str:
 
-        if self._matches(app_key, EDITORS):
-            return self._describe_editing(app, subject)
+        if cls._matches(app_key, EDITORS):
+            return cls._describe_editing(app, subject)
 
-        if self._matches(app_key, BROWSERS):
-            return self._with_subject(
+        if cls._matches(app_key, BROWSERS):
+            return cls._with_subject(
                 f"User is browsing the web in {app}", subject, "page"
             )
 
-        if self._matches(app_key, TERMINALS):
+        if cls._matches(app_key, TERMINALS):
             return f"User is working in a terminal ({app})"
 
-        if self._matches(app_key, CHAT):
+        if cls._matches(app_key, CHAT):
             return f"User is chatting in {app}"
 
-        if self._matches(app_key, MEDIA):
-            return self._with_subject(
+        if cls._matches(app_key, MEDIA):
+            return cls._with_subject(
                 f"User is using {app}", subject, "playing"
             )
 
-        return self._with_subject(f"User is using {app}", subject, "on")
+        return cls._with_subject(f"User is using {app}", subject, "on")
 
     @staticmethod
     def _matches(app_key: str, names) -> bool:
 
         return any(name in app_key for name in names)
 
-    def _describe_editing(self, app: str, subject: str) -> str:
+    @classmethod
+    def _describe_editing(cls, app: str, subject: str) -> str:
 
-        filename = self._filename(subject)
+        filename = cls._filename(subject)
 
         if filename:
 
@@ -248,14 +257,10 @@ class ProcessorChain:
     """
     Ask each processor in turn; the first real description wins.
 
-    Two ways a processor can decline, and both advance the chain,
-    because the bundled implementations genuinely use both.
-    `OllamaVisionProcessor` returns "" for every failure it has - dead
-    daemon, HTTP error, model not pulled, unencodable frame - while
-    `CloudVisionProcessor` raises `ProviderUnavailableError`. A chain
-    that caught only one of those would fall through for one backend and
-    go silent for the other, which is this phase's bug reintroduced one
-    layer up.
+    Two ways a processor can decline, and both advance the chain.
+    A processor may return "" for failures or unencodable frames, or
+    `CloudVisionProcessor` may raise `ProviderUnavailableError`. A chain
+    catches both and falls through cleanly to the next processor.
 
     Deliberately not a `FallbackProvider`. That class is the same shape
     for text providers, and reusing it would mean `vision/` importing

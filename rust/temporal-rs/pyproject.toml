@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "temporal-rs"
+requires-python = ">=3.9"
+dynamic = ["version"]
+
+[tool.maturin]
+bindings = "pyo3"
+features = ["pyo3/extension-module"]
+python-source = "python"
+module-name = "temporal_rs._native"

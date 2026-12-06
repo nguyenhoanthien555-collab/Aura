@@ -130,6 +130,9 @@ class AvatarController:
         self._on_state(self.machine.state)
 
         try:
+            bind = getattr(self.renderer, "bind_expression_source", None)
+            if callable(bind):
+                bind(self.expressions)
             self.renderer.show()
         except Exception as error:
             logger.debug("Avatar show failed: %s", error)
@@ -210,6 +213,15 @@ class AvatarController:
             "blink", bool(getattr(event, "double", False)), what="blink"
         )
 
+    def on_audio_amplitude(self, amplitude: float) -> None:
+        """
+        Notify renderer of audio speech amplitude [0.0, 1.0] for mouth-flap animation.
+        Optional by absence: ignored if renderer does not support set_mouth_open or set_amplitude.
+        """
+        amp = max(0.0, min(1.0, float(amplitude)))
+        self._offer("set_mouth_open", amp, what="mouth_open")
+        self._offer("set_amplitude", amp, what="amplitude")
+
     def _play(self, motion: str, loop: bool = False) -> None:
 
         if not motion:
@@ -271,6 +283,18 @@ def create_renderer(
 
     if not enabled:
         return NullRenderer()
+
+    if options.get("backend") == "warudo_vmc":
+        try:
+            from avatar.warudo import WarudoVmcRenderer
+            from yuna_voice_rs import VmcExpressionOutput
+
+            return WarudoVmcRenderer(VmcExpressionOutput(
+                options.get("vmc_port", 39539), options.get("vmc_expressions") or {},
+            ))
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError, OverflowError) as error:
+            logger.warning("Warudo VMC renderer unavailable (%s)", type(error).__name__)
+            return NullRenderer()
 
     from avatar.window import is_display_available
 

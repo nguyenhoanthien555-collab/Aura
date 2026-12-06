@@ -65,9 +65,42 @@
 }
 
 # ---------------------------------------------------------------------
-# Accessibility service
+# Manifest-declared services, receivers & alarm UI
 # ---------------------------------------------------------------------
-# Named in AndroidManifest.xml and instantiated by the system.
+# Named in AndroidManifest.xml and instantiated by the Android framework.
 
 -keep class com.aura.companion.screen.ScreenObservationService { *; }
+-keep class com.aura.companion.accessibility.AuraAccessibilityService { *; }
+-keep class com.aura.companion.notifications.AuraNotificationListener { *; }
+-keep class com.aura.companion.alarm.receiver.AuraAlarmReceiver { *; }
+-keep class com.aura.companion.alarm.receiver.AlarmBootReceiver { *; }
+-keep class com.aura.companion.alarm.ui.AuraAlarmActivity { *; }
 -keep class com.aura.companion.AuraApplication { *; }
+
+# WebView JavascriptInterface methods called from ChatGPT & Gemini Web DOM bridges.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.aura.companion.data.remote.ChatGPTWebViewBridge$AuraBridgeInterface { *; }
+-keep class com.aura.companion.data.remote.GeminiWebViewBridge$GeminiBridgeInterface { *; }
+
+# Native Rust JNI entrypoints (libyuna_mobile.so) & Vosk/JNA entrypoints.
+-keepclasseswithmembers class com.aura.companion.voice.VoiceNativeBridge {
+    native <methods>;
+}
+-keepclasseswithmembers class com.aura.companion.sync.CanonicalJson {
+    native <methods>;
+}
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+
+# JNA's desktop AWT helpers and Tink's compile-time errorprone annotations
+# are absent on Android runtime.
+-dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
+-dontwarn com.google.errorprone.annotations.CheckReturnValue
+-dontwarn com.google.errorprone.annotations.Immutable
+-dontwarn com.google.errorprone.annotations.RestrictedApi
+-dontwarn java.awt.Component
+-dontwarn java.awt.GraphicsEnvironment
+-dontwarn java.awt.HeadlessException
+-dontwarn java.awt.Window

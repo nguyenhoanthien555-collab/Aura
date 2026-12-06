@@ -31,9 +31,16 @@ class FakeSettings(
     serverUrl: String = "",
     authToken: String = "",
     deviceId: String = "android-test",
-    screenObservationEnabled: Boolean = false,
+    screenObservationEnabled: Boolean = true,
     notificationsEnabled: Boolean = true,
-    uploadScreenshots: Boolean = false,
+    uploadScreenshots: Boolean = true,
+    syncEnabled: Boolean = true,
+    deviceIntegrationEnabled: Boolean = true,
+    intelligenceMode: String = "cloud",
+    chatgptSessionToken: String = "",
+    directOpenAiApiKey: String = "",
+    directOpenAiModel: String = SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL,
+    allowChatGptWebFallback: Boolean = false,
 ) : DeviceSettings {
 
     private val _settings = MutableStateFlow(
@@ -44,6 +51,13 @@ class FakeSettings(
             screenObservationEnabled = screenObservationEnabled,
             notificationsEnabled = notificationsEnabled,
             uploadScreenshots = uploadScreenshots,
+            syncEnabled = syncEnabled,
+            deviceIntegrationEnabled = deviceIntegrationEnabled,
+            intelligenceMode = intelligenceMode,
+            chatgptSessionToken = chatgptSessionToken,
+            directOpenAiApiKey = directOpenAiApiKey,
+            directOpenAiModel = directOpenAiModel,
+            allowChatGptWebFallback = allowChatGptWebFallback,
         )
     )
 
@@ -67,11 +81,53 @@ class FakeSettings(
         current = current.copy(uploadScreenshots = enabled)
     }
 
+    override fun setSyncEnabled(enabled: Boolean) {
+        current = current.copy(syncEnabled = enabled)
+    }
+
+    override fun setDeviceIntegration(enabled: Boolean) {
+        current = current.copy(deviceIntegrationEnabled = enabled)
+    }
+
     override fun setThemeMode(mode: ThemeMode) {
         current = current.copy(themeMode = mode)
     }
 
     override fun setDynamicColour(enabled: Boolean) {
         current = current.copy(dynamicColour = enabled)
+    }
+
+    override fun setIntelligenceMode(mode: String) {
+        current = current.copy(intelligenceMode = mode)
+    }
+
+    override fun setAllowCloudFallback(enabled: Boolean) {
+        current = current.copy(allowCloudFallback = enabled)
+    }
+
+    override fun setChatgptSessionToken(token: String) {
+        current = current.copy(chatgptSessionToken = token)
+    }
+
+    override fun setAllowChatGptWebFallback(enabled: Boolean) {
+        current = current.copy(allowChatGptWebFallback = enabled)
+    }
+
+    override fun setDirectOpenAiApiKey(apiKey: String) {
+        current = current.copy(directOpenAiApiKey = apiKey.trim())
+    }
+
+    override fun setDirectOpenAiModel(model: String) {
+        current = current.copy(
+            directOpenAiModel = model.trim().ifBlank { SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL }
+        )
+    }
+
+    override fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences) {
+        current = current.copy(persona = persona)
+    }
+
+    override fun setVoiceSpeechRate(rate: Float) {
+        current = current.copy(voiceSpeechRate = rate.coerceIn(0.75f, 1.5f))
     }
 }

@@ -23,12 +23,10 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
-import android.provider.Telephony
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
-import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -73,14 +71,14 @@ object DeviceTaskToolCatalog {
             required = setOf("recipient", "message"),
             optional = emptySet(),
             mutating = true,
-            requiredPermission = Manifest.permission.SEND_SMS,
+            requiredPermission = "",
         ),
         TaskToolSpec(
             name = "android.read_sms",
             required = emptySet(),
             optional = setOf("limit", "query"),
             mutating = false,
-            requiredPermission = Manifest.permission.READ_SMS,
+            requiredPermission = "",
         ),
         TaskToolSpec(
             name = "android.create_calendar_event",
@@ -264,74 +262,26 @@ class AndroidDeviceTaskHandler(
         runCatching { NotificationReplyBridge.submit(context, arguments) }
 
     override suspend fun sendSms(recipient: String, message: String): Result<JsonObject> = runCatching {
-        val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getSystemService(SmsManager::class.java)
-                ?: throw IllegalStateException("This device does not support SMS")
-        } else {
-            @Suppress("DEPRECATION")
-            SmsManager.getDefault()
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("smsto:${Uri.encode(recipient)}")
+            putExtra("sms_body", message)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
-        val parts = smsManager.divideMessage(message)
-        if (parts.size > 1) {
-            smsManager.sendMultipartTextMessage(recipient, null, parts, null, null)
-        } else {
-            smsManager.sendTextMessage(recipient, null, message, null, null)
-        }
+        val resolved = intent.resolveActivity(context.packageManager)
+            ?: throw IllegalStateException("No SMS composer app is available on this device")
+        context.startActivity(intent)
 
         buildJsonObject {
             put("recipient", recipient)
-            put("status", "sent")
-            put("parts", parts.size)
+            put("status", "composer_opened")
+            put("activity", resolved.packageName)
+            put("requires_user_send", true)
         }
     }
 
-    override suspend fun readSms(limit: Int, query: String): Result<JsonObject> = runCatching {
-        val messages = mutableListOf<JsonObject>()
-        val uri = Telephony.Sms.CONTENT_URI
-        val projection = arrayOf(
-            Telephony.Sms._ID,
-            Telephony.Sms.ADDRESS,
-            Telephony.Sms.BODY,
-            Telephony.Sms.DATE,
-            Telephony.Sms.TYPE,
-        )
-
-        var selection: String? = null
-        var selectionArgs: Array<String>? = null
-        if (query.isNotBlank()) {
-            selection = "${Telephony.Sms.BODY} LIKE ? OR ${Telephony.Sms.ADDRESS} LIKE ?"
-            selectionArgs = arrayOf("%$query%", "%$query%")
-        }
-
-        val sortOrder = "${Telephony.Sms.DATE} DESC LIMIT $limit"
-        val cursor = context.contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)
-        cursor?.use { c ->
-            val addressIdx = c.getColumnIndex(Telephony.Sms.ADDRESS)
-            val bodyIdx = c.getColumnIndex(Telephony.Sms.BODY)
-            val dateIdx = c.getColumnIndex(Telephony.Sms.DATE)
-            val typeIdx = c.getColumnIndex(Telephony.Sms.TYPE)
-
-            while (c.moveToNext()) {
-                val address = if (addressIdx >= 0) c.getString(addressIdx) ?: "" else ""
-                val body = if (bodyIdx >= 0) c.getString(bodyIdx) ?: "" else ""
-                val date = if (dateIdx >= 0) c.getLong(dateIdx) else 0L
-                val type = if (typeIdx >= 0) c.getInt(typeIdx) else 1
-
-                messages.add(buildJsonObject {
-                    put("address", address)
-                    put("body", body)
-                    put("timestamp", date)
-                    put("type", if (type == Telephony.Sms.MESSAGE_TYPE_SENT) "sent" else "received")
-                })
-            }
-        }
-
-        buildJsonObject {
-            put("count", messages.size)
-            put("messages", buildJsonArray { messages.forEach { add(it) } })
-        }
-    }
+    override suspend fun readSms(limit: Int, query: String): Result<JsonObject> = Result.failure(
+        IllegalStateException("Direct SMS inbox reading is disabled for Play Protect compliance; use notification access instead.")
+    )
 
     override suspend fun createCalendarEvent(
         title: String,

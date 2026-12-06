@@ -1,0 +1,898 @@
+use std::{
+    convert::Infallible,
+    path::{Component, Path as FsPath, PathBuf},
+    sync::{Arc, RwLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use async_stream::stream;
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+};
+use futures_util::Stream;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, RwLock as AsyncRwLock, broadcast::error::RecvError};
+use yuna_agent::{
+    autonomy_dial::{AutonomyLevel, KillSignal, KillSwitch},
+    policy::ToolPolicy,
+};
+use yuna_autonomy::{
+    arbiter::{AttentionArbiter, Impulse, ImpulsePriority, PushOutcome, SuppressionWindow},
+    inner_mind::{
+        InnerMindConfig, InnerMindEngine, InnerMindError, InnerMindEvent, MindContextSnapshot,
+        MindThinkInput, MindThinker, ThinkFuture, TickOutcome,
+    },
+};
+use yuna_memory::{
+    core_blocks::{CoreMemoryError, CoreMemoryStore},
+    diary::DiaryStore,
+    graph::TemporalGraphStore,
+};
+
+use crate::{Transport, unauthorized};
+
+const DEFAULT_STUDIO_DIR: &str = "web-studio/dist";
+
+fn default_vrm_path() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("YUNA_VRM_PATH") {
+        let candidate = PathBuf::from(explicit);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let candidates = [
+        r"D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm",
+        "../YUNA-VTuber/avatar/assets/aura_v0/yuna.vrm",
+        "avatar/yuna.vrm",
+    ];
+    candidates
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+}
+
+/// Shared Rust-native inner mind, autonomy dial, and memory/studio hub state.
+pub struct MindHub {
+    engine: Mutex<InnerMindEngine>,
+    kill_switch: KillSwitch,
+    autonomy_level: RwLock<AutonomyLevel>,
+    last_event: AsyncRwLock<Option<InnerMindEvent>>,
+    core_blocks: AsyncRwLock<Option<Arc<CoreMemoryStore>>>,
+    graph: AsyncRwLock<Option<Arc<TemporalGraphStore>>>,
+    diary: AsyncRwLock<Option<Arc<DiaryStore>>>,
+    studio_dir: RwLock<PathBuf>,
+    vrm_path: RwLock<Option<PathBuf>>,
+}
+
+impl MindHub {
+    pub fn new(initial_level: AutonomyLevel) -> Self {
+        let kill_switch = KillSwitch::new();
+        let config = InnerMindConfig {
+            autonomy_level: initial_level,
+            ..InnerMindConfig::default()
+        };
+        let arbiter = AttentionArbiter::new(128, SuppressionWindow::default());
+        let engine = InnerMindEngine::new(
+            config,
+            arbiter,
+            kill_switch.clone(),
+            ToolPolicy::default(),
+        );
+        let studio_dir = std::env::var_os("YUNA_STUDIO_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_STUDIO_DIR));
+
+        Self {
+            engine: Mutex::new(engine),
+            kill_switch,
+            autonomy_level: RwLock::new(initial_level),
+            last_event: AsyncRwLock::new(None),
+            core_blocks: AsyncRwLock::new(None),
+            graph: AsyncRwLock::new(None),
+            diary: AsyncRwLock::new(None),
+            studio_dir: RwLock::new(studio_dir),
+            vrm_path: RwLock::new(default_vrm_path()),
+        }
+    }
+
+    pub fn kill_switch(&self) -> KillSwitch {
+        self.kill_switch.clone()
+    }
+
+    pub fn autonomy_level(&self) -> AutonomyLevel {
+        *self.autonomy_level.read().expect("autonomy lock")
+    }
+
+    pub async fn set_autonomy_level(&self, level: AutonomyLevel) {
+        *self.autonomy_level.write().expect("autonomy lock") = level;
+        let mut engine = self.engine.lock().await;
+        engine.set_autonomy_level(level);
+    }
+
+    pub async fn set_core_blocks(&self, store: Arc<CoreMemoryStore>) {
+        *self.core_blocks.write().await = Some(store);
+    }
+
+    pub async fn core_blocks_store(&self) -> Option<Arc<CoreMemoryStore>> {
+        self.core_blocks.read().await.clone()
+    }
+
+    pub async fn set_graph(&self, store: Arc<TemporalGraphStore>) {
+        *self.graph.write().await = Some(store);
+    }
+
+    pub async fn set_diary(&self, store: Arc<DiaryStore>) {
+        *self.diary.write().await = Some(store);
+    }
+
+    pub fn set_studio_dir(&self, path: PathBuf) {
+        *self.studio_dir.write().expect("studio_dir lock") = path;
+    }
+
+    pub fn studio_dir(&self) -> PathBuf {
+        self.studio_dir.read().expect("studio_dir lock").clone()
+    }
+
+    pub fn set_vrm_path(&self, path: Option<PathBuf>) {
+        *self.vrm_path.write().expect("vrm_path lock") = path;
+    }
+
+    pub fn vrm_path(&self) -> Option<PathBuf> {
+        self.vrm_path.read().expect("vrm_path lock").clone()
+    }
+
+    pub async fn submit_impulse(&self, impulse: Impulse) -> PushOutcome {
+        let mut engine = self.engine.lock().await;
+        engine.arbiter_mut().submit(impulse)
+    }
+
+    pub async fn step_tick(
+        &self,
+        ctx: MindContextSnapshot,
+        thinker: &dyn MindThinker,
+    ) -> Result<TickOutcome, InnerMindError> {
+        let mut engine = self.engine.lock().await;
+        let outcome = engine.step_once(ctx.clone(), thinker).await?;
+        let event = InnerMindEvent {
+            tick_index: engine.tick_count(),
+            now_ms: ctx.now_ms,
+            outcome: outcome.clone(),
+            affect: *engine.affect(),
+            mood: engine.affect().mood(),
+            autonomy_level: engine.autonomy_level(),
+        };
+        drop(engine);
+        *self.last_event.write().await = Some(event);
+        Ok(outcome)
+    }
+
+    pub async fn snapshot(&self) -> MindSnapshotPayload {
+        let (rx_snapshot, affect, mood, tick_count, autonomy_level, pending_impulses, in_focus, in_voice) = {
+            let engine = self.engine.lock().await;
+            (
+                engine.kill_switch().snapshot(),
+                *engine.affect(),
+                engine.affect().mood(),
+                engine.tick_count(),
+                engine.autonomy_level(),
+                engine.arbiter().queue.len(),
+                engine.arbiter().window.in_focus_mode,
+                engine.arbiter().window.in_voice_call,
+            )
+        };
+        let last_event = self.last_event.read().await.clone();
+        let has_core_blocks = self.core_blocks.read().await.is_some();
+        let has_graph = self.graph.read().await.is_some();
+        let has_diary = self.diary.read().await.is_some();
+
+        MindSnapshotPayload {
+            autonomy_level,
+            kill_switch: rx_snapshot,
+            affect,
+            mood: mood.as_str().to_owned(),
+            tick_count,
+            pending_impulses,
+            in_focus_mode: in_focus,
+            in_voice_call: in_voice,
+            last_event,
+            stores: StoreAvailability {
+                core_blocks: has_core_blocks,
+                graph: has_graph,
+                diary: has_diary,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StoreAvailability {
+    pub core_blocks: bool,
+    pub graph: bool,
+    pub diary: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MindSnapshotPayload {
+    pub autonomy_level: AutonomyLevel,
+    pub kill_switch: KillSignal,
+    pub affect: yuna_brain::emotion_pad::AffectState,
+    pub mood: String,
+    pub tick_count: u64,
+    pub pending_impulses: usize,
+    pub in_focus_mode: bool,
+    pub in_voice_call: bool,
+    pub last_event: Option<InnerMindEvent>,
+    pub stores: StoreAvailability,
+}
+
+/// Deterministic offline-capable Tier-1 thinker for manual ticks and heartbeats.
+struct DeterministicMindThinker;
+
+impl MindThinker for DeterministicMindThinker {
+    fn think<'a>(&'a self, input: &'a MindThinkInput) -> ThinkFuture<'a> {
+        Box::pin(async move {
+            let (intent, spoken_text, thought, delta) = if let Some(ref impulse) = input.impulse {
+                let should_speak = !matches!(input.autonomy_level, AutonomyLevel::L0 | AutonomyLevel::L1);
+                if should_speak {
+                    (
+                        "speak",
+                        Some(format!("Mình vừa chú ý tới: {}", impulse.summary)),
+                        format!("Noticed {} impulse: {}", impulse.kind, impulse.summary),
+                        (0.04, 0.08, 0.02),
+                    )
+                } else {
+                    (
+                        "reflect",
+                        None,
+                        format!(
+                            "Observing {} impulse ({}); staying quiet at {}.",
+                            impulse.kind,
+                            impulse.summary,
+                            input.autonomy_level.as_str()
+                        ),
+                        (0.01, 0.03, 0.0),
+                    )
+                }
+            } else {
+                let thought = if let Some(note) = &input.context.recent_context_note {
+                    format!("Reflecting quietly on context: {note}")
+                } else {
+                    format!(
+                        "Inner check-in #{} (mood={}, boredom={:.2}, curiosity={:.2}).",
+                        input.tick_index,
+                        input.mood.as_str(),
+                        input.affect.drives.boredom,
+                        input.affect.drives.curiosity
+                    )
+                };
+                ("reflect", None, thought, (0.01, 0.0, 0.01))
+            };
+
+            let payload = json!({
+                "inner_thought": thought,
+                "pad_delta": {
+                    "pleasure": delta.0,
+                    "arousal": delta.1,
+                    "dominance": delta.2
+                },
+                "intent": intent,
+                "spoken_text": spoken_text,
+                "tool_request": Value::Null,
+            });
+            Ok(payload.to_string())
+        })
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct StreamQuery {
+    token: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct MindTickRequest {
+    now_ms: Option<i64>,
+    #[serde(default)]
+    screen_delta: f64,
+    #[serde(default)]
+    audio_activity: f64,
+    active_goal: Option<String>,
+    recent_context_note: Option<String>,
+    in_focus_mode: Option<bool>,
+    in_voice_call: Option<bool>,
+    impulse_summary: Option<String>,
+    impulse_kind: Option<String>,
+    impulse_priority: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AutonomyLevelRequest {
+    level: String,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct KillSwitchRequest {
+    active: Option<bool>,
+    triggered: Option<bool>,
+    action: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct CoreBlockUpdateRequest {
+    append: Option<String>,
+    old_text: Option<String>,
+    new_text: Option<String>,
+    content: Option<String>,
+    description: Option<String>,
+    char_limit: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct GraphQuery {
+    entities: Option<String>,
+    valid_at: Option<String>,
+    known_at: Option<String>,
+    history_source: Option<String>,
+    history_relation: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct DiaryQuery {
+    limit: Option<u32>,
+    digest_limit: Option<u32>,
+    seed_limit: Option<u32>,
+}
+
+fn unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub(crate) async fn get_mind_state(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    Json(state.mind.snapshot().await).into_response()
+}
+
+pub(crate) async fn mind_stream(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Query(query): Query<StreamQuery>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, query.token.as_deref()) {
+        return unauthorized(reason);
+    }
+
+    let mut rx = {
+        let engine = state.mind.engine.lock().await;
+        engine.subscribe_events()
+    };
+    let initial = state.mind.snapshot().await;
+
+    let sse_stream: std::pin::Pin<
+        Box<dyn Stream<Item = Result<Event, Infallible>> + Send>,
+    > = Box::pin(stream! {
+        if let Ok(event) = Event::default().event("snapshot").json_data(&initial) {
+            yield Ok(event);
+        }
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if let Ok(event) = Event::default().event("mind_event").json_data(&ev) {
+                        yield Ok(event);
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+
+    Sse::new(sse_stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("heartbeat"))
+        .into_response()
+}
+
+pub(crate) async fn trigger_mind_tick(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    payload: Option<Json<MindTickRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let body = payload.map(|Json(v)| v).unwrap_or_default();
+    let now_ms = body.now_ms.unwrap_or_else(unix_ms);
+
+    if let Some(summary) = body.impulse_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let priority = body
+            .impulse_priority
+            .as_deref()
+            .and_then(ImpulsePriority::parse)
+            .unwrap_or(ImpulsePriority::Normal);
+        let kind = body
+            .impulse_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("studio_stimulus");
+        let impulse = Impulse::new(kind, "api", priority, summary, now_ms);
+        state.mind.submit_impulse(impulse).await;
+    }
+
+    let ctx = MindContextSnapshot {
+        now_ms,
+        screen_delta: body.screen_delta,
+        audio_activity: body.audio_activity,
+        active_goal: body.active_goal,
+        recent_context_note: body.recent_context_note,
+        in_focus_mode: body.in_focus_mode,
+        in_voice_call: body.in_voice_call,
+    };
+
+    let thinker = DeterministicMindThinker;
+    match state.mind.step_tick(ctx, &thinker).await {
+        Ok(outcome) => {
+            let snapshot = state.mind.snapshot().await;
+            Json(json!({
+                "outcome": outcome,
+                "state": snapshot,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "mind_tick_failed",
+                "message": err.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+fn autonomy_label(level: AutonomyLevel) -> &'static str {
+    match level {
+        AutonomyLevel::L0 => "Observe only (no proactive speech or autonomous tools)",
+        AutonomyLevel::L1 => "Proactive speech + safe read-only tools",
+        AutonomyLevel::L2 => "Co-pilot (proposes sensitive tools with confirmation)",
+        AutonomyLevel::L3 => "Trusted workflow (auto-executes allowlisted safe/sensitive tools)",
+        AutonomyLevel::L4 => "Full companion mode (autonomous within policy & kill-switch)",
+    }
+}
+
+pub(crate) async fn set_autonomy_level(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<AutonomyLevelRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(level) = AutonomyLevel::parse(&body.level) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_autonomy_level",
+                "message": "autonomy level must be one of L0, L1, L2, L3, L4",
+            })),
+        )
+            .into_response();
+    };
+    state.mind.set_autonomy_level(level).await;
+    Json(json!({
+        "autonomy_level": level.as_str(),
+        "label": autonomy_label(level),
+    }))
+    .into_response()
+}
+
+pub(crate) async fn kill_switch_control(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    payload: Option<Json<KillSwitchRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let body = payload.map(|Json(v)| v).unwrap_or_default();
+    let requested = body.active.or(body.triggered);
+    let should_reset = body
+        .action
+        .as_deref()
+        .is_some_and(|a| a.eq_ignore_ascii_case("reset"))
+        || requested == Some(false);
+
+    if should_reset {
+        state.mind.kill_switch.reset();
+    } else {
+        let reason = body
+            .reason
+            .unwrap_or_else(|| "api_panic_kill".to_owned());
+        state.mind.kill_switch.trigger(reason);
+    }
+
+    Json(json!({
+        "kill_switch": state.mind.kill_switch.snapshot(),
+    }))
+    .into_response()
+}
+
+pub(crate) async fn get_core_blocks(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let guard = state.mind.core_blocks.read().await;
+    let Some(store) = guard.as_ref() else {
+        return Json(json!({
+            "enabled": false,
+            "blocks": [],
+        }))
+        .into_response();
+    };
+    match store.list_blocks().await {
+        Ok(blocks) => Json(json!({
+            "enabled": true,
+            "blocks": blocks,
+        }))
+        .into_response(),
+        Err(err) => core_memory_error_response(err),
+    }
+}
+
+pub(crate) async fn update_core_block(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<CoreBlockUpdateRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let guard = state.mind.core_blocks.read().await;
+    let Some(store) = guard.as_ref().cloned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "core_memory_unavailable",
+                "message": "core memory store is not configured",
+            })),
+        )
+            .into_response();
+    };
+    drop(guard);
+
+    let updated_at = unix_ms().to_string();
+    let res = if let (Some(old_text), Some(new_text)) = (body.old_text.as_deref(), body.new_text.as_deref()) {
+        store.replace(&key, old_text, new_text, &updated_at).await
+    } else if let Some(addition) = body.append.as_deref() {
+        store.append(&key, addition, &updated_at).await
+    } else if let Some(content) = body.content.as_deref() {
+        if body.description.is_some() || body.char_limit.is_some() {
+            let desc = body.description.as_deref().unwrap_or("");
+            let limit = body.char_limit.unwrap_or(2000);
+            if let Err(err) = store.ensure_block(&key, desc, limit).await {
+                return core_memory_error_response(err);
+            }
+        }
+        store.set_content(&key, content, &updated_at).await
+    } else if let Some(limit) = body.char_limit {
+        store.set_budget(&key, limit).await
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "missing_edit_operation",
+                "message": "provide content, append, old_text+new_text, or char_limit",
+            })),
+        )
+            .into_response();
+    };
+
+    match res {
+        Ok(block) => Json(json!({ "block": block })).into_response(),
+        Err(err) => core_memory_error_response(err),
+    }
+}
+
+fn core_memory_error_response(err: CoreMemoryError) -> Response {
+    let (status, code) = match &err {
+        CoreMemoryError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_input"),
+        CoreMemoryError::SecretRejected(_) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "secret_redacted_or_rejected")
+        }
+        CoreMemoryError::UnknownBlock(_) | CoreMemoryError::TargetNotFound { .. } => {
+            (StatusCode::NOT_FOUND, "block_or_target_not_found")
+        }
+        CoreMemoryError::BudgetExceeded { .. } => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "char_limit_exceeded")
+        }
+        CoreMemoryError::Sqlx(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
+    (
+        status,
+        Json(json!({
+            "error": code,
+            "message": err.to_string(),
+        })),
+    )
+        .into_response()
+}
+
+pub(crate) async fn get_memory_graph(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Query(query): Query<GraphQuery>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let guard = state.mind.graph.read().await;
+    let Some(store) = guard.as_ref().cloned() else {
+        return Json(json!({
+            "enabled": false,
+            "triples": [],
+            "history": [],
+        }))
+        .into_response();
+    };
+    drop(guard);
+
+    let limit = query.limit.unwrap_or(50).min(200);
+    if let (Some(src), Some(rel)) = (query.history_source.as_deref(), query.history_relation.as_deref()) {
+        return match store.get_relation_history(src, rel).await {
+            Ok(history) => Json(json!({
+                "enabled": true,
+                "mode": "relation_history",
+                "history": history,
+            }))
+            .into_response(),
+            Err(err) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "graph_query_failed", "message": err.to_string() })),
+            )
+                .into_response(),
+        };
+    }
+
+    let entity_list: Vec<String> = query
+        .entities
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+
+    let triples = if entity_list.is_empty() {
+        store.list_recent_active_triples(limit).await
+    } else {
+        let refs: Vec<&str> = entity_list.iter().map(String::as_str).collect();
+        match (query.valid_at.as_deref(), query.known_at.as_deref()) {
+            (Some(v), Some(k)) => store.query_bitemporal_subgraph(&refs, v, k, limit).await,
+            (Some(v), None) => store.query_subgraph_at(&refs, v, limit).await,
+            _ => store.query_active_subgraph(&refs, limit).await,
+        }
+    };
+
+    match triples {
+        Ok(triples) => Json(json!({
+            "enabled": true,
+            "triples": triples,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "graph_query_failed", "message": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn get_memory_diary(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Query(query): Query<DiaryQuery>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let guard = state.mind.diary.read().await;
+    let Some(store) = guard.as_ref().cloned() else {
+        return Json(json!({
+            "enabled": false,
+            "entries": [],
+            "digests": [],
+            "pending_goal_seeds": [],
+        }))
+        .into_response();
+    };
+    drop(guard);
+
+    let limit = query.limit.unwrap_or(20).min(100);
+    let digest_limit = query.digest_limit.unwrap_or(7).min(30);
+    let seed_limit = query.seed_limit.unwrap_or(10).min(50);
+
+    match tokio::try_join!(
+        store.recent_entries(limit),
+        store.recent_digests(digest_limit),
+        store.list_pending_goal_seeds(seed_limit),
+    ) {
+        Ok((entries, digests, pending_goal_seeds)) => Json(json!({
+            "enabled": true,
+            "entries": entries,
+            "digests": digests,
+            "pending_goal_seeds": pending_goal_seeds,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "diary_query_failed", "message": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn serve_studio_index(State(state): State<Transport>) -> Response {
+    serve_studio_file(&state.mind.studio_dir(), "index.html").await
+}
+
+pub(crate) async fn serve_studio_asset(
+    State(state): State<Transport>,
+    Path(asset_path): Path<String>,
+) -> Response {
+    serve_studio_file(&state.mind.studio_dir(), &asset_path).await
+}
+
+async fn serve_studio_file(base_dir: &FsPath, rel_path: &str) -> Response {
+    let trimmed = rel_path.trim_start_matches('/');
+    let rel = if trimmed.is_empty() {
+        FsPath::new("index.html")
+    } else {
+        FsPath::new(trimmed)
+    };
+
+    for component in rel.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return (StatusCode::BAD_REQUEST, "invalid studio asset path").into_response();
+        }
+    }
+
+    let mut candidate = base_dir.to_path_buf();
+    candidate.push(rel);
+    let fallback_index = base_dir.join("index.html");
+    let has_extension = rel.extension().is_some();
+
+    let resolved = tokio::task::spawn_blocking(move || -> Result<(PathBuf, Vec<u8>), StatusCode> {
+        let target = if candidate.is_file() {
+            candidate
+        } else if !has_extension && fallback_index.is_file() {
+            fallback_index
+        } else {
+            return Err(if fallback_index.is_file() {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            });
+        };
+        std::fs::read(&target)
+            .map(|bytes| (target, bytes))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await;
+
+    match resolved {
+        Ok(Ok((path, bytes))) => {
+            let mime = content_type_for(&path);
+            let mut resp = Response::new(Body::from(bytes));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+            let cache_val = if mime.starts_with("text/html") {
+                "no-cache"
+            } else {
+                "public, max-age=3600"
+            };
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_val));
+            resp
+        }
+        Ok(Err(StatusCode::SERVICE_UNAVAILABLE)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            "<!doctype html><html><body style=\"background:#1E1B29;color:#F3EFFA;font-family:sans-serif;padding:2rem\"><h1>YUNA Web Studio Not Built</h1><p>Build <code>web-studio/dist</code> with <code>pnpm run build</code> to enable <code>/studio</code>.</p></body></html>",
+        )
+            .into_response(),
+        Ok(Err(status)) => (status, "studio asset unavailable").into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "studio read failed").into_response(),
+    }
+}
+
+fn content_type_for(path: &FsPath) -> &'static str {
+    match path.extension().and_then(|s| s.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+pub(crate) async fn serve_vrm_avatar(State(state): State<Transport>) -> Response {
+    let Some(path) = state.mind.vrm_path() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "vrm_not_configured",
+                "message": "no yuna.vrm model file found on disk",
+            })),
+        )
+            .into_response();
+    };
+
+    let bytes = tokio::task::spawn_blocking(move || {
+        if !path.is_file() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        std::fs::read(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await;
+
+    match bytes {
+        Ok(Ok(data)) => {
+            let mut resp = Response::new(Body::from(data));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("model/gltf-binary"),
+            );
+            resp.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=3600"),
+            );
+            resp
+        }
+        Ok(Err(status)) => (
+            status,
+            Json(json!({
+                "error": "vrm_unavailable",
+                "message": "configured yuna.vrm file could not be read",
+            })),
+        )
+            .into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "vrm read failed").into_response(),
+    }
+}

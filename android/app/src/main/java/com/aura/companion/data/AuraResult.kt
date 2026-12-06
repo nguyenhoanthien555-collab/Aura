@@ -15,7 +15,7 @@ sealed interface AuraError {
 
     /** No server URL configured yet. First run. */
     data object NotConfigured : AuraError {
-        override val userMessage = "Set your Aura server address to get started."
+        override val userMessage = "Set your Yuna server address to get started."
     }
 
     /** No route to the host: airplane mode, no signal, wrong LAN. */
@@ -30,7 +30,7 @@ sealed interface AuraError {
      * is why the wording suggests waiting rather than reconfiguring.
      */
     data object Timeout : AuraError {
-        override val userMessage = "Aura is taking a while to answer. It may be waking up."
+        override val userMessage = "Yuna is taking a while to answer. It may be waking up."
     }
 
     /**
@@ -43,12 +43,12 @@ sealed interface AuraError {
      * as a failure the user has to act on.
      */
     data object Waking : AuraError {
-        override val userMessage = "Aura server is waking up. Try again in a moment."
+        override val userMessage = "Yuna server is waking up. Try again in a moment."
     }
 
     /** Reachable, but refused the token. HTTP 401. */
     data object Unauthorized : AuraError {
-        override val userMessage = "Aura rejected the access token. Check it in Settings."
+        override val userMessage = "Yuna rejected the access token. Check it in Settings."
     }
 
     /**
@@ -63,7 +63,7 @@ sealed interface AuraError {
      */
     data object Forbidden : AuraError {
         override val userMessage =
-            "Aura accepted the token but refused this request."
+            "Yuna accepted the token but refused this request."
     }
 
     /**
@@ -75,7 +75,7 @@ sealed interface AuraError {
      * then blamed the *feature* for being absent.
      */
     data object RateLimited : AuraError {
-        override val userMessage = "Aura is receiving too many requests. Try again shortly."
+        override val userMessage = "Yuna is receiving too many requests. Try again shortly."
     }
 
     /**
@@ -94,13 +94,43 @@ sealed interface AuraError {
      */
     data class Incompatible(val detail: String = "") : AuraError {
         override val userMessage =
-            "Aura's reply was not in a form this app can read. " +
+            "Yuna's reply was not in a form this app can read. " +
                 "The app or the server may need updating."
     }
 
     /** The feature is switched off server-side. */
     data class Unavailable(val detail: String) : AuraError {
         override val userMessage = detail
+    }
+
+    data class Provider(
+        val modeId: String,
+        val issue: ProviderIssue,
+        val httpStatus: Int? = null,
+        val retryAfterSeconds: Long? = null,
+    ) : AuraError {
+        private val name = when (modeId) {
+            "direct_openai" -> "OpenAI API"
+            "direct_web" -> "ChatGPT Web"
+            "direct_gemini_web" -> "Gemini Web"
+            else -> "Chế độ AI đã chọn"
+        }
+
+        override val userMessage: String = when (issue) {
+            ProviderIssue.CREDENTIAL -> "OpenAI API Key thiếu hoặc không hợp lệ. Hãy kiểm tra key trong AI & Mô hình."
+            ProviderIssue.LOGIN -> "Hãy mở $name để kiểm tra hoặc đăng nhập lại."
+            ProviderIssue.QUOTA -> "$name đã hết hạn mức (429). Hãy kiểm tra hạn mức hoặc chọn chế độ AI khác."
+            ProviderIssue.RATE_LIMIT -> retryAfterSeconds?.let { "$name đang giới hạn tốc độ. Thử lại sau $it giây." }
+                ?: "$name đang giới hạn tốc độ. Hãy đợi một lúc rồi thử lại."
+            ProviderIssue.UPLOAD -> "$name gặp lỗi khi tải ảnh. Hãy kiểm tra kết nối rồi thử lại."
+            ProviderIssue.UPLOAD_TIMEOUT -> "$name chưa xác nhận tải ảnh xong. Hãy thử lại."
+            ProviderIssue.CONNECTION -> "Đã mất kết nối với $name. Hãy kiểm tra mạng rồi thử lại."
+            ProviderIssue.TIMEOUT -> "Đã hết thời gian chờ $name trả lời. Hãy thử lại."
+            ProviderIssue.INTERRUPTED -> "Phản hồi từ $name bị gián đoạn trước khi hoàn tất."
+            ProviderIssue.MODEL -> "Mô hình đã chọn chưa khả dụng trên $name. Hãy kiểm tra cài đặt mô hình."
+            ProviderIssue.PROTOCOL -> "YUNA không đọc được phản hồi từ $name. Hãy thử lại."
+            ProviderIssue.UNAVAILABLE -> "$name chưa sẵn sàng${httpStatus?.let { " (HTTP $it)" }.orEmpty()}. Hãy thử lại."
+        }
     }
 
     /**
@@ -117,7 +147,7 @@ sealed interface AuraError {
      */
     data object NotSupported : AuraError {
         override val userMessage =
-            "This Aura server does not have this feature yet. It may need updating."
+            "This Yuna server does not have this feature yet. It may need updating."
     }
 
     /**
@@ -135,26 +165,30 @@ sealed interface AuraError {
      */
     data class Rejected(val detail: String) : AuraError {
         override val userMessage =
-            detail.ifBlank { "Aura would not accept that setting." }
+            detail.ifBlank { "Yuna would not accept that setting." }
     }
 
     /** The server failed. The detail is a code, never an exception. */
     data class ServerFailure(val code: Int) : AuraError {
         override val userMessage = when (code) {
-            in 500..599 -> "Aura hit an error. Try again in a moment."
-            400 -> "Aura could not read that request."
+            in 500..599 -> "Yuna hit an error. Try again in a moment."
+            400 -> "Yuna could not read that request."
             409 -> "Another change is already in progress. Try again."
             413 -> "That was too large to send."
-            422 -> "Aura could not read that message."
-            429 -> "Too many requests. Give Aura a moment."
-            else -> "Aura returned an unexpected response ($code)."
+            422 -> "Yuna could not read that message."
+            429 -> "Too many requests. Give Yuna a moment."
+            else -> "Yuna returned an unexpected response ($code)."
         }
     }
 
     /** Anything else. */
     data class Unknown(val detail: String = "") : AuraError {
-        override val userMessage = "Something went wrong reaching Aura."
+        override val userMessage = "Something went wrong reaching Yuna."
     }
+}
+
+enum class ProviderIssue {
+    CREDENTIAL, LOGIN, QUOTA, RATE_LIMIT, UPLOAD, UPLOAD_TIMEOUT, CONNECTION, TIMEOUT, INTERRUPTED, MODEL, PROTOCOL, UNAVAILABLE,
 }
 
 /**

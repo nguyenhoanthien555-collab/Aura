@@ -323,7 +323,46 @@ def _command_player() -> list[str] | None:
     return None
 
 
-def create_audio_player(enabled: bool = True) -> AudioPlayer:
+class CpalAudioPlayer:
+    """Play a finalized Edge MP3 on the default Windows device."""
+
+    def __init__(self, native, timeout: float = MAX_PLAYBACK_SECONDS):
+        self._native = native
+        self.timeout = timeout
+        self.warudo_mouth_port: int | None = None
+        self._lock = threading.Lock()
+        self._active = None
+
+    def is_available(self) -> bool:
+        return bool(self._native.output_available())
+
+    def play(self, path: str) -> None:
+        self.play_if_current(path)
+
+    def play_if_current(self, path: str, current=None) -> None:
+        playback = self._native.Mp3Playback()
+        with self._lock:
+            if current is not None and not current():
+                return
+            if self._active is not None:
+                raise RuntimeError("A native audio clip is already playing")
+            self._active = playback
+        try:
+            if self.warudo_mouth_port is None:
+                playback.play(path, self.timeout)
+            else:
+                playback.play(path, self.timeout, warudo_port=self.warudo_mouth_port)
+        finally:
+            with self._lock:
+                self._active = None
+
+    def stop(self) -> None:
+        with self._lock:
+            if self._active is not None:
+                self._active.stop()
+
+
+def create_audio_player(enabled: bool = True, backend: str | None = None) -> AudioPlayer:
     """
     The player Aura should use, or a silent one.
 
@@ -333,6 +372,16 @@ def create_audio_player(enabled: bool = True) -> AudioPlayer:
 
     if not enabled:
         return NullAudioPlayer()
+
+    if backend == "cpal":
+        try:
+            import yuna_voice_rs
+
+            player = CpalAudioPlayer(yuna_voice_rs)
+            if player.is_available():
+                return player
+        except (ImportError, OSError, RuntimeError) as error:
+            logger.debug("Native playback unavailable (%s)", type(error).__name__)
 
     player = SystemAudioPlayer()
 

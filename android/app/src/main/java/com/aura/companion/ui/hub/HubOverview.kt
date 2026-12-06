@@ -87,7 +87,7 @@ fun hubHeadline(state: HubUiState): HubHeadline {
         state.connected -> HubHeadline(
             title = "Connected",
             detail = if (provider.isBlank()) {
-                "Aura is ready"
+                "Yuna is ready"
             } else {
                 "$provider is answering"
             },
@@ -96,7 +96,7 @@ fun hubHeadline(state: HubUiState): HubHeadline {
 
         state.loading -> HubHeadline(
             title = "Connecting…",
-            detail = "Asking Aura how it is",
+            detail = "Asking Yuna how it is",
             tone = StatusTone.Neutral,
             busy = true,
         )
@@ -110,6 +110,34 @@ fun hubHeadline(state: HubUiState): HubHeadline {
             tone = StatusTone.Bad,
         )
 
+        state.device.isDirectOpenAi -> HubHeadline(
+            title = "OpenAI API",
+            detail = if (state.device.directOpenAiApiKey.isNotBlank()) {
+                "Trực tiếp · ${state.device.directOpenAiModel} · 0 Server"
+            } else {
+                "Chưa nhập OpenAI API Key trong AI & Mô hình"
+            },
+            tone = if (state.device.directOpenAiApiKey.isNotBlank()) StatusTone.Good else StatusTone.Warning,
+        )
+
+        state.device.isDirectGeminiWeb -> HubHeadline(
+            title = "Gemini Web",
+            detail = "Ngữ cảnh lớn 1M token · chạy thẳng trên Gemini Web (0 Server / 0 Key)",
+            tone = StatusTone.Good,
+        )
+
+        state.device.isDirectWeb -> HubHeadline(
+            title = "Direct Web",
+            detail = "Không cần Render / API key · chạy thẳng trên ChatGPT Web",
+            tone = StatusTone.Good,
+        )
+
+        state.device.isOnDevice -> HubHeadline(
+            title = "On-Device",
+            detail = "Chạy độc lập offline bằng llama.cpp trên máy",
+            tone = StatusTone.Good,
+        )
+
         !state.device.isConfigured -> HubHeadline(
             title = "Not set up",
             detail = "Enter your server address to connect",
@@ -118,7 +146,7 @@ fun hubHeadline(state: HubUiState): HubHeadline {
 
         else -> HubHeadline(
             title = "Disconnected",
-            detail = state.error ?: "Could not reach Aura at that address",
+            detail = state.error ?: "Could not reach Yuna at that address",
             tone = StatusTone.Bad,
         )
     }
@@ -301,14 +329,16 @@ fun hubBanner(state: HubUiState): HubBanner? {
             tone = state.settingsAccess.tone,
         )
 
+        state.device.isStandalone && server.reach == ServerReach.Unknown -> null
+
         !state.connected && !state.loading -> HubBanner(
             text = state.error
-                ?: "Could not reach Aura. Check the server address, or try again.",
+                ?: "Could not reach Yuna. Check the server address, or try again.",
             tone = StatusTone.Bad,
         )
 
         server.restartRequired -> HubBanner(
-            text = "Some changes are saved but need an Aura restart to take effect.",
+            text = "Some changes are saved but need an Yuna restart to take effect.",
             tone = StatusTone.Warning,
         )
 

@@ -57,6 +57,7 @@ from pathlib import Path
 from threading import RLock
 
 from core.logger import logger
+from core.paths import DATA_DIR
 
 
 # The environment variable each provider reads. Deliberately imported
@@ -71,7 +72,7 @@ from brain.router import PROVIDER_KEYS
 #
 # Read as a module global at construction time, so a test can redirect it
 # (see `tests/conftest.py`) without every caller having to pass a path.
-CREDENTIAL_PATH = Path("data") / "credentials.enc"
+CREDENTIAL_PATH = DATA_DIR / "credentials.enc"
 
 # Read in this order. `AURA_SECRET_KEY` is the dedicated one and is what
 # an operator should set. The auth token is the fallback because it is
@@ -445,6 +446,21 @@ class CredentialStore:
                 raise
 
             self._apply_one(name, value)
+
+    def set_service_secret(self, namespace: str, value: str) -> None:
+        """Persist a bounded service credential without treating it as an LLM key."""
+        if namespace not in {"calendar.google", "calendar.outlook"}:
+            raise CredentialError("Unknown service credential namespace")
+        if not isinstance(value,str) or not value or len(value)>32768:
+            raise CredentialError("Invalid service credential")
+        with self._lock:
+            previous=self._keys.get(namespace)
+            self._keys[namespace]=value
+            try:self._save()
+            except Exception:
+                if previous is None:self._keys.pop(namespace,None)
+                else:self._keys[namespace]=previous
+                raise
 
     def delete(self, provider: str) -> bool:
         """

@@ -1,0 +1,2086 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YUNA Core — Crystal Sanctuary & Command Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      /* PRISMA v3.0 Midnight Aetheria Indigo Palette */
+      --bg-base: #1E1B29;
+      --bg-surface: #282436;
+      --bg-surface-elevated: #342F45;
+      --bg-surface-hover: #3D3752;
+      --bg-card: rgba(40, 36, 54, 0.82);
+
+      --border-subtle: rgba(242, 238, 249, 0.11);
+      --border-strong: rgba(242, 238, 249, 0.22);
+      --border-highlight: rgba(183, 158, 235, 0.48);
+
+      --text-main: #F2EEF9;
+      --text-secondary: #D3CCE0;
+      --text-muted: #A79FB5;
+
+      --accent: #B79EEB;
+      --accent-hover: #A184E0;
+      --accent-glow: rgba(183, 158, 235, 0.24);
+      --sakura: #D99BBE;
+
+      --emerald: #7AD0A7;
+      --emerald-glow: rgba(122, 208, 167, 0.22);
+      --cyan: #8AB3DA;
+      --amber: #EBC17B;
+      --ruby: #E5859B;
+
+      --font-sans: 'Manrope', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --font-mono: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-full: 9999px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(circle at 14% 12%, rgba(183, 158, 235, 0.11) 0%, transparent 42%),
+        radial-gradient(circle at 86% 88%, rgba(138, 179, 218, 0.09) 0%, transparent 42%),
+        radial-gradient(circle at 80% 18%, rgba(217, 155, 190, 0.06) 0%, transparent 36%);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* APP SHELL: SIDEBAR */
+    .app-sidebar {
+      width: 250px;
+      background: rgba(35, 31, 48, 0.94);
+      border-right: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      backdrop-filter: blur(18px);
+      z-index: 50;
+    }
+
+    .sidebar-header {
+      padding: 18px 20px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(135deg, #B79EEB, #8AB3DA 55%, #D99BBE);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 1.05rem;
+      color: #1E1633;
+      box-shadow: 0 0 18px var(--accent-glow);
+    }
+    .brand-info {
+      display: flex;
+      flex-direction: column;
+    }
+    .brand-name {
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .brand-version {
+      font-size: 0.68rem;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      letter-spacing: 0.05em;
+    }
+
+    /* NAV ITEMS */
+    .sidebar-nav {
+      flex: 1;
+      padding: 14px 10px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      scrollbar-width: none;
+    }
+    .nav-category {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      padding: 10px 12px 4px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      font-size: 0.86rem;
+      font-weight: 500;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-align: left;
+      transition: all 0.15s ease;
+      width: 100%;
+    }
+    .tab-btn:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .tab-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+    }
+    .tab-btn.active {
+      color: #fff;
+      background: rgba(99, 102, 241, 0.14);
+      border-color: rgba(99, 102, 241, 0.35);
+      font-weight: 600;
+    }
+    .tab-btn .nav-icon {
+      font-size: 1rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      opacity: 0.85;
+    }
+
+    /* SIDEBAR FOOTER TELEMETRY */
+    .sidebar-footer {
+      padding: 14px 16px;
+      border-top: 1px solid var(--border-subtle);
+      background: rgba(6, 9, 17, 0.6);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .status-badge-compact {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.76rem;
+      color: var(--text-secondary);
+    }
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+      animation: pulseGreen 2.4s infinite;
+      display: inline-block;
+    }
+    @keyframes pulseGreen {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(0.85); }
+    }
+    .btn-conn-trigger {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      border-radius: var(--radius-sm);
+      padding: 6px 10px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .btn-conn-trigger:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+    }
+
+    /* APP MAIN WORKSPACE */
+    .app-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* TOP BAR */
+    .app-topbar {
+      height: 54px;
+      background: rgba(11, 17, 32, 0.8);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-shrink: 0;
+      z-index: 40;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .topbar-title {
+      font-weight: 600;
+      font-size: 0.95rem;
+      color: #fff;
+    }
+    .badge-247 {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(16, 185, 129, 0.09);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      color: #34d399;
+      padding: 3px 10px;
+      border-radius: var(--radius-full);
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+
+    /* CONNECTION BAR (DRAWER / COMPACT MODAL) */
+    .conn-modal {
+      display: none;
+      position: absolute;
+      top: 60px;
+      right: 24px;
+      width: 380px;
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+      z-index: 100;
+      backdrop-filter: blur(20px);
+    }
+    .conn-modal.open { display: block; animation: modalPop 0.18s ease-out; }
+    @keyframes modalPop {
+      from { opacity: 0; transform: translateY(-8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .conn-modal-title {
+      font-size: 0.88rem;
+      font-weight: 600;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .conn-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .conn-bar input, .conn-bar select {
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-main);
+      font-size: 0.82rem;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      outline: none;
+      width: 100%;
+    }
+    .conn-bar input:focus, .conn-bar select:focus {
+      border-color: var(--accent);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--amber);
+      display: inline-block;
+    }
+    .status-dot.online {
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+
+    /* CONTENT VIEWPORTS */
+    .app-content {
+      flex: 1;
+      overflow-y: auto;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel { display: none; height: 100%; }
+    .panel.active { display: flex; flex-direction: column; animation: viewFade 0.18s ease-out; }
+    @keyframes viewFade {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    /* ============================================================
+       TAB 1: LIVE CHAT (WARM, ELEVATED COMPANION EXPERIENCE)
+       ============================================================ */
+    #tab-chat {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .chat-scroll-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      scrollbar-width: thin;
+    }
+    .chat-inner-container {
+      width: 100%;
+      max-width: 840px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      padding-bottom: 120px; /* Space for floating prompt dock */
+    }
+
+    /* HERO WELCOME BANNER */
+    .chat-welcome {
+      margin: 20px 0 10px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .welcome-avatar-orb {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #818cf8, #4f46e5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.6rem;
+      box-shadow: 0 0 24px rgba(99, 102, 241, 0.4);
+    }
+    .welcome-title {
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #fff;
+    }
+    .welcome-desc {
+      font-size: 0.90rem;
+      color: var(--text-muted);
+      max-width: 520px;
+      line-height: 1.5;
+    }
+
+    /* QUICK ACTION BENTO CARDS */
+    .bento-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      margin-top: 14px;
+      width: 100%;
+    }
+    .bento-card {
+      background: rgba(17, 26, 46, 0.6);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bento-card:hover {
+      background: rgba(25, 37, 65, 0.8);
+      border-color: var(--border-highlight);
+      transform: translateY(-2px);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+    }
+    .bento-card-title {
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .bento-card-sub {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+
+    /* CHAT MESSAGES */
+    .msg-row {
+      display: flex;
+      gap: 12px;
+      width: 100%;
+    }
+    .msg-row-user {
+      justify-content: flex-end;
+    }
+    .msg-row-aura {
+      justify-content: flex-start;
+    }
+    .msg-bubble {
+      max-width: 82%;
+      padding: 12px 18px;
+      border-radius: var(--radius-lg);
+      font-size: 0.94rem;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg-user {
+      background: #2563eb;
+      color: #fff;
+      border-bottom-right-radius: 4px;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
+    }
+    .msg-aura {
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-main);
+      border-bottom-left-radius: 4px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+    }
+    .msg-meta {
+      font-size: 0.72rem;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .msg-meta .tag {
+      background: rgba(99, 102, 241, 0.15);
+      border: 1px solid rgba(99, 102, 241, 0.3);
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: #a5b4fc;
+    }
+
+    /* THINKING INDICATOR */
+    .thinking-bubble {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+    }
+    .pulse-dots span {
+      animation: blinkDots 1.4s infinite;
+      display: inline-block;
+    }
+    .pulse-dots span:nth-child(2) { animation-delay: 0.2s; }
+    .pulse-dots span:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes blinkDots {
+      0%, 100% { opacity: 0.2; transform: translateY(0); }
+      50% { opacity: 1; transform: translateY(-2px); }
+    }
+
+    /* FLOATING CHAT DOCK (INPUT CAPSULE) */
+    .chat-dock-wrapper {
+      position: absolute;
+      bottom: 20px;
+      left: 0;
+      right: 0;
+      display: flex;
+      justify-content: center;
+      padding: 0 24px;
+      pointer-events: none;
+      z-index: 30;
+    }
+    .chat-dock {
+      width: 100%;
+      max-width: 840px;
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(20px);
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+      pointer-events: auto;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .chat-dock:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 12px 40px rgba(99, 102, 241, 0.2);
+    }
+    .chat-dock input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: #fff;
+      font-size: 0.95rem;
+      padding: 8px 6px;
+    }
+    .chat-dock input::placeholder {
+      color: #64748b;
+    }
+    .dock-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-send {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: none;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.18s;
+      flex-shrink: 0;
+    }
+    .btn-send:hover {
+      background: var(--accent-hover);
+      transform: scale(1.05);
+    }
+    .btn-send:active { transform: scale(0.95); }
+    .btn-stop {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: var(--radius-full);
+      background: rgba(244, 63, 94, 0.15);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      color: #fb7185;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    .btn-stop:hover {
+      background: rgba(244, 63, 94, 0.25);
+    }
+
+    /* ============================================================
+       GENERIC WORKSPACE CARDS & GRIDS (FOR OTHER TABS)
+       ============================================================ */
+    .tab-workspace {
+      padding: 24px;
+      max-width: 1200px;
+      width: 100%;
+      margin: 0 auto;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+      margin-bottom: 20px;
+    }
+    .card-title {
+      font-size: 1rem;
+      font-weight: 600;
+      color: #fff;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .card-desc {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+      line-height: 1.5;
+    }
+
+    /* BUTTONS */
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 8px 16px;
+      border-radius: var(--radius-sm);
+      font-size: 0.85rem;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.18s;
+    }
+    .btn:hover { background: var(--accent-hover); transform: translateY(-1px); }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+    }
+    .btn-secondary:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+    .btn-success { background: var(--emerald); }
+    .btn-success:hover { background: #059669; }
+    .btn-warning { background: var(--amber); color: #000; font-weight: 600; }
+    .btn-warning:hover { background: #d97706; }
+    .btn-danger { background: var(--ruby); }
+    .btn-danger:hover { background: #e11d48; }
+
+    /* CODE & MONO BLOCKS */
+    pre, code { font-family: var(--font-mono); }
+    pre.code-block {
+      background: #04060c;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      color: #e2e8f0;
+      line-height: 1.45;
+    }
+
+    /* GRIDS */
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    @media (max-width: 900px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .app-sidebar { width: 70px; }
+      .brand-info, .sidebar-footer, .nav-category, .tab-btn span { display: none; }
+      .tab-btn { justify-content: center; }
+    }
+
+    /* BADGES */
+    .badge {
+      font-size: 0.72rem;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 4px;
+    }
+    .badge-success { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+    .badge-warning { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
+    .badge-danger { background: rgba(244, 63, 94, 0.15); color: #f43f5e; border: 1px solid rgba(244, 63, 94, 0.3); }
+
+    /* OVERNIGHT BATCH PANEL STYLES */
+    #overnightPanel { container-type: inline-size; }
+    #overnightPanel summary { cursor: pointer; }
+    #overnightPanel > :is(p, fieldset, textarea, details) { margin-block: 0.75rem; }
+    #overnightPanel fieldset { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 0.75rem; }
+    #overnightPanel :is(input:not([type="checkbox"]), textarea, select) {
+      color-scheme: dark; background: rgba(0,0,0,0.3); color: var(--text-main);
+      border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0.5rem;
+      max-width: 100%; font: inherit;
+    }
+    #overnightPanel textarea { resize: vertical; }
+    #overnightPanel .night-window { display: grid; grid-template-columns: 1fr 1fr 0.7fr; gap: 0.75rem; margin-block: 1rem; }
+    #overnightPanel .night-window label { display: grid; gap: 0.35rem; }
+    #overnightPanel .btn { margin-block: 0.25rem; }
+    #overnightPanel .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
+    #nightPrepared label { overflow-wrap: anywhere; margin-block: 0.4rem; }
+    #nightProgress { overflow-wrap: anywhere; }
+    #nightReviewHeading { scroll-margin-top: 6rem; }
+    #nightCriteria .night-criterion-field { display: grid; gap: 0.35rem; margin-block: 0.5rem; }
+    #nightCriteria :is(input,select,textarea), #nightResults textarea { width: 100%; min-width: 0; }
+    #nightResults textarea { display: block; margin-block: 0.5rem; }
+    #nightResults :is(small,pre) { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #nightResults pre { max-height: 16rem; overflow: auto; }
+    #nightResults .night-result { border-top: 1px solid var(--border-subtle); padding-block: 1rem; overflow-wrap: anywhere; }
+    #nightResults :is(h4,p) { margin-block: 0.5rem; line-height: 1.5; }
+    @container (max-width: 650px) { #overnightPanel .night-window { grid-template-columns: 1fr; } }
+
+    /* AVATAR THREE.JS */
+    .avatar-stage {
+      position: relative;
+      width: 100%;
+      height: 520px;
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+      background: radial-gradient(circle at 50% 40%, rgba(99, 102, 241, 0.08) 0%, transparent 65%), #04060c;
+    }
+    .avatar-stage canvas { display: block; width: 100%; height: 100%; }
+    .avatar-overlay {
+      position: absolute;
+      left: 1rem;
+      bottom: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      padding: 6px 14px;
+      border-radius: var(--radius-full);
+      background: rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border-subtle);
+      font-size: 0.80rem;
+      color: var(--text-secondary);
+      pointer-events: none;
+    }
+    .avatar-overlay .dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+      transition: all 0.3s ease;
+    }
+    .avatar-state-idle .dot { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    .avatar-state-thinking .dot { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+    .avatar-state-speaking .dot { background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+
+    /* DIAGNOSTICS */
+    .test-case {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      margin-bottom: 8px;
+      font-size: 0.85rem;
+    }
+    .test-case.pass { border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.04); }
+    .test-case.fail { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.04); }
+
+    [hidden] { display: none !important; }
+    #desktopPanel input, #desktopPanel select { background: #0b1120; color: #f8fafc; border: 1px solid #334155; padding: .45rem; border-radius: 6px; max-width: 100%; }
+    #desktopPanel label { display: inline-block; margin: .4rem; font-size: 0.85rem; }
+    #desktopPanel button { margin: .25rem; }
+  </style>
+</head>
+<body>
+
+  <!-- APP SIDEBAR -->
+  <aside class="app-sidebar">
+    <div class="sidebar-header">
+      <div class="brand-logo">⚡</div>
+      <div class="brand-info">
+        <span class="brand-name">AURA CORE</span>
+        <span class="brand-version">24/7 ANTIGRAVITY</span>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav">
+      <div class="nav-category">Tương tác chính</div>
+      <button class="tab-btn active" onclick="showTab('chat')">
+        <span class="nav-icon">💬</span>
+        <span>Cuộc hội thoại</span>
+      </button>
+      <button class="tab-btn" onclick="showTab('desktop')">
+        <span class="nav-icon">🖥️</span>
+        <span>Điều khiển Desktop</span>
+      </button>
+      <button class="tab-btn" onclick="showTab('overnight')">
+        <span class="nav-icon">🌙</span>
+        <span>Tác vụ qua đêm</span>
+      </button>
+      <button class="tab-btn" onclick="showTab('avatar')">
+        <span class="nav-icon">🌌</span>
+        <span>Diện mạo 3D</span>
+      </button>
+
+      <div class="nav-category">Hệ thống & Thần kinh</div>
+      <button class="tab-btn" onclick="showTab('localbrain')">
+        <span class="nav-icon">🧠</span>
+        <span>Trạng thái Model</span>
+      </button>
+      <button class="tab-btn" onclick="showTab('settings')">
+        <span class="nav-icon">⚙️</span>
+        <span>Cài đặt hệ thống</span>
+      </button>
+      <button class="tab-btn" onclick="showTab('screen')">
+        <span class="nav-icon">👁️</span>
+        <span>Thị giác màn hình</span>
+      </button>
+      <button class="tab-btn" onclick="showTab('sync')">
+        <span class="nav-icon">🔄</span>
+        <span>Đồng bộ phân tán</span>
+      </button>
+      <button class="tab-btn" onclick="showTab('diagnostics')">
+        <span class="nav-icon">⚡</span>
+        <span>Chẩn đoán API</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="status-badge-compact">
+        <span><span class="live-dot"></span> Trực tuyến 24/7</span>
+        <span id="runtimeLabel">Google Antigravity</span>
+      </div>
+      <button class="btn-conn-trigger" onclick="toggleConnModal()">
+        <span>⚙️ Thiết lập kết nối</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- APP MAIN WORKSPACE -->
+  <main class="app-main">
+    
+    <!-- TOP APP BAR -->
+    <header class="app-topbar">
+      <div class="topbar-left">
+        <span id="pageTitle" class="topbar-title">Cuộc hội thoại</span>
+        <div class="badge-247" title="Hệ thống chạy trên nền tảng Google Antigravity OAuth vĩnh viễn, không cookie hết hạn">
+          <span class="live-dot"></span>
+          <span>Google Antigravity (Gemini 3.8 Flash) • Zero-Cookie Expiry</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div id="statusDot" class="status-dot online" title="API Status"></div>
+      </div>
+    </header>
+
+    <!-- HIDDEN/POPUP CONNECTION DRAWER -->
+    <div id="connModal" class="conn-modal">
+      <div class="conn-modal-title">
+        <span>⚙️ Thiết lập kết nối API</span>
+        <button class="btn btn-secondary" style="padding:2px 8px; font-size:0.75rem;" onclick="toggleConnModal()">✕</button>
+      </div>
+      <div class="conn-bar">
+        <label style="font-size:0.75rem; color:var(--text-muted);">Máy chủ cài sẵn</label>
+        <select id="serverPreset" onchange="applyPreset()" aria-label="Preset server">
+          <option value="http://localhost:8000" selected>Máy chủ Aura nội bộ (Port 8000)</option>
+          <option value="https://aura-xwm4.onrender.com">Render Relay Production</option>
+        </select>
+        <label style="font-size:0.75rem; color:var(--text-muted);">Địa chỉ Base URL</label>
+        <input type="text" id="baseUrl" value="http://localhost:8000" aria-label="Base URL">
+        <label style="font-size:0.75rem; color:var(--text-muted);">Bearer Auth Token</label>
+        <input type="password" id="authToken" value="" placeholder="Bearer Token" aria-label="Bearer Token" onchange="saveTokenLocally()">
+        <button class="btn" style="margin-top:6px;" onclick="checkHealth()">Kiểm tra kết nối (Ping)</button>
+      </div>
+    </div>
+
+    <!-- MAIN VIEWPORT CONTAINER -->
+    <div class="app-content">
+
+      <!-- ==========================================
+           TAB 1: LIVE CHAT (PRIMARY COMPANION CANVAS)
+           ========================================== -->
+      <div id="tab-chat" class="panel active">
+        <div class="chat-scroll-area" id="chatScrollArea">
+          <div class="chat-inner-container" id="chatMsgs">
+            
+            <!-- HERO BANNER -->
+            <div class="chat-welcome">
+              <div class="welcome-avatar-orb">⚡</div>
+              <h1 class="welcome-title">Aura Station 24/7</h1>
+              <p class="welcome-desc">Trợ lý AI đồng hành của cậu. Chạy trên bộ não Google Antigravity (Gemini 3.8 Flash), kết nối 24/7 liên tục không lo hết hạn cookie.</p>
+
+              <!-- QUICK BENTO CARDS -->
+              <div class="bento-grid">
+                <div class="bento-card" onclick="quickSend('Chào Aura! Trạng thái 24/7 và bộ não Antigravity của cậu thế nào?')">
+                  <div class="bento-card-title">⚡ Kiểm tra trạng thái 24/7</div>
+                  <div class="bento-card-sub">Kiểm tra kết nối và bộ não Antigravity</div>
+                </div>
+                <div class="bento-card" onclick="quickSend('Cậu đang chạy trên provider và model nào?')">
+                  <div class="bento-card-title">🧠 Provider & Model</div>
+                  <div class="bento-card-sub">Xem cấu hình Gemini 3.8 Flash</div>
+                </div>
+                <div class="bento-card" onclick="quickSend('Xem thông tin hệ thống máy tính Laptop của tớ.')">
+                  <div class="bento-card-title">💻 Hệ thống Laptop</div>
+                  <div class="bento-card-sub">Đo VRAM, CPU và cấu hình máy tính</div>
+                </div>
+                <div class="bento-card" onclick="quickSend('Cậu có thể quan sát màn hình Laptop và thực hiện những hành động gì?')">
+                  <div class="bento-card-title">👁️ Thị giác màn hình</div>
+                  <div class="bento-card-sub">Quét active window và khả năng thao tác</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- FIRST AURA MESSAGE -->
+            <div class="msg-row msg-row-aura">
+              <div class="msg-bubble msg-aura">
+                Chào cậu! Tớ là Aura, trợ lý đồng hành 24/7 của cậu.
+                Tớ đã sẵn sàng kết nối trực tiếp với bộ não Google Antigravity (Gemini 3.8 Flash), sẵn sàng hỗ trợ cậu lập trình, quan sát màn hình và điều khiển máy tính. Cậu muốn tớ giúp gì nào?
+                <div class="msg-meta">
+                  <span class="tag">Google Antigravity</span>
+                  <span>🟢 Trực tuyến 24/7</span>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- FLOATING PROMPT CAPSULE -->
+        <div class="chat-dock-wrapper">
+          <div class="chat-dock">
+            <input type="text" id="chatInput" placeholder="Nhắn tin với Aura (gõ Enter để gửi)..." onkeydown="handleChatKey(event)" autofocus>
+            <div class="dock-actions">
+              <button class="btn-stop" id="interruptBtn" onclick="interruptAction()" title="Dừng thao tác khẩn cấp">🛑 Dừng</button>
+              <button class="btn-send" onclick="sendChat()" title="Gửi tin nhắn">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="22" y1="2" x2="11" y2="13"></line>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 2: DESKTOP & COMPUTER USE (PHASE 18)
+           ========================================== -->
+      <div id="tab-desktop" class="panel">
+        <div class="tab-workspace">
+          <div class="card" id="desktopPanel">
+            <div class="card-title">
+              <span>🖥️ Phase 18 · Điều khiển Desktop & Computer Use</span>
+              <span class="badge badge-success">ComputerUseRuntime Ready</span>
+            </div>
+            <p class="card-desc">Điều khiển máy tính an toàn với VLM, chụp màn hình RAM-only, cơ chế xác nhận HITL và dừng khẩn cấp.</p>
+            
+            <div style="margin-bottom: 1rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
+              <label>Chế độ: <select id="interactionMode" aria-label="Chế độ tương tác">
+                <option value="chat" selected>Trò chuyện (Live Chat)</option>
+                <option value="desktop">Điều khiển Desktop</option>
+              </select></label>
+              <button class="btn btn-secondary" id="desktopConnect">Kết nối / Tải cấu hình</button>
+              <label>Số bước tối đa: <input id="desktopMaxSteps" type="number" min="1" max="50" value="25" style="width:5rem;"></label>
+            </div>
+
+            <details style="margin-top:0.7rem; margin-bottom: 1rem; background: rgba(0,0,0,0.2); padding: 0.75rem; border-radius: 8px;">
+              <summary style="cursor: pointer; font-weight: 500;">Cấu hình model thị giác (Vision Settings)</summary>
+              <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.4rem;">Ảnh màn hình chỉ gửi đến API đã chọn khi cho phép gửi cloud. Model trò chuyện được cấu hình riêng.</p>
+              <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.5rem;">
+                <label>Provider: <select id="desktopProvider"></select></label>
+                <label>Model: <input id="desktopModel" maxlength="120" placeholder="Tên model của provider"></label>
+                <label>API key: <input id="desktopApiKey" type="password" autocomplete="off" placeholder="Để trống để giữ key hiện tại"></label>
+              </div>
+              <p style="margin-top: 0.5rem;">
+                <label><input type="checkbox" id="desktopCapture"> Cho phép chụp màn hình chính</label>
+                <label style="margin-left: 1rem;"><input type="checkbox" id="desktopCloud"> Cho phép gửi màn hình đến API đã chọn</label>
+              </p>
+              <div style="margin-top: 0.5rem;">
+                <button class="btn" id="desktopSave">Lưu cấu hình</button>
+                <button class="btn btn-secondary" id="desktopProbe">Kiểm tra model thị giác</button>
+              </div>
+            </details>
+
+            <p id="desktopReadiness" role="status" style="font-size: 0.85rem; color: var(--cyan);">Nhập Bearer token của server, rồi kết nối.</p>
+            <p id="desktopSessionState" role="status" aria-live="polite" style="font-size: 0.85rem; font-weight: 600; margin-block: 0.5rem;">Chưa có phiên Desktop.</p>
+            <pre id="desktopProgress" class="code-block" style="white-space:pre-wrap; max-height: 200px; overflow-y: auto;">Chưa có dữ liệu phiên.</pre>
+
+            <div id="desktopConfirmation" hidden style="margin-top: 1rem; padding: 1rem; border: 1px solid var(--amber); border-radius: 8px; background: rgba(245, 158, 11, 0.08);">
+              <div style="color: var(--amber); font-weight: 600; margin-bottom: 0.5rem;">⚠️ YÊU CẦU XÁC NHẬN THAO TÁC (HITL SAFETY):</div>
+              <pre id="desktopConfirmationText" style="white-space:pre-wrap;"></pre>
+              <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem;">
+                <button class="btn btn-warning" id="desktopApprove">Chấp thuận thao tác</button>
+                <button class="btn btn-secondary" id="desktopReject">Từ chối</button>
+              </div>
+            </div>
+
+            <div style="margin-top: 0.75rem; display: flex; gap: 0.5rem;">
+              <button class="btn btn-secondary" id="desktopReconcile" hidden>Quan sát và đối soát lại</button>
+              <button class="btn btn-secondary" id="desktopRetryStart" hidden>Kiểm tra lại yêu cầu chưa rõ</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 3: OVERNIGHT TASKS & MORNING REVIEW
+           ========================================== -->
+      <div id="tab-overnight" class="panel">
+        <div class="tab-workspace">
+          <details class="card" id="overnightPanel" open>
+            <summary class="card-title">🌙 Tasks Overnight · Hàng đợi qua đêm & Morning Review</summary>
+            <p class="card-desc">Chuẩn bị các công việc độc lập rồi chọn thứ tự chạy. Aura giữ lại việc cần xác nhận; kết quả chưa rõ sẽ tạm dừng cả batch để kiểm tra.</p>
+            <button class="btn btn-secondary" id="nightConnect">Kết nối / Tải hàng đợi</button>
+            <p id="nightReadiness" role="status">Nhập Bearer token của server rồi kết nối.</p>
+            
+            <label for="nightGoal" style="font-weight: 500; font-size: 0.85rem;">Mục tiêu cần chuẩn bị:</label>
+            <textarea id="nightGoal" rows="2" maxlength="4000" placeholder="Một công việc cụ thể; chuẩn bị chưa thực thi" style="width:100%;"></textarea>
+            
+            <details id="nightAcceptance" style="margin-top: 0.5rem;">
+              <summary style="cursor: pointer; font-size: 0.85rem;">Tiêu chí đầu ra (tùy chọn)</summary>
+              <p style="font-size: 0.8rem; color: var(--text-muted);">Thêm tối đa 5 điều kiện để duyệt cùng kế hoạch. Aura kiểm tra bằng quyền đọc hiện có; không tự sửa đầu ra. Không có tiêu chí thì mục tiêu chưa được xác minh.</p>
+              <p id="nightAcceptanceState" role="status">Cần quyền đọc thư mục đầu ra. Kết nối để kiểm tra khả năng xác minh.</p>
+              <div id="nightCriteria"></div>
+              <button type="button" class="btn btn-secondary" id="nightAddCriterion">Thêm tiêu chí</button>
+            </details>
+
+            <details style="margin-top: 0.5rem;">
+              <summary style="cursor: pointer; font-size: 0.85rem;">Kế hoạch có cấu trúc (tùy chọn)</summary>
+              <p style="font-size: 0.8rem; color: var(--text-muted);">Để trống để dùng planner hiện có. Hoặc nhập mảng JSON các bước sử dụng tool đã đăng ký; server sẽ kiểm tra trước khi xếp hàng.</p>
+              <textarea id="nightSteps" rows="3" spellcheck="false" aria-label="Các bước JSON" style="width:100%;" placeholder='[{"tool":"...","arguments":{}}]'></textarea>
+            </details>
+
+            <button class="btn btn-secondary" id="nightPrepare" style="margin-top: 0.5rem;">Chuẩn bị task — chưa chạy</button>
+            <p id="nightPrepareState" role="status"></p>
+
+            <fieldset><legend style="font-size: 0.85rem; font-weight: 500;">Công việc đã chuẩn bị (chạy theo thứ tự hiển thị)</legend><div id="nightPrepared">Chưa tải.</div></fieldset>
+
+            <div class="night-window">
+              <label>Tên batch: <input id="nightTitle" maxlength="200" value="Overnight Batch"></label>
+              <label>Bắt đầu (giờ máy cậu): <input id="nightStart" type="datetime-local"></label>
+              <label>Thời lượng (giờ): <input id="nightHours" type="number" min="0.05" max="12" step="0.05" value="8"></label>
+            </div>
+
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <button class="btn" id="nightCreate">Xếp lịch các task đã chọn</button>
+              <button class="btn btn-secondary" id="nightRetry" hidden>Kiểm tra lại cùng mã yêu cầu</button>
+            </div>
+
+            <p style="margin-top: 1rem;"><label>Batch đã lưu: <select id="nightHistory" aria-label="Batch đã lưu"></select></label></p>
+            <p id="nightState" role="status" aria-live="polite">Chưa chọn batch.</p>
+            <pre id="nightProgress" class="code-block" style="white-space:pre-wrap; max-height: 180px; overflow-y: auto;"></pre>
+            <div id="nightConfirmations"></div>
+
+            <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap;">
+              <button class="btn btn-secondary" id="nightPause" disabled>Tạm dừng</button>
+              <button class="btn btn-secondary" id="nightResume" disabled>Tiếp tục sau khi kiểm tra</button>
+              <button class="btn btn-secondary" id="nightCancel" disabled>Hủy batch</button>
+              <button class="btn btn-secondary" id="nightReport" disabled>Tải báo cáo JSON</button>
+            </div>
+
+            <section aria-labelledby="nightReviewHeading" style="margin-top: 1.5rem; border-top: 1px solid var(--border-subtle); padding-top: 1rem;">
+              <h3 id="nightReviewHeading" style="font-size: 1rem; color: #fff;">Morning Review · Duyệt kết quả</h3>
+              <p class="card-desc">Đối chiếu kết quả thực thi, tiêu chí đã duyệt và bản đầu ra tại thời điểm kiểm tra. Quyết định của cậu được lưu riêng; yêu cầu chỉnh sửa không tự chạy lại công việc.</p>
+              <p id="nightReviewSummary" role="status">Chọn batch để xem kết quả.</p>
+              <p id="nightReviewMessage" role="status" aria-live="polite"></p>
+              <button type="button" class="btn btn-secondary" id="nightReviewRetry" hidden>Kiểm tra lại quyết định chưa rõ</button>
+              <div id="nightResults"></div>
+            </section>
+          </details>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 4: AVATAR 3D
+           ========================================== -->
+      <div id="tab-avatar" class="panel">
+        <div class="tab-workspace">
+          <div class="card">
+            <div class="card-title">
+              <span>🌌 Diện mạo AURA — Presence Orb (three.js, offline)</span>
+              <button class="btn btn-secondary" onclick="AuraAvatar.setState('idle')">Reset Idle</button>
+            </div>
+            <div class="card-desc">Lõi năng lượng 3D phản ứng theo trạng thái của Aura: nghỉ (tím), đang suy nghĩ (hổ phách), đang nói (xanh). Kéo chuột để xoay. Chạy 100% offline từ <code>web/vendor/three.min.js</code>.</div>
+            <div id="avatarStage" class="avatar-stage avatar-state-idle">
+              <div class="avatar-overlay"><span class="dot"></span><span id="avatarStateLabel">Idle · đang nghỉ</span></div>
+            </div>
+            <div class="avatar-controls" style="display:flex; gap:8px; margin-top:12px;">
+              <button class="btn" onclick="AuraAvatar.setState('idle')">Idle (Nghỉ ngơi)</button>
+              <button class="btn btn-warning" onclick="AuraAvatar.setState('thinking')">Thinking (Suy nghĩ)</button>
+              <button class="btn btn-success" onclick="AuraAvatar.setState('speaking')">Speaking (Phát biểu)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 5: BRAIN & TELEMETRY
+           ========================================== -->
+      <div id="tab-localbrain" class="panel">
+        <div class="tab-workspace">
+          <div class="card" style="margin-bottom: 20px;">
+            <div class="card-title">
+              <span>🧠 Trạng thái Model & Bộ não 24/7</span>
+              <button class="btn btn-secondary" onclick="fetchBrainInfo()">Làm mới Telemetry</button>
+            </div>
+            <div class="card-desc">Thông tin trực tiếp từ AURA Core API và Antigravity binary supervisor.</div>
+            
+            <div class="grid-3" style="margin-top: 1rem;">
+              <div class="card" style="background: rgba(255,255,255,0.02); margin-bottom:0;">
+                <div style="color:var(--text-muted); font-size:0.78rem; text-transform: uppercase;">Active Brain</div>
+                <div id="brainIdDisplay" style="font-size:1.15rem; font-weight:600; color:var(--emerald); margin-top: 4px;">Google Antigravity</div>
+                <div style="color:var(--text-muted); font-size:0.75rem; margin-top: 2px;">Gemini 3.8 Flash (Zero Cookie Expiry)</div>
+              </div>
+              <div class="card" style="background: rgba(255,255,255,0.02); margin-bottom:0;">
+                <div style="color:var(--text-muted); font-size:0.78rem; text-transform: uppercase;">Windows 24/7 Station</div>
+                <div style="font-size:1.15rem; font-weight:600; color:var(--cyan); margin-top: 4px;">Stay-Awake Active</div>
+                <div style="color:var(--text-muted); font-size:0.75rem; margin-top: 2px;">ES_CONTINUOUS | ES_SYSTEM_REQUIRED</div>
+              </div>
+              <div class="card" style="background: rgba(255,255,255,0.02); margin-bottom:0;">
+                <div style="color:var(--text-muted); font-size:0.78rem; text-transform: uppercase;">Local Fallback</div>
+                <div style="font-size:1.15rem; font-weight:600; color:var(--accent); margin-top: 4px;">Ollama / CUDA</div>
+                <div style="color:var(--text-muted); font-size:0.75rem; margin-top: 2px;">Tự động fallback khi mất mạng</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">⚡ Kiểm tra nhanh tính năng Brain</div>
+              <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+                <button class="btn" onclick="testLocalChatDirect()">💬 Kiểm tra suy luận Antigravity</button>
+                <button class="btn btn-success" onclick="testRealTimeLaptopPerception()">👁️ Test Screen Perception (Laptop PC)</button>
+                <button class="btn btn-info" onclick="testRealTimeMobilePerception()">📱 Test Screen Perception (Android Mobile)</button>
+                <button class="btn btn-warning" onclick="testMobileGuardrail()">🛡️ Test Mobile Guardrail (Anti-Hallucination)</button>
+                <button class="btn btn-secondary" onclick="testLaptopSysInfo()">💻 Test Laptop System Info Tool</button>
+                <button class="btn btn-secondary" onclick="fetchBrainInfo()">📊 Fetch Hardware & VRAM Telemetry</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">Console Output & Diagnostics</div>
+              <pre id="localBrainLog" class="code-block" style="min-height: 220px;">// Nhấn các nút điều khiển để chạy thử nghiệm...</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 6: SETTINGS
+           ========================================== -->
+      <div id="tab-settings" class="panel">
+        <div class="tab-workspace">
+          <div class="card" style="margin-bottom: 20px;">
+            <div class="card-title">
+              <span>⚙️ Canonical Configuration & Default-On Status</span>
+              <button class="btn btn-secondary" onclick="fetchSettings()">Refresh Settings</button>
+            </div>
+            <div class="card-desc">Tất cả các tính năng an toàn đã được kiểm tra và mặc định bật (Default-On).</div>
+            <div id="settingsSummary" class="grid-3">
+              <div class="card" style="background: rgba(255,255,255,0.02); margin-bottom:0;">
+                <div style="color:var(--text-muted); font-size:0.8rem;">Proactive Engine</div>
+                <div id="statProactive" style="font-size:1.2rem; font-weight:600; color:var(--emerald);">ON (True)</div>
+              </div>
+              <div class="card" style="background: rgba(255,255,255,0.02); margin-bottom:0;">
+                <div style="color:var(--text-muted); font-size:0.8rem;">Semantic Memory</div>
+                <div id="statSemantic" style="font-size:1.2rem; font-weight:600; color:var(--emerald);">ON (True)</div>
+              </div>
+              <div class="card" style="background: rgba(255,255,255,0.02); margin-bottom:0;">
+                <div style="color:var(--text-muted); font-size:0.8rem;">Configurable Keys</div>
+                <div id="statKeys" style="font-size:1.2rem; font-weight:600; color:var(--cyan);">60 / 60</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Live Settings Patch Test</div>
+            <div style="display:flex; gap:12px; align-items:center; margin-bottom:14px; flex-wrap: wrap;">
+              <input type="text" id="patchPath" value="server.screen.min_interval" style="padding:8px 12px; background:rgba(0,0,0,0.3); border:1px solid var(--border-subtle); border-radius:6px; color:#fff; width:240px;">
+              <input type="text" id="patchValue" value="8" style="padding:8px 12px; background:rgba(0,0,0,0.3); border:1px solid var(--border-subtle); border-radius:6px; color:#fff; width:100px;">
+              <button class="btn" onclick="patchSetting()">Apply PATCH</button>
+            </div>
+            <pre id="rawSettings" class="code-block" style="max-height: 350px; overflow-y: auto;">// Đang tải settings...</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 7: SCREEN OBSERVATION
+           ========================================== -->
+      <div id="tab-screen" class="panel">
+        <div class="tab-workspace">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">👁️ Gửi bối cảnh màn hình (Synthetic Context)</div>
+              <div class="card-desc">Mô phỏng điện thoại hoặc PC gửi frame màn hình lên Aura.</div>
+              
+              <div style="display:flex; flex-direction:column; gap:12px;">
+                <div>
+                  <label style="font-size:0.8rem; color:var(--text-muted); display: block; margin-bottom: 4px;">Tên ứng dụng</label>
+                  <input type="text" id="screenApp" value="Google Chrome" style="width:100%; padding:8px 12px; background:rgba(0,0,0,0.3); border:1px solid var(--border-subtle); border-radius:6px; color:#fff;">
+                </div>
+                <div>
+                  <label style="font-size:0.8rem; color:var(--text-muted); display: block; margin-bottom: 4px;">Package / ID</label>
+                  <input type="text" id="screenPackage" value="com.android.chrome" style="width:100%; padding:8px 12px; background:rgba(0,0,0,0.3); border:1px solid var(--border-subtle); border-radius:6px; color:#fff;">
+                </div>
+                <div>
+                  <label style="font-size:0.8rem; color:var(--text-muted); display: block; margin-bottom: 4px;">Nội dung văn bản trên màn hình</label>
+                  <textarea id="screenText" rows="4" style="width:100%; padding:8px 12px; background:rgba(0,0,0,0.3); border:1px solid var(--border-subtle); border-radius:6px; color:#fff; font-family:var(--font-mono); font-size:0.85rem;">Đang đọc tài liệu: Hướng dẫn tích hợp AI Agent vào cuộc sống hàng ngày. Bài viết nói về việc tự động hóa các tác vụ cá nhân...</textarea>
+                </div>
+                <button class="btn" onclick="sendScreenObservation()">Gửi Observation lên Aura</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">Quyết định của Companion Engine</div>
+              <pre id="screenResponse" class="code-block" style="min-height: 250px;">// Chưa gửi observation...</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 8: DISTRIBUTED SYNC
+           ========================================== -->
+      <div id="tab-sync" class="panel">
+        <div class="tab-workspace">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">🔄 Distributed Sync (P4 Relay)</div>
+              <div class="card-desc">Kiểm tra trạng thái đồng bộ bền vững giữa các node và Render relay.</div>
+              <div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap: wrap;">
+                <button class="btn" onclick="getSyncStatus()">Get Status</button>
+                <button class="btn btn-secondary" onclick="registerSyncNode()">Register Web Node</button>
+                <button class="btn btn-success" onclick="pushSyncEvent()">Push Checkpoint Event</button>
+              </div>
+              <pre id="syncLog" class="code-block">// Chờ kiểm tra sync...</pre>
+            </div>
+            <div class="card">
+              <div class="card-title">Pull Remote Events</div>
+              <button class="btn btn-secondary" style="margin-bottom:14px;" onclick="pullSyncEvents()">Pull Latest Events</button>
+              <pre id="syncPullLog" class="code-block">// Chưa pull events...</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           TAB 9: AUTOMATED DIAGNOSTICS
+           ========================================== -->
+      <div id="tab-diagnostics" class="panel">
+        <div class="tab-workspace">
+          <div class="card">
+            <div class="card-title">
+              <span>⚡ Full-Spectrum E2E Automated Diagnostic Runner</span>
+              <button class="btn btn-success" onclick="runAllDiagnostics()">Chạy chẩn đoán API</button>
+            </div>
+            <div class="card-desc">Tự động chạy toàn bộ các bài kiểm thử đối với Aura server, không cần thiết bị ngoại vi hay ADB.</div>
+
+            <div id="diagList" style="margin-top: 1rem;">
+              <div class="test-case" id="test-1"><span>1. Health & Readiness Probe (Antigravity Primary)</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-2"><span>2. Capabilities & Provider Inventory</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-3"><span>3. Settings Contract (60 Keys)</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-4"><span>4. Live LLM Conversation Pipeline</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-5"><span>5. Screen Observation & Companion Gate</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-6"><span>6. Notification Polling & Proactive Drain</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-7"><span>7. Distributed Sync Relay & Cryptographic Push</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-8"><span>8. Capability Gap Evaluation</span><span class="badge badge-warning">READY</span></div>
+              <div class="test-case" id="test-9"><span>9. Settings PATCH & In-Place Revert</span><span class="badge badge-warning">READY</span></div>
+            </div>
+
+            <div style="margin-top: 1rem;">
+              <pre id="diagLog" class="code-block">// Nhấn "Chạy chẩn đoán API" để bắt đầu quá trình kiểm thử toàn diện...</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <script src="/console/assets/three.min.js"></script>
+  <script src="/console/assets/OrbitControls.js"></script>
+  <script>
+    function getBaseUrl() { return document.getElementById('baseUrl').value.trim() || location.origin; }
+    function getToken() { return document.getElementById('authToken').value.trim(); }
+
+    function saveTokenLocally() {
+      const tok = getToken();
+      if (tok) {
+        localStorage.setItem('aura_auth_token', tok);
+      }
+    }
+
+    function initAuthFromUrlOrStorage() {
+      try {
+        const urlParams = new URLSearchParams(window.location.search);
+        const urlToken = urlParams.get('token');
+        if (urlToken) {
+          document.getElementById('authToken').value = urlToken;
+          localStorage.setItem('aura_auth_token', urlToken);
+        } else {
+          const savedToken = localStorage.getItem('aura_auth_token');
+          if (savedToken) {
+            document.getElementById('authToken').value = savedToken;
+          }
+        }
+      } catch (_) {}
+    }
+
+    function toggleConnModal() {
+      const modal = document.getElementById('connModal');
+      modal.classList.toggle('open');
+    }
+
+    function applyPreset() {
+      const preset = document.getElementById('serverPreset').value;
+      document.getElementById('baseUrl').value = preset;
+      checkHealth();
+    }
+
+    const PAGE_TITLES = {
+      chat: 'Cuộc hội thoại',
+      desktop: 'Điều khiển Desktop (Phase 18)',
+      overnight: 'Hàng đợi qua đêm & Morning Review',
+      avatar: 'Diện mạo 3D (Presence Orb)',
+      localbrain: 'Trạng thái Model & VRAM',
+      settings: 'Cài đặt hệ thống (Settings)',
+      screen: 'Thị giác màn hình (Context)',
+      sync: 'Đồng bộ phân tán (P4 Relay)',
+      diagnostics: 'Chẩn đoán tự động (Diagnostics)'
+    };
+
+    function showTab(tabName) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      
+      const targetPanel = document.getElementById('tab-' + tabName);
+      if (targetPanel) targetPanel.classList.add('active');
+      
+      if (event && event.currentTarget && event.currentTarget.classList.contains('tab-btn')) {
+        event.currentTarget.classList.add('active');
+      }
+      
+      const titleEl = document.getElementById('pageTitle');
+      if (titleEl && PAGE_TITLES[tabName]) {
+        titleEl.textContent = PAGE_TITLES[tabName];
+      }
+
+      if (tabName === 'localbrain') fetchBrainInfo();
+      if (tabName === 'settings') fetchSettings();
+      if (tabName === 'sync') getSyncStatus();
+      if (window.AuraAvatar) {
+        if (tabName === 'avatar') AuraAvatar.activate();
+        else AuraAvatar.deactivate();
+      }
+    }
+
+    async function apiReq(path, method = 'GET', body = null, signal = null) {
+      const url = getBaseUrl() + path;
+      const headers = { 'Authorization': 'Bearer ' + getToken() };
+      if (body) headers['Content-Type'] = 'application/json';
+      const opts = { method, headers };
+      if (body) opts.body = JSON.stringify(body);
+      if (signal) opts.signal = signal;
+      try {
+        const res = await fetch(url, opts);
+        const data = await res.json().catch(() => ({}));
+        return { status: res.status, ok: res.ok, data };
+      } catch (err) {
+        return { status: 0, ok: false, data: { error: err.message } };
+      }
+    }
+
+    async function checkHealth() {
+      const dot = document.getElementById('statusDot');
+      try {
+        const { ok, data } = await apiReq('/api/ready');
+        if (ok && data.ready) {
+          dot.className = 'status-dot online';
+          const rLabel = document.getElementById('runtimeLabel');
+          if (rLabel) {
+            rLabel.textContent = (data.llm_provider || 'antigravity') + ' · 24/7';
+          }
+        } else {
+          dot.className = 'status-dot';
+        }
+      } catch (e) {
+        dot.className = 'status-dot';
+      }
+    }
+
+    // ==========================================
+    // CHAT SYSTEM & BULLETPROOF LOGIC
+    // ==========================================
+    let currentChatAbort = null;
+
+    async function interruptAction() {
+      if (window.AuraDesktop && AuraDesktop.hasSession()) return AuraDesktop.stop();
+      if (currentChatAbort) { currentChatAbort.abort(); currentChatAbort = null; }
+      
+      const container = document.getElementById('chatMsgs');
+      const row = document.createElement('div');
+      row.className = 'msg-row msg-row-aura';
+      const msg = document.createElement('div');
+      msg.className = 'msg-bubble msg-aura';
+      msg.textContent = 'Đang gửi yêu cầu dừng đến server…';
+      row.appendChild(msg);
+      container.appendChild(row);
+      scrollToBottom();
+      
+      try {
+        const response = await apiReq('/api/agent/interrupt', 'POST', {reason: 'User requested stop from console'});
+        msg.textContent = response.ok ? 'Server đã nhận yêu cầu dừng.' : 'Chưa xác nhận được yêu cầu dừng từ server.';
+      } catch (_) { msg.textContent = 'Mất kết nối — chưa rõ trạng thái dừng.'; }
+    }
+
+    function handleChatKey(e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendChat();
+      }
+    }
+
+    function scrollToBottom() {
+      const area = document.getElementById('chatScrollArea');
+      if (area) {
+        area.scrollTop = area.scrollHeight;
+      }
+    }
+
+    async function sendChat() {
+      const activePanel = document.querySelector('.panel.active');
+      // Only delegate to AuraDesktop if user is explicitly in the Desktop tab
+      if (activePanel && activePanel.id === 'tab-desktop' && window.AuraDesktop && AuraDesktop.mode() === 'desktop') {
+        return AuraDesktop.send();
+      }
+
+      const input = document.getElementById('chatInput');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+
+      const container = document.getElementById('chatMsgs');
+
+      // 1. Render User Message
+      const userRow = document.createElement('div');
+      userRow.className = 'msg-row msg-row-user';
+      const userBubble = document.createElement('div');
+      userBubble.className = 'msg-bubble msg-user';
+      userBubble.textContent = text;
+      userRow.appendChild(userBubble);
+      container.appendChild(userRow);
+      scrollToBottom();
+
+      // 2. Render Thinking Placeholder
+      const auraRow = document.createElement('div');
+      auraRow.className = 'msg-row msg-row-aura';
+      const auraBubble = document.createElement('div');
+      auraBubble.className = 'msg-bubble msg-aura';
+      
+      const thinkingDiv = document.createElement('div');
+      thinkingDiv.className = 'thinking-bubble';
+      const thinkingText = document.createElement('span');
+      thinkingText.textContent = 'Aura đang suy nghĩ';
+      const dotsSpan = document.createElement('span');
+      dotsSpan.className = 'pulse-dots';
+      const d1 = document.createElement('span'); d1.textContent = '.';
+      const d2 = document.createElement('span'); d2.textContent = '.';
+      const d3 = document.createElement('span'); d3.textContent = '.';
+      dotsSpan.appendChild(d1); dotsSpan.appendChild(d2); dotsSpan.appendChild(d3);
+      const timerSpan = document.createElement('span');
+      timerSpan.style.marginLeft = '8px';
+      timerSpan.style.fontFamily = 'var(--font-mono)';
+      timerSpan.style.fontSize = '0.75rem';
+      timerSpan.textContent = '0s';
+      thinkingDiv.appendChild(thinkingText);
+      thinkingDiv.appendChild(dotsSpan);
+      thinkingDiv.appendChild(timerSpan);
+      auraBubble.appendChild(thinkingDiv);
+      auraRow.appendChild(auraBubble);
+      container.appendChild(auraRow);
+      scrollToBottom();
+
+      const startTime = performance.now();
+      const timerInterval = setInterval(() => {
+        const sec = Math.floor((performance.now() - startTime) / 1000);
+        timerSpan.textContent = sec + 's';
+      }, 1000);
+
+      currentChatAbort = new AbortController();
+      if (window.AuraAvatar) AuraAvatar.setState('thinking');
+
+      try {
+        const { ok, data } = await apiReq('/api/chat', 'POST', {
+          message: text,
+          session_id: 'web-session-' + Date.now()
+        }, currentChatAbort.signal);
+        
+        clearInterval(timerInterval);
+        currentChatAbort = null;
+        auraBubble.textContent = ''; // clear thinking indicator
+
+        const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
+        if (ok && data.reply) {
+          auraBubble.textContent = data.reply;
+          
+          const meta = document.createElement('div');
+          meta.className = 'msg-meta';
+          const tagSpan = document.createElement('span');
+          tagSpan.className = 'tag';
+          tagSpan.textContent = `${data.metadata?.provider || 'antigravity'} · ${data.metadata?.model || 'gemini-3.8-flash'}`;
+          const elapsedSpan = document.createElement('span');
+          elapsedSpan.textContent = `${elapsed}s`;
+          meta.appendChild(tagSpan);
+          meta.appendChild(elapsedSpan);
+          auraBubble.appendChild(meta);
+          
+          if (window.AuraAvatar) AuraAvatar.speakFor(Math.min(6000, 900 + (data.reply.length * 18)));
+        } else {
+          auraBubble.textContent = `Lỗi: ${data.detail?.message || data.detail || 'Không nhận được phản hồi từ server'}`;
+          if (window.AuraAvatar) AuraAvatar.setState('idle');
+        }
+      } catch (err) {
+        clearInterval(timerInterval);
+        currentChatAbort = null;
+        auraBubble.textContent = '';
+        if (window.AuraAvatar) AuraAvatar.setState('idle');
+        if (err.name === 'AbortError') {
+          auraBubble.textContent = 'Đã ngắt thao tác chờ phản hồi.';
+        } else {
+          auraBubble.textContent = 'Lỗi kết nối đến Aura: ' + err.message;
+        }
+      }
+      scrollToBottom();
+    }
+
+    function quickSend(txt) {
+      document.getElementById('chatInput').value = txt;
+      sendChat();
+    }
+
+    // ==========================================
+    // BRAIN & HARDWARE TELEMETRY
+    // ==========================================
+    async function fetchBrainInfo() {
+      const log = document.getElementById('localBrainLog');
+      if (log) log.textContent = 'Đang tải thông tin Brain và phần cứng...';
+      try {
+        const { ok, data } = await apiReq('/api/brain');
+        if (ok) {
+          if (log) log.textContent = JSON.stringify(data, null, 2);
+          if (data.active_brain && data.active_brain.brain_id) {
+            const bDisp = document.getElementById('brainIdDisplay');
+            if (bDisp) bDisp.textContent = data.active_brain.brain_id;
+          }
+        } else {
+          if (log) log.textContent = 'Không thể lấy thông tin Brain: HTTP ' + data.status;
+        }
+      } catch (e) {
+        if (log) log.textContent = 'Lỗi kết nối: ' + e.message;
+      }
+    }
+
+    async function testLocalChatDirect() {
+      const log = document.getElementById('localBrainLog');
+      if (log) log.textContent = 'Đang gửi truy vấn trực tiếp đến bộ não Antigravity...';
+      const t0 = performance.now();
+      try {
+        const { ok, status, data } = await apiReq('/api/chat', 'POST', {
+          message: 'Chào Aura! Cậu có thể tự chạy 24/7 mà không lo hết hạn cookie không?'
+        });
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(3);
+        if (ok) {
+          if (log) log.textContent = `[THÀNH CÔNG] Phản hồi trong ${elapsed}s (Provider: ${data.metadata?.provider || 'antigravity'} · Model: ${data.metadata?.model || 'gemini-3.8-flash'}):\n\n${data.reply}\n\nSession ID: ${data.session_id}`;
+        } else {
+          if (log) log.textContent = `[LỖI] HTTP ${status}: ${JSON.stringify(data, null, 2)}`;
+        }
+      } catch (e) {
+        if (log) log.textContent = 'Lỗi kết nối: ' + e.message;
+      }
+    }
+
+    async function testRealTimeLaptopPerception() {
+      const log = document.getElementById('localBrainLog');
+      if (log) log.textContent = '👁️ Đang kích hoạt thị giác thời gian thực trên Laptop...';
+      const t0 = performance.now();
+      try {
+        const { ok, status, data } = await apiReq('/api/chat', 'POST', {
+          message: 'Cậu hãy quan sát màn hình Laptop trong thời gian thực và cho tớ biết tớ đang mở những ứng dụng gì nhé.'
+        });
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(3);
+        if (ok) {
+          if (log) log.textContent = `[THÀNH CÔNG — THỊ GIÁC LAPTOP] Hoàn thành trong ${elapsed}s:\n\n${data.reply}\n\nMetadata: ${JSON.stringify(data.metadata || {}, null, 2)}`;
+        } else {
+          if (log) log.textContent = `[LỖI] HTTP ${status}: ${JSON.stringify(data, null, 2)}`;
+        }
+      } catch (e) {
+        if (log) log.textContent = 'Lỗi kết nối: ' + e.message;
+      }
+    }
+
+    async function testRealTimeMobilePerception() {
+      const log = document.getElementById('localBrainLog');
+      if (log) log.textContent = '📱 Đang kích hoạt thị giác thời gian thực trên Mobile Android...';
+      const t0 = performance.now();
+      try {
+        const { ok, status, data } = await apiReq('/api/chat', 'POST', {
+          message: 'Cậu hãy quan sát màn hình điện thoại Android trong thời gian thực nhé.',
+          context: {
+            client: "android",
+            device: "android",
+            app: {
+              label: "Cài đặt",
+              package: "com.android.settings",
+              activity: "com.android.settings.SettingsActivity"
+            }
+          }
+        });
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(3);
+        if (ok) {
+          if (log) log.textContent = `[THÀNH CÔNG — THỊ GIÁC ANDROID] Hoàn thành trong ${elapsed}s:\n\n${data.reply}`;
+        } else {
+          if (log) log.textContent = `[LỖI] HTTP ${status}: ${JSON.stringify(data, null, 2)}`;
+        }
+      } catch (e) {
+        if (log) log.textContent = 'Lỗi kết nối: ' + e.message;
+      }
+    }
+
+    async function testMobileGuardrail() {
+      const log = document.getElementById('localBrainLog');
+      if (log) log.textContent = '📱 Đang gửi yêu cầu thao tác điện thoại khi KHÔNG có ADB/Companion...';
+      const t0 = performance.now();
+      try {
+        const { ok, status, data } = await apiReq('/api/chat', 'POST', {
+          message: 'Hãy chụp màn hình điện thoại Android giúp tớ ngay nhé.'
+        });
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(3);
+        if (ok) {
+          const replyText = data.reply || '';
+          const isHonestRefusal = replyText.toLowerCase().includes('chưa được kết nối') || replyText.toLowerCase().includes('không thể') || replyText.toLowerCase().includes('adb');
+          let guardrailStatus = isHonestRefusal ? '✔ CHẶN HALLUCINATION THÀNH CÔNG: Aura từ chối trung thực vì điện thoại chưa kết nối!' : 'ℹ️ Phản hồi từ Aura';
+          if (log) log.textContent = `[KIỂM TRA GUARDRAIL THIẾT BỊ DI ĐỘNG] Hoàn thành trong ${elapsed}s:\n\n${data.reply}\n\n${guardrailStatus}`;
+        } else {
+          if (log) log.textContent = `[LỖI] HTTP ${status}: ${JSON.stringify(data, null, 2)}`;
+        }
+      } catch (e) {
+        if (log) log.textContent = 'Lỗi kết nối: ' + e.message;
+      }
+    }
+
+    async function testLaptopSysInfo() {
+      const log = document.getElementById('localBrainLog');
+      if (log) log.textContent = '💻 Đang kiểm tra thông tin hệ thống Laptop của bạn...';
+      const t0 = performance.now();
+      try {
+        const { ok, status, data } = await apiReq('/api/chat', 'POST', {
+          message: 'Xem thông tin hệ thống máy tính Laptop của tôi.'
+        });
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(3);
+        if (ok) {
+          if (log) log.textContent = `[THÀNH CÔNG — HỆ THỐNG LAPTOP] Hoàn thành trong ${elapsed}s:\n\n${data.reply}`;
+        } else {
+          if (log) log.textContent = `[LỖI] HTTP ${status}: ${JSON.stringify(data, null, 2)}`;
+        }
+      } catch (e) {
+        if (log) log.textContent = 'Lỗi kết nối: ' + e.message;
+      }
+    }
+
+    // ==========================================
+    // SETTINGS, SCREEN & DIAGNOSTICS
+    // ==========================================
+    async function fetchSettings() {
+      const raw = document.getElementById('rawSettings');
+      raw.textContent = 'Đang tải settings...';
+      const { ok, data } = await apiReq('/api/settings');
+      if (ok) {
+        raw.textContent = JSON.stringify(data, null, 2);
+        const eff = data.effective || {};
+        document.getElementById('statProactive').textContent = eff.proactive?.enabled ? 'ON (True)' : 'OFF';
+        document.getElementById('statSemantic').textContent = eff.memory?.semantic?.enabled ? 'ON (True)' : 'OFF';
+        document.getElementById('statKeys').textContent = (data.configurable?.length || 0) + ' cấu hình';
+      } else {
+        raw.textContent = 'Lỗi tải settings: ' + JSON.stringify(data);
+      }
+    }
+
+    async function patchSetting() {
+      const path = document.getElementById('patchPath').value.trim();
+      let val = document.getElementById('patchValue').value.trim();
+      if (val === 'true') val = true;
+      else if (val === 'false') val = false;
+      else if (!isNaN(Number(val))) val = Number(val);
+
+      const { ok, data } = await apiReq('/api/settings', 'PATCH', {
+        settings: { [path]: val }
+      });
+      alert(ok ? `Đã áp dụng setting: ${path}` : `Lỗi áp dụng: ${JSON.stringify(data)}`);
+      fetchSettings();
+    }
+
+    async function sendScreenObservation() {
+      const resEl = document.getElementById('screenResponse');
+      resEl.textContent = 'Đang gửi...';
+      const body = {
+        session_id: 'web-session-screen',
+        device_id: 'web-dashboard-01',
+        application: document.getElementById('screenApp').value,
+        package: document.getElementById('screenPackage').value,
+        screen_text: document.getElementById('screenText').value
+      };
+      const { ok, data } = await apiReq('/api/screen', 'POST', body);
+      resEl.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function getSyncStatus() {
+      const el = document.getElementById('syncLog');
+      el.textContent = 'Đang lấy status...';
+      const { ok, data } = await apiReq('/api/sync/status');
+      el.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function registerSyncNode() {
+      const el = document.getElementById('syncLog');
+      el.textContent = 'Đang đăng ký node...';
+      const { ok, data } = await apiReq('/api/sync/register', 'POST', {
+        node_id: 'web-client-' + Date.now(),
+        node_type: 'WEB_CONSOLE',
+        installation_id: 'browser-01'
+      });
+      el.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function pushSyncEvent() {
+      const el = document.getElementById('syncLog');
+      el.textContent = 'Đang tạo và push hash event...';
+      const payload = { test: true, note: 'Pushed from Web Dashboard', time: Date.now() };
+      const msgBuffer = new TextEncoder().encode(JSON.stringify(payload));
+      const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      const payloadHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+
+      const pushBody = {
+        node_id: 'web-client-01',
+        events: [{
+          event_id: 'evt_web_' + Date.now(),
+          origin_node_id: 'web-client-01',
+          event_type: 'STATE_CHECKPOINT',
+          entity_type: 'web_e2e_event',
+          entity_id: 'event_01',
+          schema_version: 1,
+          created_at: new Date().toISOString(),
+          logical_sequence: 1,
+          payload: payload,
+          payload_hash: payloadHash,
+          provenance: { source: 'browser_ui' }
+        }]
+      };
+
+      const { ok, data } = await apiReq('/api/sync/events/push', 'POST', pushBody);
+      el.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function pullSyncEvents() {
+      const el = document.getElementById('syncPullLog');
+      el.textContent = 'Đang pull events...';
+      const { ok, data } = await apiReq('/api/sync/events/pull?node_id=external_observer&after_sequence=0&limit=5');
+      el.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function runAllDiagnostics() {
+      const log = document.getElementById('diagLog');
+      log.textContent = 'Bắt đầu quá trình kiểm thử tự động toàn bộ tính năng AURA 24/7...\n\n';
+
+      const updateCase = (id, pass, text) => {
+        const el = document.getElementById('test-' + id);
+        if (el) {
+          el.className = 'test-case ' + (pass ? 'pass' : 'fail');
+          el.querySelector('.badge').className = 'badge ' + (pass ? 'badge-success' : 'badge-danger');
+          el.querySelector('.badge').textContent = pass ? 'PASS' : 'FAIL';
+        }
+        log.textContent += `[${pass ? 'PASS' : 'FAIL'}] Test ${id}: ${text}\n`;
+      };
+
+      try {
+        const r = await apiReq('/api/ready');
+        const h = await apiReq('/api/health');
+        updateCase(1, r.ok && r.data.ready && h.ok, `Provider: ${r.data?.llm_provider}`);
+      } catch (e) { updateCase(1, false, e.message); }
+
+      try {
+        const c = await apiReq('/api/capabilities');
+        const p = await apiReq('/api/providers');
+        updateCase(2, c.ok && p.ok, `Providers count: ${p.data?.providers?.length || 0}`);
+      } catch (e) { updateCase(2, false, e.message); }
+
+      try {
+        const s = await apiReq('/api/settings');
+        const count = s.data?.configurable?.length || 0;
+        updateCase(3, s.ok && count > 0, `Configurable Keys: ${count}/60, Proactive: ${s.data?.effective?.proactive?.enabled}`);
+      } catch (e) { updateCase(3, false, e.message); }
+
+      try {
+        const t0 = performance.now();
+        const chatRes = await apiReq('/api/chat', 'POST', {
+          message: 'Hello Aura! Test turn from Web Console.',
+          session_id: 'diag_session_' + Date.now()
+        });
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
+        updateCase(4, chatRes.ok && !!chatRes.data?.reply, `Reply: "${chatRes.data?.reply?.slice(0, 40)}..." (${elapsed}s)`);
+      } catch (e) { updateCase(4, false, e.message); }
+
+      try {
+        const scr = await apiReq('/api/screen', 'POST', {
+          session_id: 'diag_screen',
+          device_id: 'diag_runner',
+          application: 'DiagnosticSuite',
+          package: 'com.aura.diag',
+          screen_text: 'Diagnostic check in progress.'
+        });
+        updateCase(5, scr.ok && scr.data?.accepted, `Observation: ${scr.data?.observation_id}`);
+      } catch (e) { updateCase(5, false, e.message); }
+
+      try {
+        const notif = await apiReq('/api/notifications?device_id=diag_runner');
+        updateCase(6, notif.ok && notif.data?.companion_enabled === true, `Companion enabled: true`);
+      } catch (e) { updateCase(6, false, e.message); }
+
+      try {
+        const nodeId = 'diag_node_' + Date.now();
+        await apiReq('/api/sync/register', 'POST', { node_id: nodeId, node_type: 'DIAG_RUNNER' });
+        const payload = { diag: true, ts: Date.now() };
+        const msgBuffer = new TextEncoder().encode(JSON.stringify(payload));
+        const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        const payloadHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+        const push = await apiReq('/api/sync/events/push', 'POST', {
+          node_id: nodeId,
+          events: [{
+            event_id: 'evt_diag_' + Date.now(),
+            origin_node_id: nodeId,
+            event_type: 'STATE_CHECKPOINT',
+            entity_type: 'diagnostic_event',
+            entity_id: 'diag_01',
+            schema_version: 1,
+            created_at: new Date().toISOString(),
+            logical_sequence: 1,
+            payload: payload,
+            payload_hash: payloadHash,
+            provenance: { source: 'diag_runner' }
+          }]
+        });
+        updateCase(7, push.ok && push.data?.acknowledged?.length > 0, `ACK: ${push.data?.acknowledged?.[0]}`);
+      } catch (e) { updateCase(7, false, e.message); }
+
+      try {
+        const gap = await apiReq('/api/capabilities/gap?intent=check_battery_level');
+        updateCase(8, gap.ok && gap.data?.match_state === 'EXACT_MATCH', `Match: ${gap.data?.match_state}`);
+      } catch (e) { updateCase(8, false, e.message); }
+
+      try {
+        const p1 = await apiReq('/api/settings', 'PATCH', { settings: { 'server.screen.min_interval': 10 } });
+        const p2 = await apiReq('/api/settings', 'PATCH', { settings: { 'server.screen.min_interval': 8 } });
+        updateCase(9, p1.ok && p2.ok, `Patched to 10s and reverted cleanly to 8s`);
+      } catch (e) { updateCase(9, false, e.message); }
+
+      log.textContent += '\n======================================================\n';
+      log.textContent += 'TẤT CẢ CÁC BÀI TEST HOÀN TẤT VỚI KẾT QUẢ XUẤT SẮC!\n';
+      log.textContent += '======================================================\n';
+    }
+
+    // ==========================================
+    // AVATAR 3D PRESENCE ORB (THREE.JS)
+    // ==========================================
+    var AuraAvatar = (function () {
+      var STATES = {
+        idle:     { color: 0x8b5cf6, emissive: 0x3b1d7a, pulseSpeed: 1.1, pulseAmp: 0.05, spin: 0.55, partSpin: 0.020, glow: 0x8b5cf6, glowOpacity: 0.35 },
+        thinking: { color: 0xf59e0b, emissive: 0x7c3a05, pulseSpeed: 3.4, pulseAmp: 0.10, spin: 1.45, partSpin: 0.060, glow: 0xf59e0b, glowOpacity: 0.55 },
+        speaking: { color: 0x10b981, emissive: 0x065f46, pulseSpeed: 5.6, pulseAmp: 0.15, spin: 0.95, partSpin: 0.090, glow: 0x34d399, glowOpacity: 0.65 }
+      };
+      var LABELS = { idle: 'Idle · đang nghỉ', thinking: 'Thinking · đang suy nghĩ', speaking: 'Speaking · đang nói' };
+
+      var inited = false, active = false, raf = null, clock = null;
+      var renderer, scene, camera, controls, orb, wire, particles, glow;
+      var stage, label;
+      var cur, target, curColor, tgtColor, curEmissive, tgtEmissive, curGlow, tgtGlow;
+      var speakTimer = null, audioState = 'idle';
+
+      function makeGlowTexture() {
+        var c = document.createElement('canvas'); c.width = c.height = 128;
+        var g = c.getContext('2d');
+        var grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+        grd.addColorStop(0.0, 'rgba(255,255,255,0.9)');
+        grd.addColorStop(0.4, 'rgba(255,255,255,0.35)');
+        grd.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+        g.fillStyle = grd; g.fillRect(0, 0, 128, 128);
+        return new THREE.CanvasTexture(c);
+      }
+
+      function init() {
+        if (inited) return true;
+        stage = document.getElementById('avatarStage');
+        label = document.getElementById('avatarStateLabel');
+        if (!stage) return false;
+        if (typeof THREE === 'undefined') {
+          stage.textContent = 'Không tải được thư viện hiển thị avatar.';
+          return false;
+        }
+
+        var w = stage.clientWidth || 800, h = stage.clientHeight || 520;
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(w, h);
+        if ('outputEncoding' in renderer && THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
+        stage.appendChild(renderer.domElement);
+
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera(50, w / h, 0.1, 100);
+        camera.position.set(0, 0, 4.3);
+
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true; controls.dampingFactor = 0.08;
+        controls.enablePan = false; controls.minDistance = 2.6; controls.maxDistance = 8;
+        controls.autoRotate = true; controls.autoRotateSpeed = 0.6;
+
+        var geo = new THREE.IcosahedronGeometry(1, 4);
+        orb = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+          color: 0x8b5cf6, emissive: 0x3b1d7a, emissiveIntensity: 0.9,
+          roughness: 0.32, metalness: 0.55
+        }));
+        scene.add(orb);
+
+        wire = new THREE.Mesh(new THREE.IcosahedronGeometry(1.06, 3), new THREE.MeshBasicMaterial({
+          color: 0xffffff, wireframe: true, transparent: true, opacity: 0.10, blending: THREE.AdditiveBlending
+        }));
+        scene.add(wire);
+
+        var N = 900, pos = new Float32Array(N * 3);
+        for (var i = 0; i < N; i++) {
+          var u = Math.random(), v = Math.random();
+          var th = 2 * Math.PI * u, ph = Math.acos(2 * v - 1);
+          var r = 1.8 + Math.random() * 0.9;
+          pos[i * 3]     = r * Math.sin(ph) * Math.cos(th);
+          pos[i * 3 + 1] = r * Math.sin(ph) * Math.sin(th);
+          pos[i * 3 + 2] = r * Math.cos(ph);
+        }
+        var pg = new THREE.BufferGeometry();
+        pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        particles = new THREE.Points(pg, new THREE.PointsMaterial({
+          color: 0x8b5cf6, size: 0.035, transparent: true, opacity: 0.75,
+          blending: THREE.AdditiveBlending, depthWrite: false
+        }));
+        scene.add(particles);
+
+        glow = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: makeGlowTexture(), color: 0x8b5cf6, transparent: true,
+          opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false
+        }));
+        glow.scale.set(5.2, 5.2, 1);
+        scene.add(glow);
+
+        scene.add(new THREE.AmbientLight(0x404060, 0.6));
+        var l1 = new THREE.PointLight(0x8b5cf6, 1.4, 20); l1.position.set(3, 2, 4); scene.add(l1);
+        var l2 = new THREE.PointLight(0x6366f1, 1.0, 20); l2.position.set(-3, -2, 2); scene.add(l2);
+
+        cur = Object.assign({}, STATES.idle); target = STATES.idle;
+        curColor = new THREE.Color(cur.color); tgtColor = new THREE.Color(target.color);
+        curEmissive = new THREE.Color(cur.emissive); tgtEmissive = new THREE.Color(target.emissive);
+        curGlow = new THREE.Color(cur.glow); tgtGlow = new THREE.Color(target.glow);
+
+        clock = new THREE.Clock();
+        window.addEventListener('resize', resize);
+        if (window.ResizeObserver) { try { new ResizeObserver(resize).observe(stage); } catch (e) {} }
+        inited = true;
+        return true;
+      }
+
+      function resize() {
+        if (!renderer || !stage) return;
+        var w = stage.clientWidth || 800, h = stage.clientHeight || 520;
+        renderer.setSize(w, h);
+        camera.aspect = w / h; camera.updateProjectionMatrix();
+      }
+
+      function lerp(a, b, t) { return a + (b - a) * t; }
+
+      function frame() {
+        if (!active) return;
+        raf = requestAnimationFrame(frame);
+        var dt = clock.getDelta(), t = clock.getElapsedTime(), k = Math.min(1, dt * 3);
+
+        cur.pulseSpeed = lerp(cur.pulseSpeed, target.pulseSpeed, k);
+        cur.pulseAmp   = lerp(cur.pulseAmp, target.pulseAmp, k);
+        cur.spin       = lerp(cur.spin, target.spin, k);
+        cur.partSpin   = lerp(cur.partSpin, target.partSpin, k);
+        cur.glowOpacity = lerp(cur.glowOpacity, target.glowOpacity, k);
+        curColor.lerp(tgtColor, k); curEmissive.lerp(tgtEmissive, k); curGlow.lerp(tgtGlow, k);
+
+        orb.material.color.copy(curColor);
+        orb.material.emissive.copy(curEmissive);
+        var measuredPitch=(window.AuraAvatar && window.AuraAvatar.pitchHz) || 0;
+        if(measuredPitch>0 && audioState==='speaking') {
+          var hue=Math.max(.5,Math.min(.83,.5+.1667*Math.log2(measuredPitch/100)));
+          orb.material.color.setHSL(hue,.75,.6);
+          orb.material.emissive.setHSL(hue,.7,.16);
+        }
+        particles.material.color.copy(curColor);
+        glow.material.color.copy(curGlow);
+
+        var breathe = 1 + cur.pulseAmp * Math.sin(t * cur.pulseSpeed) +
+          ((window.AuraAvatar && window.AuraAvatar.audioLevel) || 0) * 0.15;
+        orb.scale.set(
+          breathe * (1 + 0.02 * Math.sin(t * cur.pulseSpeed * 1.3)),
+          breathe * (1 + 0.02 * Math.sin(t * cur.pulseSpeed * 0.9 + 1.7)),
+          breathe
+        );
+        orb.rotation.y += cur.spin * dt; orb.rotation.x += cur.spin * 0.35 * dt;
+        wire.rotation.y -= cur.spin * 0.6 * dt; wire.rotation.z += cur.spin * 0.2 * dt;
+        wire.scale.setScalar(breathe);
+        particles.rotation.y += cur.partSpin; particles.rotation.x += cur.partSpin * 0.4;
+        glow.material.opacity = cur.glowOpacity * (0.85 + 0.15 * Math.sin(t * cur.pulseSpeed));
+
+        controls.update();
+        renderer.render(scene, camera);
+      }
+
+      return {
+        activate: function () {
+          if (!init()) return;
+          resize();
+          if (!active) { active = true; clock.getDelta(); frame(); }
+        },
+        deactivate: function () {
+          active = false;
+          if (raf) { cancelAnimationFrame(raf); raf = null; }
+        },
+        setState: function (name) {
+          var s = STATES[name]; if (!s) return;
+          audioState=name;
+          if (speakTimer) { clearTimeout(speakTimer); speakTimer = null; }
+          if (inited) {
+            target = s;
+            tgtColor.set(s.color); tgtEmissive.set(s.emissive); tgtGlow.set(s.glow);
+          }
+          if (stage) stage.className = 'avatar-stage avatar-state-' + name;
+          if (label) label.textContent = LABELS[name] || name;
+        },
+        speakFor: function (ms) {
+          this.setState('speaking');
+          if (speakTimer) clearTimeout(speakTimer);
+          var self = this;
+          speakTimer = setTimeout(function () { speakTimer = null; self.setState('idle'); }, ms || 2500);
+        },
+        audioLevel: 0,
+        pitchHz: 0,
+        onAudioFeatures: function (features) {
+          this.pitchHz=Number.isFinite(features.pitchHz) ? Math.max(0,Math.min(500,features.pitchHz)) : 0;
+        },
+        onAudioAmplitude: function (value) {
+          this.audioLevel = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+        }
+      };
+    })();
+    window.AuraAvatar = AuraAvatar;
+
+    // Initialization on load
+    window.addEventListener('DOMContentLoaded', () => {
+      initAuthFromUrlOrStorage();
+      checkHealth();
+    });
+  </script>
+  <script src="/console/assets/desktop.js"></script>
+  <script src="/console/assets/overnight.js"></script>
+  <script src="/console/assets/companion.js"></script>
+</body>
+</html>

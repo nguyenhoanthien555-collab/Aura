@@ -2,10 +2,9 @@ package com.aura.companion.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,10 +24,12 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,8 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -47,17 +46,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aura.companion.ui.hub.HubRoutes
 import com.aura.companion.ui.theme.AuraIcons
-import com.aura.companion.ui.theme.auraGlassBlur
 
 /**
- * Aura's ergonomic bottom Cyber Dock.
+ * Yuna's PRISMA Crystal Editorial Bottom Navigation Dock.
  *
- * Provides instant 1-tap switching between Chat, Memory Hub, Tools/Control Hub,
- * and System Diagnostics without requiring users to navigate multiple nested
- * settings layers.
- *
- * Automatically and seamlessly tucks away when the soft keyboard appears to
- * preserve maximum typing canvas.
+ * Grounded edge-to-edge frosted surface anchored by a crisp 1dp top hairline,
+ * replacing the bulky floating capsule. Clean 10dp active wash + delicate jewel bar.
+ * Automatically tucks away when the soft keyboard opens.
  */
 @Composable
 fun AuraCyberDock(
@@ -70,59 +65,68 @@ fun AuraCyberDock(
 
     AnimatedVisibility(
         visible = !isKeyboardOpen,
-        enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-        exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+        enter = fadeIn(tween(150)) + expandVertically(expandFrom = Alignment.Bottom),
+        exit = fadeOut(tween(120)) + shrinkVertically(shrinkTowards = Alignment.Bottom),
         modifier = modifier,
     ) {
-        val shape = RoundedCornerShape(26.dp)
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-                .auraGlassBlur(
-                    shape = shape,
-                    tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                    elevation = 6.dp,
-                )
-                .clip(shape),
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
+                    .navigationBarsPadding(),
             ) {
-                DockTabItem(
-                    label = "Trò chuyện",
-                    icon = AuraIcons.ChatBubble,
-                    selected = currentRoute == "chat" || currentRoute.isEmpty(),
-                    onClick = { onNavigate("chat") },
-                    modifier = Modifier.weight(1f),
+                // Crisp 1dp PRISMA top architectural hairline
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
                 )
-                DockTabItem(
-                    label = "Báo thức",
-                    icon = AuraIcons.Alarm,
-                    selected = currentRoute == HubRoutes.ALARMS,
-                    onClick = { onNavigate(HubRoutes.ALARMS) },
-                    modifier = Modifier.weight(1f),
-                )
-                DockTabItem(
-                    label = "Trí nhớ",
-                    icon = AuraIcons.KnowledgeGraph,
-                    selected = currentRoute == HubRoutes.MEMORY,
-                    onClick = { onNavigate(HubRoutes.MEMORY) },
-                    modifier = Modifier.weight(1f),
-                )
-                DockTabItem(
-                    label = "Trung tâm",
-                    icon = AuraIcons.Settings,
-                    selected = currentRoute == HubRoutes.HUB || currentRoute == HubRoutes.TOOLS || currentRoute == HubRoutes.DIAGNOSTICS || currentRoute == HubRoutes.AURA,
-                    onClick = { onNavigate(HubRoutes.HUB) },
-                    modifier = Modifier.weight(1f),
-                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DockTabItem(
+                        label = "Trò chuyện",
+                        icon = AuraIcons.ChatBubble,
+                        selected = currentRoute == "chat" || currentRoute.isEmpty(),
+                        onClick = { onNavigate("chat") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockTabItem(
+                        label = "Báo thức",
+                        icon = AuraIcons.Alarm,
+                        selected = currentRoute == HubRoutes.ALARMS,
+                        onClick = { onNavigate(HubRoutes.ALARMS) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockTabItem(
+                        label = "Trí nhớ",
+                        icon = AuraIcons.KnowledgeGraph,
+                        selected = currentRoute == HubRoutes.MEMORY,
+                        onClick = { onNavigate(HubRoutes.MEMORY) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockTabItem(
+                        label = "Trung tâm",
+                        icon = AuraIcons.Settings,
+                        selected = currentRoute == HubRoutes.HUB ||
+                            currentRoute == HubRoutes.TOOLS ||
+                            currentRoute == HubRoutes.DIAGNOSTICS ||
+                            currentRoute == HubRoutes.AURA,
+                        onClick = { onNavigate(HubRoutes.HUB) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -137,25 +141,28 @@ private fun DockTabItem(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(10.dp)
 
     val contentColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(160),
         label = "dockTabColor",
     )
 
     val backgroundAlpha by animateFloatAsState(
-        targetValue = if (selected) 0.16f else 0.0f,
+        targetValue = if (selected) 0.12f else 0.0f,
+        animationSpec = tween(160),
         label = "dockTabBgAlpha",
     )
 
-    val indicatorHeight by animateDpAsState(
-        targetValue = if (selected) 3.dp else 0.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "dockIndicatorHeight",
+    val indicatorWidth by animateDpAsState(
+        targetValue = if (selected) 16.dp else 0.dp,
+        animationSpec = tween(180),
+        label = "dockIndicatorWidth",
     )
 
     Column(
@@ -181,35 +188,30 @@ private fun DockTabItem(
             imageVector = icon,
             contentDescription = label,
             tint = contentColor,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(19.dp),
         )
 
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(3.dp))
 
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                letterSpacing = 0.1.sp,
             ),
             color = contentColor,
             maxLines = 1,
         )
 
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(3.dp))
 
-        // Glowing indicator pill under selected tab
         Box(
             modifier = Modifier
-                .size(width = 16.dp, height = indicatorHeight)
+                .width(indicatorWidth)
+                .height(2.dp)
                 .background(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                            MaterialTheme.colorScheme.tertiary,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                        )
-                    ),
+                    color = MaterialTheme.colorScheme.primary,
                     shape = CircleShape,
                 ),
         )

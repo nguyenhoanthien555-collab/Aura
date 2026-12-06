@@ -1,10 +1,33 @@
 package com.aura.companion.voice
 
+import android.speech.SpeechRecognizer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AuraVoiceManagerTest {
+
+    @Test
+    fun `speech service reconnects once before trying an available on-device recognizer`() {
+        val disconnect = SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+        val first = SpeechRecognitionAttempt.SYSTEM
+        val reconnect = SpeechRecognitionAttempt.RECONNECT_SYSTEM
+        val local = SpeechRecognitionAttempt.RECONNECT_ON_DEVICE
+        assertEquals(reconnect, first.afterError(disconnect, speechStarted = false, hasOnDeviceService = true))
+        assertEquals(local, reconnect.afterError(disconnect, speechStarted = false, hasOnDeviceService = true))
+        assertNull(reconnect.afterError(disconnect, speechStarted = false, hasOnDeviceService = false))
+        assertNull(local.afterError(disconnect, speechStarted = false, hasOnDeviceService = true))
+    }
+
+    @Test
+    fun `an active utterance is never restarted and an offline request stays local`() {
+        val disconnect = SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+        val local = SpeechRecognitionAttempt.ON_DEVICE
+        assertNull(local.afterError(disconnect, speechStarted = true, hasOnDeviceService = true))
+        assertNull(local.afterError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, speechStarted = false, hasOnDeviceService = true))
+        assertTrue(local.afterError(disconnect, speechStarted = false, hasOnDeviceService = true)?.onDevice == true)
+    }
 
     @Test
     fun `cleanForSpeech strips code fences and inline code`() {

@@ -60,7 +60,7 @@ fun ToolsSection(
 
     HubSection(
         title = "Agent & Tools",
-        subtitle = "What Aura may do, and what needs your approval",
+        subtitle = "What Yuna may do, and what needs your approval",
         onBack = onBack,
         onRefresh = viewModel::refresh,
         bottomBar = bottomBar,
@@ -75,7 +75,7 @@ fun ToolsSection(
 
             ToggleRow(
                 title = "Allow tools",
-                subtitle = "When off, Aura answers but never acts",
+                subtitle = "When off, Yuna answers but never acts",
                 icon = AuraIcons.Build,
                 checked = tools.enabled,
                 pending = "tools.enabled" in state.pending,
@@ -87,7 +87,7 @@ fun ToolsSection(
 
             SliderRow(
                 title = "Time limit",
-                subtitle = "How long one tool call may run before Aura gives up",
+                subtitle = "How long one tool call may run before Yuna gives up",
                 value = tools.timeout.toFloat(),
                 range = 1f..120f,
                 enabled = tools.enabled,
@@ -148,8 +148,8 @@ fun ToolsSection(
         // ------------------------------------------------------------------
 
         SettingsSection(
-            title = "What Aura has",
-            subtitle = "Set where Aura is deployed, not from this phone",
+            title = "What Yuna has",
+            subtitle = "Set where Yuna is deployed, not from this phone",
         ) {
 
             StatusRow(
@@ -201,13 +201,13 @@ fun ToolsSection(
 
         SettingsSection(
             title = "Device Permissions",
-            subtitle = "Required for personal task tools (SMS, Calendar, Contacts)",
+            subtitle = "Required for personal task tools (Calendar, Contacts; SMS uses system composer)",
         ) {
             StatusRow(
                 title = "SMS",
-                value = if (permissions.smsPermitted) "Granted" else "Denied",
-                subtitle = if (permissions.smsPermitted) "Can send and read SMS messages" else "Permission not granted in Android settings",
-                tone = if (permissions.smsPermitted) StatusTone.Good else StatusTone.Neutral,
+                value = "Composer Intent",
+                subtitle = "Mở app Tin nhắn hệ thống để anh xác nhận gửi (không xin quyền SMS nhạy cảm)",
+                tone = StatusTone.Good,
             )
             RowDivider()
             StatusRow(
@@ -229,7 +229,7 @@ fun ToolsSection(
             Spacer(Modifier.height(12.dp))
             NoticeCard(
                 text = "Tools are allowed but no tool is permitted, so nothing " +
-                    "will run. The list is set in Aura's configuration where it " +
+                    "will run. The list is set in Yuna's configuration where it " +
                     "is deployed.",
                 tone = StatusTone.Warning,
             )
@@ -238,7 +238,7 @@ fun ToolsSection(
         if ("dangerous" in approved) {
             Spacer(Modifier.height(12.dp))
             NoticeCard(
-                text = "Aura will change things on its host without asking - " +
+                text = "Yuna will change things on its host without asking - " +
                     "launching applications, writing files, clicking. Only leave " +
                     "this on for a machine you are happy for it to drive.",
                 tone = StatusTone.Warning,
@@ -249,7 +249,7 @@ fun ToolsSection(
         Spacer(Modifier.height(12.dp))
 
         NoticeCard(
-            text = "Which folders and applications Aura may touch is decided " +
+            text = "Which folders and applications Yuna may touch is decided " +
                 "in its configuration file, on the machine it runs on. This " +
                 "phone can turn tools off and tighten approval, but it cannot " +
                 "widen what they reach.",
@@ -275,13 +275,13 @@ private enum class RiskLevel(
     Safe(
         id = "safe",
         title = "Safe actions",
-        description = "Reading the time, doing arithmetic - nothing leaves Aura",
+        description = "Reading the time, doing arithmetic - nothing leaves Yuna",
         icon = AuraIcons.Build,
     ),
     Sensitive(
         id = "sensitive",
         title = "Reading your data",
-        description = "Opening files and folders on Aura's machine",
+        description = "Opening files and folders on Yuna's machine",
         icon = AuraIcons.Folder,
     ),
     Dangerous(

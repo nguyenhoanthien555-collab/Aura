@@ -22,7 +22,7 @@ fun BackgroundWakeCard() {
     var error by remember { mutableStateOf("") }
     fun start() {
         runCatching { ContextCompat.startForegroundService(context, Intent(context, BackgroundWakeService::class.java)) }
-            .onFailure { error = "Android chưa cho phép bật micro nền. Mở Aura rồi thử lại." }
+            .onFailure { error = "Android chưa cho phép bật micro nền. Mở Yuna rồi thử lại." }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) start() else error = "Cần quyền micro để bật wake nền" }
     Column {

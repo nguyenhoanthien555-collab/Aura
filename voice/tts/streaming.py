@@ -48,6 +48,7 @@ from events.types import (
 # utterance that text does not: "Yeah." on its own sounds clipped, and
 # with Edge it is also a whole network round trip for one word.
 MIN_SPOKEN_CHARS = 24
+MAX_PENDING_SENTENCES = 32
 
 # How long to wait for the queue to drain on shutdown. Long enough for a
 # sentence in flight, short enough not to hang an exit.
@@ -79,7 +80,10 @@ class StreamingSpeaker:
         self.min_chars = min_chars
 
         self._aggregator = SentenceAggregator(min_chars=min_chars)
-        self._queue: queue.Queue = queue.Queue()
+        self._queue: queue.Queue = queue.Queue(MAX_PENDING_SENTENCES)
+        self._stream_lock = threading.RLock()
+        self._stream_id: str | None = None
+        self._epoch = 0
         self._worker: threading.Thread | None = None
         self._threaded = start_worker
         self._stopping = threading.Event()
@@ -97,9 +101,6 @@ class StreamingSpeaker:
             bus.subscribe(StreamChunkEvent, self._on_chunk),
             bus.subscribe(StreamFinishedEvent, self._on_finished),
         ]
-
-        if self._threaded:
-            self._ensure_worker()
 
         def detach() -> None:
             self.detach()
@@ -123,32 +124,27 @@ class StreamingSpeaker:
     # ------------------------------------------------------------------
 
     def _on_started(self, event: StreamStartedEvent) -> None:
-        """
-        A new reply. Drop anything left from the last one.
-
-        A stream that ended in an error can leave half a sentence in the
-        buffer; speaking it at the front of the next reply would be worse
-        than losing it.
-        """
-
-        self._aggregator = SentenceAggregator(min_chars=self.min_chars)
+        """A new reply supersedes unsaid sentences from the previous one."""
+        with self._stream_lock:
+            self._discard_pending()
+            self._stream_id = event.stream_id
 
     def _on_chunk(self, event: StreamChunkEvent) -> None:
-        self.feed(getattr(event, "text", ""))
+        with self._stream_lock:
+            if self._stream_id == event.stream_id:
+                self.feed(event.text)
 
     def _on_finished(self, event: StreamFinishedEvent) -> None:
-        """
-        The reply ended.
-
-        The tail is spoken on success. On failure it is dropped - a
-        partial sentence read aloud sounds like Aura trailed off, and the
-        error is already on the bus for anything that wants to report it.
-        """
-
-        tail = self._aggregator.flush()
-
-        if tail and getattr(event, "ok", True):
-            self._enqueue(tail)
+        with self._stream_lock:
+            if self._stream_id != event.stream_id:
+                return
+            self._stream_id = None
+            if not event.ok:
+                self._discard_pending()
+                return
+            tail = self._aggregator.flush()
+            if tail:
+                self._enqueue(tail)
 
     # ------------------------------------------------------------------
     # Speaking
@@ -162,12 +158,16 @@ class StreamingSpeaker:
         the bus ignores it.
         """
 
-        sentences = self._aggregator.feed(fragment)
+        with self._stream_lock:
+            sentences = self._aggregator.feed(fragment)
+            for sentence in sentences:
+                self._enqueue(sentence)
+            return sentences
 
-        for sentence in sentences:
-            self._enqueue(sentence)
-
-        return sentences
+    def enqueue_reply(self, text: str) -> None:
+        """Queue a complete non-streamed response on the same output worker."""
+        with self._stream_lock:
+            self._enqueue(text)
 
     def drain(self) -> int:
         """
@@ -188,8 +188,7 @@ class StreamingSpeaker:
             if sentence is None:
                 break
 
-            self._say(sentence)
-            spoken += 1
+            spoken += self._say(sentence)
 
         return spoken
 
@@ -209,14 +208,9 @@ class StreamingSpeaker:
         without paying for a thread again.
         """
 
-        while True:
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                break
-
-        self._aggregator = SentenceAggregator(min_chars=self.min_chars)
-
+        with self._stream_lock:
+            self._stream_id = None
+            self._discard_pending()
         stop = getattr(self.engine, "stop", None)
 
         if stop is None:
@@ -230,15 +224,23 @@ class StreamingSpeaker:
     def stop(self, timeout: float = DRAIN_TIMEOUT) -> None:
         """Finish the sentence in flight, then let the worker exit."""
 
-        self._stopping.set()
-        self._queue.put(None)
-
-        worker = self._worker
-
+        with self._stream_lock:
+            self._stopping.set()
+            self._stream_id = None
+            self._discard_pending()
+            self._queue.put_nowait(None)
+            worker = self._worker
         if worker is not None and worker.is_alive():
             worker.join(timeout)
 
-        self._worker = None
+    def _discard_pending(self) -> None:
+        self._epoch += 1
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        self._aggregator = SentenceAggregator(min_chars=self.min_chars)
 
     # ------------------------------------------------------------------
 
@@ -247,7 +249,13 @@ class StreamingSpeaker:
         if not sentence or not sentence.strip():
             return
 
-        self._queue.put(sentence)
+        if self._stopping.is_set():
+            return
+        try:
+            self._queue.put_nowait((self._epoch, sentence))
+        except queue.Full:
+            # Let the current queue drain without blocking the publisher.
+            return
 
         if self._threaded:
             self._ensure_worker()
@@ -278,14 +286,26 @@ class StreamingSpeaker:
 
             self._say(sentence)
 
-    def _say(self, sentence: str) -> None:
+    def _say(self, queued: tuple[int, str]) -> bool:
+        epoch, sentence = queued
+
+        def current() -> bool:
+            return self._epoch == epoch
+
+        if not current():
+            return False
 
         try:
-            self.engine.speak(sentence)
+            guarded_speak = getattr(self.engine, "speak_if_current", None)
+            if guarded_speak is None:
+                self.engine.speak(sentence)
+            else:
+                guarded_speak(sentence, current)
         except Exception as error:
             # One failed sentence must not end the reply. The next one
             # may well succeed - a dropped packet is not a dead speaker.
             logger.warning("Streaming speech failed: %s", error)
+        return True
 
     def __repr__(self) -> str:
         return f"StreamingSpeaker(queued={self._queue.qsize()})"

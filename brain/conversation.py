@@ -35,6 +35,7 @@ job, so there is exactly one owner of that state.
 """
 
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 from brain.adapters import records_to_messages
 from brain.agent_mode import absorb, is_machine_turn
@@ -387,6 +388,7 @@ class ConversationManager:
         `chat`.
         """
 
+        stream_id = uuid4().hex
         if (user_message or "").strip().lower() == "/compact":
             history = self.history(session_id=session_id)
             compacted, changed = self.compactor.compact(history, force=True)
@@ -404,9 +406,9 @@ class ConversationManager:
                 reply = "✓ Đã hoàn tất nén ngữ cảnh (Context Compaction)! Aura đã đúc kết các lượt trò chuyện trước đó thành bản tóm lược súc tích và giải phóng token cho các lượt trò chuyện tiếp theo."
             else:
                 reply = "Ngữ cảnh hội thoại hiện tại còn rất ngắn (chưa vượt quá ngưỡng nén), Aura đang lưu giữ trọn vẹn từng câu nói của cậu nè."
-            self._emit(StreamStartedEvent())
-            self._emit(StreamChunkEvent(text=reply))
-            self._emit(StreamFinishedEvent(text=reply))
+            self._emit(StreamStartedEvent(stream_id=stream_id))
+            self._emit(StreamChunkEvent(text=reply, stream_id=stream_id))
+            self._emit(StreamFinishedEvent(text=reply, stream_id=stream_id))
             self._emit(ResponseEvent(text=reply, streamed=True))
             yield reply
             return
@@ -423,7 +425,7 @@ class ConversationManager:
 
         if not machine:
             self._emit(ThinkingEvent())
-            self._emit(StreamStartedEvent())
+            self._emit(StreamStartedEvent(stream_id=stream_id))
 
         if not machine and self.action_decision is not None:
             action_prompt = self._prompt_with_typed_action_result(
@@ -466,7 +468,7 @@ class ConversationManager:
                 if not rejected_tool_request:
                     pieces.append(fragment)
                     if not machine:
-                        self._emit(StreamChunkEvent(text=fragment, index=len(pieces) - 1))
+                        self._emit(StreamChunkEvent(text=fragment, index=len(pieces) - 1, stream_id=stream_id))
                     yield fragment
 
             if not decided and buffer:
@@ -476,7 +478,7 @@ class ConversationManager:
                     for chunk in buffer:
                         pieces.append(chunk)
                         if not machine:
-                            self._emit(StreamChunkEvent(text=chunk, index=len(pieces) - 1))
+                            self._emit(StreamChunkEvent(text=chunk, index=len(pieces) - 1, stream_id=stream_id))
                         yield chunk
 
             if rejected_tool_request:
@@ -485,15 +487,23 @@ class ConversationManager:
                 )
                 pieces = [refusal]
                 if not machine:
-                    self._emit(StreamChunkEvent(text=refusal, index=0))
+                    self._emit(StreamChunkEvent(text=refusal, index=0, stream_id=stream_id))
                 yield refusal
 
+        except GeneratorExit:
+            if not machine:
+                self._emit(StreamFinishedEvent(
+                    text="".join(pieces), ok=False, chunks=len(pieces),
+                    session_id=session_id, stream_id=stream_id,
+                ))
+            raise
         except Exception as error:
             self._emit(ErrorEvent(message=str(error), source="llm"))
             if not machine:
                 self._emit(
                     StreamFinishedEvent(text="".join(pieces), ok=False,
-                                        chunks=len(pieces))
+                                        chunks=len(pieces), session_id=session_id,
+                                        stream_id=stream_id)
                 )
             raise
 
@@ -518,6 +528,7 @@ class ConversationManager:
                 chunks=len(pieces),
                 verifier=verifier_summary,
                 session_id=session_id,
+                stream_id=stream_id,
             )
         )
 

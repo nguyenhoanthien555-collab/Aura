@@ -127,6 +127,8 @@ class ResponseEvent(Event):
 class StreamStartedEvent(Event):
     """Generation began. No text yet."""
 
+    stream_id: str = ""
+
 
 @dataclass(frozen=True)
 class StreamChunkEvent(Event):
@@ -140,6 +142,7 @@ class StreamChunkEvent(Event):
 
     text: str
     index: int = 0
+    stream_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,6 +165,18 @@ class StreamFinishedEvent(Event):
     text: str = ""
     ok: bool = True
     chunks: int = 0
+    # Phase 4: the verifier's summary (decision + counts) when one ran.
+    # Fragments stream raw; this is the metadata of the finished,
+    # authoritative text. Never the claim text.
+    verifier: dict | None = None
+    # Which session this stream belonged to.
+    #
+    # One ConversationManager serves every session, so a subscriber that
+    # cannot tell whose stream finished cannot safely act on this event -
+    # it would occasionally hand one client another client's reply. Empty
+    # for callers that never had a session id.
+    session_id: str = ""
+    stream_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -181,6 +196,13 @@ class ListeningEvent(Event):
     """Microphone capture started or stopped."""
 
     active: bool = True
+
+
+@dataclass(frozen=True)
+class InputActivityStartedEvent(Event):
+    """Acoustic activity began during an explicitly opened capture."""
+
+    sample_offset: int
 
 
 @dataclass(frozen=True)
@@ -255,6 +277,7 @@ class CompanionNotificationEvent(Event):
     confidence: float = 0.0
     source: str = ""                  # app or window that prompted it
     device_id: str = ""
+    delivery_committed: bool = False
 
 
 # ----------------------------------------------------------------------
@@ -280,6 +303,24 @@ class MoodChangedEvent(Event):
     `reason` is free text for logs and debugging. It is never parsed.
     """
 
+    mood: Mood = Mood.NEUTRAL
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class AffectUpdatedEvent(Event):
+    """
+    Continuous 3-axis PAD and 4-drive affect snapshot published alongside
+    or independently of MoodChangedEvent.
+    """
+
+    pleasure: float = 0.0
+    arousal: float = 0.0
+    dominance: float = 0.0
+    boredom: float = 0.1
+    curiosity: float = 0.35
+    social_energy: float = 0.75
+    playfulness: float = 0.3
     mood: Mood = Mood.NEUTRAL
     reason: str = ""
 
@@ -430,6 +471,8 @@ class TaskStepChangedEvent(Event):
     show progress without holding the plan itself.
     """
 
+    task_id: str = ""
+    run_id: str = ""
     goal: str = ""
     step: str = ""
     index: int = 0
@@ -448,6 +491,8 @@ class TaskFinishedEvent(Event):
     many worked.
     """
 
+    task_id: str = ""
+    run_id: str = ""
     goal: str = ""
     steps: int = 0
 
@@ -463,7 +508,79 @@ class TaskStuckEvent(Event):
     owner's request stopped making progress.
     """
 
+    task_id: str = ""
+    run_id: str = ""
     goal: str = ""
     step: str = ""
 
     log_fields = ("step",)
+
+
+# ----------------------------------------------------------------------
+# Phase 5B: Durable Task & Dynamic Tool Lifecycle Events
+# ----------------------------------------------------------------------
+
+class TaskEventType(str, Enum):
+    TASK_CREATED = "TASK_CREATED"
+    TASK_STARTED = "TASK_STARTED"
+    TASK_STEP_STARTED = "TASK_STEP_STARTED"
+    TASK_STEP_COMPLETED = "TASK_STEP_COMPLETED"
+    TASK_STEP_FAILED = "TASK_STEP_FAILED"
+    TASK_PAUSED = "TASK_PAUSED"
+    TASK_RESUMED = "TASK_RESUMED"
+    TASK_COMPLETED = "TASK_COMPLETED"
+    TASK_CANCELLED = "TASK_CANCELLED"
+    TASK_UNKNOWN = "TASK_UNKNOWN"
+    TASK_RECOVERING = "TASK_RECOVERING"
+
+
+class ToolEventType(str, Enum):
+    TOOL_SYNTHESIS_STARTED = "TOOL_SYNTHESIS_STARTED"
+    TOOL_VALIDATION_STARTED = "TOOL_VALIDATION_STARTED"
+    TOOL_VALIDATION_PASSED = "TOOL_VALIDATION_PASSED"
+    TOOL_VALIDATION_FAILED = "TOOL_VALIDATION_FAILED"
+    TOOL_APPROVAL_REQUESTED = "TOOL_APPROVAL_REQUESTED"
+    TOOL_APPROVED = "TOOL_APPROVED"
+    TOOL_PROMOTED = "TOOL_PROMOTED"
+    TOOL_DISABLED = "TOOL_DISABLED"
+    TOOL_REVOKED = "TOOL_REVOKED"
+    TOOL_ROLLBACK = "TOOL_ROLLBACK"
+
+
+@dataclass(frozen=True)
+class TaskLifecycleEvent(Event):
+    """
+    Authoritative lifecycle transition for a durable task or step.
+    """
+    task_id: str
+    event_type: TaskEventType
+    step_id: str = ""
+    status: str = ""
+    detail: str = ""
+    timestamp: float = 0.0
+
+
+@dataclass(frozen=True)
+class ToolLifecycleEvent(Event):
+    """
+    Authoritative lifecycle transition for a dynamic tool.
+    """
+    tool_name: str
+    event_type: ToolEventType
+    version: int = 1
+    digest: str = ""
+    detail: str = ""
+    timestamp: float = 0.0
+
+
+@dataclass(frozen=True)
+class AgentInterruptedEvent(Event):
+    """
+    Emergency action interruption event.
+    """
+    reason: str = "User requested emergency stop"
+    cancelled_tasks: tuple[str, ...] = ()
+    cancelled_runs: tuple[str, ...] = ()
+    cancelled_devices: int = 0
+    timestamp: float = 0.0
+

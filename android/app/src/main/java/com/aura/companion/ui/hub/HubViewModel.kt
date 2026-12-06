@@ -112,12 +112,13 @@ data class HubUiState(
     val hostTelemetry: HostTelemetryDto? = null,
     val phoneTelemetry: PhoneTelemetry? = null,
     val pingMs: Long = 0L,
+    val mind: MindStateUi = MindStateUi(),
 ) {
     /**
      * Whether Aura answered this app.
      *
      * Deliberately the health rung, not the settings rung: the question
-     * the status line answers is "is my Aura up", and it is, even when
+     * the status line answers is "is my Yuna up", and it is, even when
      * this build of the app knows about endpoints that deployment does
      * not. [settingsAccess] carries the narrower failure.
      */
@@ -164,7 +165,7 @@ data class HubUiState(
             if (path == "memory.semantic.enabled" && server.config.memory.semantic.enabled) {
                 "Active on server (configuration locked on this server build)"
             } else {
-                "This Aura server does not support this setting"
+                "This Yuna server does not support this setting"
             }
         }
         else -> null
@@ -284,6 +285,26 @@ data class Notice(val text: String, val kind: Kind) {
     enum class Kind { Info, Warning, Error }
 }
 
+/**
+ * Snapshot of YUNA v2.2 Rust inner mind, affect PAD/mood, autonomy dial (`L0`..`L4`),
+ * and panic kill-switch state from `GET /api/brain/mind-state`.
+ */
+data class MindStateUi(
+    val supported: Boolean = true,
+    val loaded: Boolean = false,
+    val autonomyLevel: String = "L1",
+    val autonomyLabel: String = "",
+    val killSwitchActive: Boolean = false,
+    val killSwitchReason: String = "",
+    val mood: String = "neutral",
+    val padPleasure: Double = 0.0,
+    val padArousal: Double = 0.0,
+    val padDominance: Double = 0.0,
+    val tickCount: Long = 0L,
+    val latestThought: String? = null,
+    val pendingAction: Boolean = false,
+)
+
 data class SyncUiState(
     val peerNodeId: String = "RENDER",
     val localCursor: Long = 0,
@@ -394,9 +415,24 @@ class HubViewModel(
      */
     fun refresh() {
 
+        if (settings.current.isStandalone) {
+            val phone = context?.let { DeviceTelemetryProbe.sample(it, 1L) }
+            _state.update {
+                it.copy(
+                    loading = false,
+                    server = ServerState(),
+                    error = null,
+                    phoneTelemetry = phone,
+                    pingMs = 1L,
+                    mind = MindStateUi(),
+                )
+            }
+            return
+        }
+
         if (!settings.current.isConfigured) {
             _state.update {
-                it.copy(loading = false, server = ServerState(), error = null)
+                it.copy(loading = false, server = ServerState(), error = null, mind = MindStateUi())
             }
             return
         }
@@ -468,6 +504,10 @@ class HubViewModel(
                     }
                     else -> Unit
                 }
+            }
+
+            launch {
+                fetchAndApplyMindState()
             }
 
             // 2. The settings document. Its absence is a missing feature,
@@ -656,7 +696,7 @@ class HubViewModel(
                             ),
                             notice = when {
                                 needsRestart -> Notice(
-                                    "Saved. Restart Aura for this to take effect.",
+                                    "Saved. Restart Yuna for this to take effect.",
                                     Notice.Kind.Warning,
                                 )
                                 !report.persistent -> Notice(
@@ -942,11 +982,221 @@ class HubViewModel(
 
     fun setIntelligenceMode(mode: String) = settings.setIntelligenceMode(mode)
 
+    fun setPersonaPreferences(persona: com.aura.companion.data.chat.PersonaPreferences) =
+        settings.setPersonaPreferences(persona)
+
+    fun setVoiceSpeechRate(rate: Float) =
+        settings.setVoiceSpeechRate(rate)
+
+    fun saveDirectWebSession(extractedCookie: String?) {
+        if (!extractedCookie.isNullOrBlank()) {
+            settings.setChatgptSessionToken(extractedCookie)
+        }
+        settings.setIntelligenceMode("direct_web")
+        refresh()
+    }
+
+    fun saveDirectGeminiWebSession() {
+        settings.setIntelligenceMode("direct_gemini_web")
+        refresh()
+    }
+
+    fun saveDirectOpenAiConfig(apiKey: String, model: String) {
+        settings.setDirectOpenAiApiKey(apiKey)
+        settings.setDirectOpenAiModel(model)
+        settings.setIntelligenceMode("direct_openai")
+        refresh()
+    }
+
+    fun setDirectOpenAiModel(model: String) {
+        settings.setDirectOpenAiModel(model)
+        refresh()
+    }
+
     fun setAllowCloudFallback(enabled: Boolean) = settings.setAllowCloudFallback(enabled)
+
+    fun setAllowChatGptWebFallback(enabled: Boolean) = settings.setAllowChatGptWebFallback(enabled)
+
+    // ------------------------------------------------------------------
+    // YUNA v2.2 Mind Telemetry, Autonomy Dial & Kill-Switch
+    // ------------------------------------------------------------------
+
+    fun refreshMindState() {
+        if (settings.current.isStandalone || !settings.current.isConfigured) {
+            _state.update { it.copy(mind = MindStateUi()) }
+            return
+        }
+        viewModelScope.launch {
+            fetchAndApplyMindState()
+        }
+    }
+
+    private suspend fun fetchAndApplyMindState() {
+        when (val result = repository.mindState()) {
+            is AuraResult.Ok -> {
+                val dto = result.value
+                _state.update { current ->
+                    current.copy(
+                        mind = current.mind.copy(
+                            supported = true,
+                            loaded = true,
+                            autonomyLevel = dto.autonomyLevel.ifBlank { "L1" },
+                            killSwitchActive = dto.killSwitch.active,
+                            killSwitchReason = dto.killSwitch.reason,
+                            mood = dto.mood.ifBlank { "neutral" },
+                            padPleasure = dto.affect.pad.pleasure,
+                            padArousal = dto.affect.pad.arousal,
+                            padDominance = dto.affect.pad.dominance,
+                            tickCount = dto.tickCount,
+                            latestThought = dto.latestThoughtSummary(),
+                            pendingAction = false,
+                        )
+                    )
+                }
+            }
+            is AuraResult.Failed -> {
+                if (result.error == AuraError.NotSupported) {
+                    _state.update { current ->
+                        current.copy(
+                            mind = current.mind.copy(
+                                supported = false,
+                                loaded = false,
+                                pendingAction = false,
+                            )
+                        )
+                    }
+                } else {
+                    _state.update { current ->
+                        current.copy(mind = current.mind.copy(pendingAction = false))
+                    }
+                }
+            }
+        }
+    }
+
+    fun setAutonomyLevel(level: String) {
+        val normalized = level.trim().uppercase()
+        if (normalized !in AUTONOMY_LEVELS) return
+        if (settings.current.isStandalone || !settings.current.isConfigured) {
+            _state.update {
+                it.copy(notice = Notice("Cần kết nối Server Core để chỉnh mức tự chủ.", Notice.Kind.Info))
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                mind = it.mind.copy(pendingAction = true),
+                notice = null,
+            )
+        }
+        viewModelScope.launch {
+            when (val result = repository.setAutonomyLevel(normalized)) {
+                is AuraResult.Ok -> {
+                    val body = result.value
+                    _state.update { current ->
+                        current.copy(
+                            mind = current.mind.copy(
+                                supported = true,
+                                loaded = true,
+                                autonomyLevel = body.autonomyLevel.ifBlank { normalized },
+                                autonomyLabel = body.label,
+                                pendingAction = false,
+                            )
+                        )
+                    }
+                }
+                is AuraResult.Failed -> {
+                    if (result.error == AuraError.NotSupported) {
+                        _state.update { current ->
+                            current.copy(
+                                mind = current.mind.copy(supported = false, pendingAction = false),
+                                notice = Notice(
+                                    "Máy chủ hiện tại chưa hỗ trợ Autonomy Dial (v2.2).",
+                                    Notice.Kind.Info,
+                                ),
+                            )
+                        }
+                    } else {
+                        _state.update { current ->
+                            current.copy(
+                                mind = current.mind.copy(pendingAction = false),
+                                notice = Notice(result.error.userMessage, Notice.Kind.Error),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun setKillSwitchActive(
+        active: Boolean,
+        reason: String = if (active) "android_manual_stop" else "android_resume",
+    ) {
+        if (settings.current.isStandalone || !settings.current.isConfigured) {
+            _state.update {
+                it.copy(notice = Notice("Cần kết nối Server Core để điều khiển Kill-Switch.", Notice.Kind.Info))
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                mind = it.mind.copy(pendingAction = true),
+                notice = null,
+            )
+        }
+        viewModelScope.launch {
+            when (val result = repository.setKillSwitch(active = active, reason = reason)) {
+                is AuraResult.Ok -> {
+                    val ks = result.value.killSwitch
+                    _state.update { current ->
+                        current.copy(
+                            mind = current.mind.copy(
+                                supported = true,
+                                loaded = true,
+                                killSwitchActive = ks.active,
+                                killSwitchReason = ks.reason,
+                                pendingAction = false,
+                            ),
+                            notice = Notice(
+                                if (ks.active) {
+                                    "Đã kích hoạt ngắt khẩn cấp (Kill-Switch)."
+                                } else {
+                                    "Đã mở lại tự chủ cho Yuna."
+                                },
+                                if (ks.active) Notice.Kind.Warning else Notice.Kind.Info,
+                            ),
+                        )
+                    }
+                }
+                is AuraResult.Failed -> {
+                    if (result.error == AuraError.NotSupported) {
+                        _state.update { current ->
+                            current.copy(
+                                mind = current.mind.copy(supported = false, pendingAction = false),
+                                notice = Notice(
+                                    "Máy chủ hiện tại chưa hỗ trợ Kill-Switch (v2.2).",
+                                    Notice.Kind.Info,
+                                ),
+                            )
+                        }
+                    } else {
+                        _state.update { current ->
+                            current.copy(
+                                mind = current.mind.copy(pendingAction = false),
+                                notice = Notice(result.error.userMessage, Notice.Kind.Error),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun dismissNotice() = _state.update { it.copy(notice = null) }
 
     companion object {
+        val AUTONOMY_LEVELS = listOf("L0", "L1", "L2", "L3", "L4")
         fun factory(
             settings: DeviceSettings,
             repository: AuraRepository,

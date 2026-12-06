@@ -1,3 +1,8 @@
+import java.util.Properties
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,18 +10,41 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(name: String): String? =
+    keystoreProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+
+val registeredPackage = providers.gradleProperty("aura.registeredPackage")
+    .map { it.toBooleanStrict() }
+    .getOrElse(false)
+val appPackage = if (registeredPackage) "com.hoanthien.yuna.companion" else "com.aura.companion"
+val appVersionCode = providers.gradleProperty("aura.versionCode")
+    .map { value ->
+        value.toIntOrNull()?.takeIf { it in 1..2_100_000_000 }
+            ?: error("aura.versionCode must be an integer between 1 and 2100000000")
+    }
+    .getOrElse(2)
+
 android {
     namespace = "com.aura.companion"
-    compileSdk = 35
+    compileSdk = 36
 
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.aura.companion"
+        applicationId = appPackage
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 36
+        versionCode = appVersionCode
+        versionName = "0.1.1"
 
         testInstrumentationRunner = "com.aura.companion.GateAAndroidJUnitRunner"
 
@@ -48,6 +76,42 @@ android {
         }
     }
 
+    signingConfigs {
+        val storePath = signingProp("AURA_KEYSTORE_PATH")
+        val storePassword = signingProp("AURA_KEYSTORE_PASSWORD")
+        val keyAlias = signingProp("AURA_KEY_ALIAS")
+        val keyPassword = signingProp("AURA_KEY_PASSWORD")
+        val storeFileObj = storePath?.let { rootProject.file(it) }
+        if (storeFileObj != null && storeFileObj.isFile &&
+            storePassword != null && keyAlias != null && keyPassword != null
+        ) {
+            create("release") {
+                this.storeFile = storeFileObj
+                this.storePassword = storePassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("standard") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_ACCESSIBILITY_AUTOMATION", "false")
+            buildConfigField("String", "DISTRIBUTION_TIER", "\"standard\"")
+        }
+        create("automation") {
+            dimension = "distribution"
+            versionNameSuffix = "-automation"
+            buildConfigField("boolean", "ENABLE_ACCESSIBILITY_AUTOMATION", "true")
+            buildConfigField("String", "DISTRIBUTION_TIER", "\"automation\"")
+        }
+    }
+
     buildTypes {
         debug {
             // Cleartext is permitted in debug only, so a phone can reach
@@ -64,8 +128,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // No signingConfig. Release signing needs a keystore the
-            // repository must not contain; see docs/ANDROID.md.
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 
@@ -80,6 +143,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -87,6 +151,7 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
         jniLibs {
+            // GGML discovers its CPU backends under applicationInfo.nativeLibraryDir.
             useLegacyPackaging = true
         }
     }
@@ -96,6 +161,37 @@ android {
             isReturnDefaultValues = true
         }
     }
+}
+
+@CacheableTask
+abstract class GenerateLauncherShortcuts : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val template: RegularFileProperty
+
+    @get:Input
+    abstract val targetPackage: Property<String>
+
+    @get:OutputDirectory
+    abstract val resources: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        // Android's shortcut parser requires a literal package in the compiled XML.
+        val file = resources.file("xml/shortcuts.xml").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(template.get().asFile.readText().replace("__APPLICATION_ID__", targetPackage.get()))
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val name = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val launcherShortcuts = tasks.register<GenerateLauncherShortcuts>("generate${name}LauncherShortcuts") {
+        template.set(layout.projectDirectory.file("src/main/shortcuts.xml"))
+        targetPackage.set(variant.applicationId)
+        resources.set(layout.buildDirectory.dir("generated/launcher-shortcuts/${variant.name}"))
+    }
+    variant.sources.res?.addGeneratedSourceDirectory(launcherShortcuts, GenerateLauncherShortcuts::resources)
 }
 
 /*

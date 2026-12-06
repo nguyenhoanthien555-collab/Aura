@@ -31,7 +31,7 @@ sealed interface ScreenshotOutcome {
      *
      * [error] is present when the *upload* failed, and null when the
      * capture never produced bytes to upload - the distinction between
-     * "Aura could not be reached" and "this screen could not be read".
+     * "Yuna could not be reached" and "this screen could not be read".
      */
     data class Failed(val reason: String, val error: AuraError? = null) : ScreenshotOutcome
 }

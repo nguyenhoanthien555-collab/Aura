@@ -75,7 +75,7 @@ class AuraCyberWidgetProvider : AppWidgetProvider() {
             val enabled = alarms.filter { it.isEnabled }
             if (enabled.isEmpty()) return "⏰ Không có"
             val next = enabled.minByOrNull { alarmStore.calculateNextTriggerMillis(it) } ?: return "⏰ Không có"
-            return if (next.label.isNotBlank() && next.label != "Báo thức Aura") {
+            return if (next.label.isNotBlank() && next.label != "Báo thức Aura" && next.label != "Báo thức Yuna") {
                 "⏰ ${next.formattedTime} (${next.label})"
             } else {
                 "⏰ ${next.formattedTime}"
