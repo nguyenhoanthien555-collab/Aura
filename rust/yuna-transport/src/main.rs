@@ -346,6 +346,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 repeat_penalty: optional_env("YUNA_LOCAL_PROVIDER_REPEAT_PENALTY")?
                     .map(|v| v.parse::<f32>())
                     .transpose()?,
+                presence_penalty: optional_env("YUNA_LOCAL_PROVIDER_PRESENCE_PENALTY")?
+                    .map(|v| v.parse::<f32>())
+                    .transpose()?,
+                frequency_penalty: optional_env("YUNA_LOCAL_PROVIDER_FREQUENCY_PENALTY")?
+                    .map(|v| v.parse::<f32>())
+                    .transpose()?,
                 max_tokens: optional_env("YUNA_LOCAL_PROVIDER_MAX_TOKENS")?
                     .map(|v| v.parse::<u32>())
                     .transpose()?,

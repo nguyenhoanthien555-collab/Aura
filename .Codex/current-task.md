@@ -1,4 +1,18 @@
-# Current Task — Organic 2.5D Human Breathing & GLM-4 Vietnamese Reply Quality Fix — COMPLETE & VERIFIED (2026-12-07 03:46)
+# Current Task — Local GLM-4 Multi-Turn Memory, KV Cache, Role-Lock & CJK Sanitizer Calibration — COMPLETE & VERIFIED (2026-12-07 06:12)
+
+- **Multi-Turn Memory, KV Cache & Penalties ([local_provider.rs](../rust/yuna-transport/src/local_provider.rs), [main.rs](../rust/yuna-transport/src/main.rs), [yuna_launcher.rs](../rust/yuna-transport/src/bin/yuna_launcher.rs))**:
+  - Added `presence_penalty` & `frequency_penalty` to `SamplingConfig` and wired `YUNA_LOCAL_PROVIDER_HISTORY=1`, `YUNA_LOCAL_PROVIDER_CACHE_PROMPT=1`, `YUNA_LOCAL_PROVIDER_WARM_PREFIX=1`, `YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW=2048`, `repeat_penalty=1.06`, `presence_penalty=0.05`, `frequency_penalty=0.05` in `yuna_launcher.rs`.
+  - Tuned `D:\YUNA-VTuber\vtuber\conversation.py` shared `:8088` GLM-4 call (`temperature=0.48, top_p=0.85, min_p=0.08, repeat_penalty=1.08, cache_prompt=True`).
+- **Role-Lock Prompt & CJK Leak Guard ([yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt), [lib.rs](../rust/yuna-transport/src/lib.rs))**:
+  - Locked explicit Yuna (`em`/`mình`) vs owner (`anh`) roles in `prompts/yuna-vtuber-vi.txt` (eliminating multi-turn role-swap and hallucinated off-screen life) and lowered `presence_penalty` (`0.18 -> 0.05`) so pronoun consistency holds across long sessions.
+  - Added `sanitize_vietnamese_reply()` in `rust/yuna-transport/src/lib.rs` (+ unit test) to strip rare CJK ideograph leaks in Latin/Vietnamese replies and trim stray newlines without touching intentional Chinese text.
+- **Verified**:
+  - `cargo clippy --workspace --all-targets -- -D warnings`: `0 warnings`; `yuna-transport`: `62/62 passed`; `D:\YUNA-VTuber` `test_yuna_ai_startup.py`: `42/42 passed`; `--release` binaries rebuilt.
+  - Live 11-turn multi-scenario benchmark via `yuna-transport.exe` + `yuna_llm.exe --ultra-light`: `avg_latency_s=1.25s` (`min=0.68s`), `cjk_leaks=0`, `emoji_hits=0`, `leading_newline_hits=0`, zero role-swap across all 11 turns.
+
+---
+
+# Previous Task — Organic 2.5D Human Breathing & GLM-4 Vietnamese Reply Quality Fix — COMPLETE & VERIFIED (2026-12-07 03:46)
 
 - **Organic 2.5D Human Breathing & Idle Polish ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx))**:
   - Replaced symmetric sine breathing with an asymmetric resting human breathing curve (`humanBreathCurve`: ~40% smooth cubic inhale -> ~60% longer relaxed exhale, ~15 BPM), adding subtle chest `scaleX`/`scaleY` expansion, `0.28s` phase-lagged head float (`headBreathY`), gentle multi-harmonic idle drift, and occasional natural double-blinks (`16%` cadence).

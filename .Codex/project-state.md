@@ -1,3 +1,7 @@
+## 2026-12-07 06:12 — Local GLM-4 Multi-Turn Memory, KV Cache & CJK Sanitizer
+
+- `yuna_launcher.exe` runs `yuna-transport.exe` with multi-turn session history (`HISTORY=1`), KV prompt caching (`CACHE_PROMPT=1`, `WARM_PREFIX=1`), `2048`-token sliding window, calibrated sampling (`temp=0.45, top_p=0.85, min_p=0.08, repeat=1.06, presence=0.05, frequency=0.05`), explicit role-locked [yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt), and `sanitize_vietnamese_reply()` CJK leak guard (`avg 1.25s/turn`, `0` CJK leaks, `0` role swaps over 11-turn live benchmark).
+
 ## 2026-12-07 03:46 — Tuned Vietnamese GLM-4 Prompt/Sampling & Asymmetric 2.5D Breathing
 
 - `yuna_launcher.exe` launches `yuna-transport.exe` with pure Vietnamese [yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt) (`YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE`) and tuned `GLM-4-9B` sampling (`temp=0.45, top_p=0.85, min_p=0.08, repeat_penalty=1.08, max_tokens=220`), eliminating English-prompt translationese, mixed pronouns, and CSKH boilerplate; `yuna-brain` also supports `em_anh` pronoun mirroring.

@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-07 06:12 — Local GLM-4 Multi-Turn Memory, KV Cache, Role-Lock & CJK Sanitizer Calibration
+
+- Enabled `YUNA_LOCAL_PROVIDER_HISTORY=1`, `CACHE_PROMPT=1`, `WARM_PREFIX=1`, `CONTEXT_WINDOW=2048`, and calibrated `repeat_penalty=1.06`, `presence_penalty=0.05`, `frequency_penalty=0.05` across [local_provider.rs](../rust/yuna-transport/src/local_provider.rs), [main.rs](../rust/yuna-transport/src/main.rs), [yuna_launcher.rs](../rust/yuna-transport/src/bin/yuna_launcher.rs), and `D:\YUNA-VTuber\vtuber\conversation.py`.
+- Added `sanitize_vietnamese_reply()` (CJK leak guard + newline trim + unit test) in [lib.rs](../rust/yuna-transport/src/lib.rs) and locked explicit Yuna (`em`) vs owner (`anh`) roles in [yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt).
+- **Verified**: `cargo clippy` (`0 warnings`), `62/62` `yuna-transport` tests, `42/42` `YUNA-VTuber` tests, `--release` binaries rebuilt, live 11-turn `GLM-4-9B` benchmark `avg=1.25s` (`min=0.68s`), `0` CJK leaks, `0` emojis, `0` role swaps.
+
 ## 2026-12-07 03:46 — Organic 2.5D Human Breathing & GLM-4 Vietnamese Reply Quality Fix
 
 - **2.5D Organic Motion ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx))**: Added asymmetric human breathing curve (`humanBreathCurve`), chest `scaleX`/`scaleY` expansion, `0.28s` phase-lagged head float (`headBreathY`), soft multi-harmonic idle drift, and occasional natural double-blinks (`13/13` Vitest passed).

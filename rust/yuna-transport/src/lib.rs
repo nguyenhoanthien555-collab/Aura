@@ -296,12 +296,12 @@ impl Transport {
         persona: Option<&yuna_brain::persona::Persona>,
     ) -> String {
         let Some(brain) = &self.brain else {
-            return raw_reply.trim_matches(['\r', '\n']).to_owned();
+            return sanitize_vietnamese_reply(raw_reply);
         };
         let (cleaned, opener) = brain.finalize_reply(raw_reply, persona);
         self.sessions
             .record_opener(session_id, opener, brain.config().style.avoid_repeats);
-        cleaned
+        sanitize_vietnamese_reply(&cleaned)
     }
 
     async fn finish_turn(
@@ -707,4 +707,68 @@ fn invalid_input(code: &'static str) -> Response {
         Json(json!({"detail": [{"type": code}]})),
     )
         .into_response()
+}
+
+fn is_cjk_ideograph(ch: char) -> bool {
+    matches!(ch, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+}
+
+/// Trims stray leading/trailing newlines and strips rare CJK ideograph leaks
+/// from predominantly Latin/Vietnamese local-model replies without touching
+/// intentional Chinese text.
+pub(crate) fn sanitize_vietnamese_reply(raw: &str) -> String {
+    let trimmed = raw.trim_matches(['\r', '\n']);
+    let has_cjk = trimmed.chars().any(is_cjk_ideograph);
+    if !has_cjk {
+        return trimmed.to_owned();
+    }
+    let latin_count = trimmed
+        .chars()
+        .filter(|c| c.is_alphabetic() && !is_cjk_ideograph(*c))
+        .count();
+    let cjk_count = trimmed.chars().filter(|c| is_cjk_ideograph(*c)).count();
+    // Only strip when clearly a Latin/Vietnamese reply with a stray CJK leak.
+    if latin_count < cjk_count * 3 {
+        return trimmed.to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_space = false;
+    for ch in trimmed.chars() {
+        if is_cjk_ideograph(ch) {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod reply_sanitize_tests {
+    use super::sanitize_vietnamese_reply;
+
+    #[test]
+    fn trims_stray_newlines_and_strips_rare_cjk_leaks_in_vietnamese() {
+        assert_eq!(
+            sanitize_vietnamese_reply("\nChào anh, em ổn lắm ạ!\n"),
+            "Chào anh, em ổn lắm ạ!"
+        );
+        assert_eq!(
+            sanitize_vietnamese_reply("Em mới 打赢 một ván osu khó quá nè anh."),
+            "Em mới một ván osu khó quá nè anh."
+        );
+        // Intentional Chinese reply is preserved untouched.
+        assert_eq!(sanitize_vietnamese_reply("你好世界"), "你好世界");
+    }
 }

@@ -23,6 +23,8 @@ pub struct SamplingConfig {
     pub top_p: Option<f32>,
     pub min_p: Option<f32>,
     pub repeat_penalty: Option<f32>,
+    pub presence_penalty: Option<f32>,
+    pub frequency_penalty: Option<f32>,
     pub max_tokens: Option<u32>,
 }
 
@@ -472,6 +474,10 @@ struct CompletionRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     repeat_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    presence_penalty: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frequency_penalty: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cache_prompt: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<Value>,
@@ -524,6 +530,8 @@ impl<'a> CompletionRequest<'a> {
             top_p: None,
             min_p: None,
             repeat_penalty: None,
+            presence_penalty: None,
+            frequency_penalty: None,
             cache_prompt: None,
             response_format: None,
             chat_template_kwargs: None,
@@ -543,6 +551,12 @@ impl<'a> CompletionRequest<'a> {
         }
         if let Some(rp) = sampling.repeat_penalty.filter(|v| v.is_finite()) {
             self.repeat_penalty = Some(rp.clamp(1.0, 2.0));
+        }
+        if let Some(pp) = sampling.presence_penalty.filter(|v| v.is_finite()) {
+            self.presence_penalty = Some(pp.clamp(-2.0, 2.0));
+        }
+        if let Some(fp) = sampling.frequency_penalty.filter(|v| v.is_finite()) {
+            self.frequency_penalty = Some(fp.clamp(-2.0, 2.0));
         }
         if let Some(max_toks) = sampling.max_tokens {
             self.limit = CompletionLimit::MaxTokens(max_toks.clamp(16, 2048));
