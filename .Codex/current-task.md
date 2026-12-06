@@ -1,4 +1,16 @@
-# Current Task — Canonical Yuna VRM Texture Upgrade & 3D Streamer Accessories — COMPLETE & VERIFIED (2026-12-06 23:18)
+# Current Task — Ultra-Light 2D Anime Yuna Live Stage (Blink + RMS Lip-Sync) — COMPLETE & VERIFIED (2026-12-06 23:37)
+
+- **User-Approved 2D Anime Yuna Redesign & Defringed Sprite Sheet (`web-studio/public/avatar-2d/`)**:
+  - Built 5 pixel-aligned `768x1152` transparent (`alpha=0`) PNG sprites from the user-approved 2D Anime Yuna concept (muted lavender-violet wispy bob, emerald-teal eyes with left-eye beauty mark, ivory collar with aqua-star bow, midnight-navy dress, off-shoulder slate-lavender jacket, matte-dark neck headphones): `idle.png`, `blink.png`, `talk_mid.png`, `talk_open.png`, and `blink_talk.png`.
+  - Flood-filled exterior white background, cleared trapped white pockets inside hair-tip loops (protecting eyes & collar), defringed 2px border halo against white, and composited feathered eye/mouth patches onto a single locked base canvas for zero-jitter sprite swaps.
+- **Ultra-Light 2D Live Stage & Studio Selector ([Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx), [TransparentStage3DView.tsx](../web-studio/src/views/TransparentStage3DView.tsx), [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx), [prisma.css](../web-studio/src/styles/prisma.css))**:
+  - Added `<Yuna2DAvatar>` with GPU-composited breathing/sway (`translate3d`, `scaleY`, `rotate` from bottom-center pivot), natural randomized blinking (`130ms` every `3.0–5.2s`), real RMS lip-sync via `window.postMessage({ type: 'yuna_lip_sync', frames, frameMs })`, `document.hidden` pause, and adaptive `20/30 FPS`.
+  - Set `mode=2d` as the default for both TikTok Transparent Stage (`/studio?output=transparent&mode=2d&camera=portrait&fps=30`) and PRISMA Studio preview — zero Three.js/WebGL loaded in 2D mode (`< 40 MB VRAM`), while preserving `3D VRM` via lazy-loaded `TransparentStage3DView` (`?mode=3d` or Studio dropdown).
+- **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`4/4` passed), `pnpm --dir D:\YUNA\web-studio run build` clean (`TransparentStageView` `2.06 kB`, `Yuna2DAvatar` `3.32 kB`, Three.js `vrmLookDev` `771.91 kB` unreferenced in 2D mode); live Chrome CDP capture verified [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`720x1080`, `39.6%` pure `a=0`, `0` errors) and [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`0` errors, all 4 TikTok selectors & actions cleanly aligned).
+
+---
+
+# Previous Task — Canonical Yuna VRM Texture Upgrade & 3D Streamer Accessories — COMPLETE & VERIFIED (2026-12-06 23:18)
 
 - **Upgraded Canonical `yuna.vrm` Textures (`D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm`, original safely backed up at `yuna-orig-backup.vrm`)**:
   - Repacked `yuna.vrm` (`15.02 MB`) with hand-crafted UV upgrades preserving 100% of Yuna's identity: soft peach-rose anime cheek blush, eyelid warmth, nose highlight & petal lip tint (`Face_00_SKIN`), layered jewel aqua-emerald + violet accent iris (`EyeIris`), multi-tone silky hair strands & subtle angel-ring sheen (`Hair_00_HAIR` / `HairBack`), and alpha-traced pearl-lavender V-neck piping + PRISMA crystal brooch + waist ribbon (`Tops_01_CLOTH`).

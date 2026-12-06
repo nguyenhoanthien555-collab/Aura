@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-06 23:37 — Ultra-Light 2D Anime Yuna Live Stage (Blink + RMS Lip-Sync)
+
+- Built 5 pixel-locked, defringed `alpha=0` PNG sprites (`768x1152`) in `web-studio/public/avatar-2d/` (`idle.png`, `blink.png`, `talk_mid.png`, `talk_open.png`, `blink_talk.png`) from the user-approved 2D Anime redesign of Yuna.
+- Implemented [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx) with GPU-composited breathing/sway, natural blink cadence, real RMS lip-sync (`yuna_lip_sync`), and `document.hidden` pause; made `mode=2d` default in [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx) and [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx) (`< 40 MB VRAM`, zero Three.js loaded in 2D mode) while keeping `3D VRM` available via lazy-loaded [TransparentStage3DView.tsx](../web-studio/src/views/TransparentStage3DView.tsx) (`?mode=3d` or Studio dropdown).
+- Verified `web-studio` (`4/4` Vitest + `vite build` clean) and live Chrome CDP screenshots (`0` errors, `39.6%` pure `a=0` transparent background, zero white halo): [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) & [studio_mind.png](../web-studio/screenshots/studio_mind.png).
+
 ## 2026-12-06 23:18 — Canonical Yuna VRM Texture Upgrade & 3D Streamer Accessories
 
 - Upgraded canonical `D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm` (`15.02 MB`, original backed up to `yuna-orig-backup.vrm`) with anime cheek blush/lip tint (`Face_00_SKIN`), layered jewel iris (`EyeIris`), silky hair strands (`Hair_00_HAIR`/`HairBack`), and alpha-traced pearl-lavender V-neck piping + PRISMA brooch + waist ribbon (`Tops_01_CLOTH`).

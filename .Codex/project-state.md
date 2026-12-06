@@ -1,3 +1,7 @@
+## 2026-12-06 23:37 — Ultra-Light 2D Anime Yuna Live Stage Default (`?mode=2d`)
+
+- `web-studio` defaults both TikTok Transparent Stage (`/studio?output=transparent&mode=2d&camera=portrait&fps=30`) and Studio preview to `<Yuna2DAvatar>` backed by 5 defringed `alpha=0` PNG sprites in `web-studio/public/avatar-2d/` (`idle`, `blink`, `talk_mid`, `talk_open`, `blink_talk`) with real RMS lip-sync (`yuna_lip_sync`) and zero Three.js/WebGL loaded (`< 40 MB VRAM`). `3D VRM` (`yuna.vrm`) remains available on demand via `?mode=3d` or the Studio mode dropdown (`TransparentStage3DView.tsx`).
+
 ## 2026-12-06 23:18 — Upgraded Canonical `yuna.vrm` & Bone-Attached Streamer Accessories
 
 - Canonical `D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm` (original preserved at `yuna-orig-backup.vrm`) features upgraded anime face/eye/hair/dress UV textures, paired with procedural bone-attached `osu!` gaming headphones and PRISMA crystal choker in `web-studio/src/utils/vrmLookDev.ts` (`?acc=0` to toggle off).

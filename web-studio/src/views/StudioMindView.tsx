@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import {
   Activity,
   Check,
@@ -12,13 +12,17 @@ import {
   Zap,
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
-import { YunaCompanionAura } from '../components/YunaCompanionAura';
+import { Yuna2DAvatar } from '../components/Yuna2DAvatar';
 import type {
   AffectState,
   ImpulsePriority,
   InnerMindEvent,
   MindSnapshotPayload,
 } from '../types/yuna';
+
+const YunaCompanionAura = lazy(() =>
+  import('../components/YunaCompanionAura').then((m) => ({ default: m.YunaCompanionAura }))
+);
 
 interface StudioMindViewProps {
   snapshot: MindSnapshotPayload | null;
@@ -125,6 +129,7 @@ export function StudioMindView({
   const [contextNote, setContextNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [tickError, setTickError] = useState<string | null>(null);
+  const [stageMode, setStageMode] = useState<'2d' | '3d'>('2d');
   const [stageBg, setStageBg] = useState<'transparent' | 'chroma-green' | 'chroma-magenta'>(
     'transparent',
   );
@@ -137,7 +142,7 @@ export function StudioMindView({
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'http://127.0.0.1:8012';
-  const stageUrl = `${origin}/studio?output=${stageBg}&camera=${stageCamera}&fps=${stageFps}${
+  const stageUrl = `${origin}/studio?output=${stageBg}&mode=${stageMode}&camera=${stageCamera}&fps=${stageFps}${
     token.trim() ? `&token=${encodeURIComponent(token.trim())}` : ''
   }`;
 
@@ -204,14 +209,46 @@ export function StudioMindView({
           </div>
 
           <div className="companion-canvas-wrap">
-            <YunaCompanionAura
-              affect={affect}
-              mood={mood}
-              killActive={killActive}
-              inFocusMode={snapshot?.in_focus_mode ?? false}
-              inVoiceCall={snapshot?.in_voice_call ?? false}
-              previewPaused={previewPaused}
-            />
+            {stageMode === '2d' && !previewPaused ? (
+              <div
+                style={{
+                  width: '100%',
+                  maxWidth: 340,
+                  height: 242,
+                  margin: '0 auto',
+                  borderRadius: 12,
+                  overflow: 'hidden',
+                  background:
+                    'radial-gradient(circle at 50% 42%, rgba(183,158,235,0.18) 0%, rgba(30,27,41,0.08) 64%, transparent 100%)',
+                }}
+              >
+                <Yuna2DAvatar
+                  mood={mood}
+                  pleasure={affect.pad.pleasure}
+                  arousal={affect.pad.arousal}
+                  killActive={killActive}
+                  latestSpoken={
+                    events[0]?.outcome.status === 'thought_applied'
+                      ? events[0].outcome.spoken_text
+                      : null
+                  }
+                  targetFps={30}
+                  cameraMode="portrait"
+                  compact
+                />
+              </div>
+            ) : (
+              <Suspense fallback={null}>
+                <YunaCompanionAura
+                  affect={affect}
+                  mood={mood}
+                  killActive={killActive}
+                  inFocusMode={snapshot?.in_focus_mode ?? false}
+                  inVoiceCall={snapshot?.in_voice_call ?? false}
+                  previewPaused={previewPaused}
+                />
+              </Suspense>
+            )}
           </div>
 
           <div className="companion-flags">
@@ -348,6 +385,15 @@ export function StudioMindView({
           <div className="panel-body tiktok-output-body">
             <div className="tiktok-controls-row">
               <div className="tiktok-select-row">
+                <select
+                  className="field-select"
+                  value={stageMode}
+                  onChange={(e) => setStageMode(e.target.value as '2d' | '3d')}
+                  aria-label="Avatar renderer mode"
+                >
+                  <option value="2d">2D Anime</option>
+                  <option value="3d">3D VRM</option>
+                </select>
                 <select
                   className="field-select"
                   value={stageBg}

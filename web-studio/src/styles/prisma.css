@@ -1167,7 +1167,7 @@ button {
 
 .tiktok-select-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(112px, auto));
+  grid-template-columns: repeat(4, minmax(92px, auto));
   gap: 8px;
 }
 
