@@ -181,8 +181,11 @@ export function YunaCompanionAura({
 
         const em = activeVrm.expressionManager;
         if (em) {
-          em.setValue('happy', cur.killActive ? 0 : clamp(0.12 + Math.max(0, p) * 0.4, 0, 0.48));
-          em.setValue('relaxed', cur.killActive ? 0 : 0.18);
+          em.setValue(
+            'happy',
+            cur.killActive ? 0 : clamp(0.04 + Math.max(0, p - 0.15) * 0.42, 0, 0.42)
+          );
+          em.setValue('relaxed', cur.killActive ? 0 : 0.08);
           em.setValue('surprised', cur.mood === 'curious' ? clamp(Math.max(0, a) * 0.32, 0, 0.35) : 0);
           em.setValue('sad', cur.killActive ? 0.25 : clamp(Math.max(0, -p) * 0.3, 0, 0.32));
           em.setValue('blink', blink);

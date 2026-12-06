@@ -1,3 +1,7 @@
+## 2026-12-06 21:52 — Calibrated Natural VRM Look-Dev & Bust Framing
+
+- `web-studio/src/utils/vrmLookDev.ts` uses neutral warm studio lighting and clean MToon contrast (no purple cast or glowing plastic rim), paired with tighter upper-bust TikTok portrait framing in `TransparentStageView.tsx`.
+
 ## 2026-12-06 21:45 — Anime MToon Look-Dev & Lighting for Canonical `yuna.vrm`
 
 - **Shared Look-Dev (`web-studio/src/utils/vrmLookDev.ts`)**: `setupAnimeVrmLighting`, `enhanceVrmLookDev`, and `applyNaturalIdlePose` upgrade `yuna.vrm` skin warmth, hair Fresnel rim highlights, iris catchlights, and 3/4 posture identically across `TransparentStageView` and Studio preview (`YunaCompanionAura`) with zero extra textures or VRAM overhead.

@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-06 21:52 — Natural VRM Look-Dev Correction & VTuber Bust Framing
+
+- Replaced the over-lit purple rim/magenta skin cast with neutral warm studio lighting (`0xfffcf8`/`0xf2e6de`), natural warm cream skin, rich `hairback`/front hair contrast, subtle rim, removed canvas CSS saturation filter, tightened TikTok `portrait` camera to upper-bust VTuber framing, and calmed idle mouth expression (`happy=0.04`, `relaxed=0.08`).
+- Verified `web-studio` (`4/4` Vitest + `vite build` clean) and live Chrome WebGL screenshots (`0` errors, `48.6%` `a=0`, `0.37%` edge AA): [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) & [studio_mind.png](../web-studio/screenshots/studio_mind.png).
+
 ## 2026-12-06 21:45 — VRM Anime MToon Look-Dev, Rim Lighting & Natural Pose Upgrade Complete
 
 - **Look-Dev & Lighting (`web-studio/src/utils/vrmLookDev.ts`, `TransparentStageView.tsx`, `YunaCompanionAura.tsx`, `prisma.css`)**:

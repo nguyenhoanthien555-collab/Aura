@@ -155,8 +155,8 @@ export function TransparentStageView() {
         camera.position.set(0.04, 0.9, Math.max(3.6, 2.3 / Math.max(0.45, aspect)));
         camera.lookAt(0, 0.86, 0);
       } else {
-        camera.position.set(0.02, 1.35, Math.max(1.38, 1.15 / Math.max(0.45, aspect)));
-        camera.lookAt(0, 1.3, 0);
+        camera.position.set(0.01, 1.38, Math.max(1.06, 0.92 / Math.max(0.45, aspect)));
+        camera.lookAt(0, 1.33, 0);
       }
       camera.updateProjectionMatrix();
     };
@@ -266,8 +266,11 @@ export function TransparentStageView() {
 
       const em = activeVrm.expressionManager;
       if (em) {
-        em.setValue('happy', cur.killActive ? 0 : clamp(0.12 + Math.max(0, cur.pleasure) * 0.4, 0, 0.48));
-        em.setValue('relaxed', cur.killActive ? 0 : 0.18);
+        em.setValue(
+          'happy',
+          cur.killActive ? 0 : clamp(0.04 + Math.max(0, cur.pleasure - 0.15) * 0.42, 0, 0.42)
+        );
+        em.setValue('relaxed', cur.killActive ? 0 : 0.08);
         em.setValue(
           'surprised',
           cur.mood === 'curious' ? clamp(Math.max(0, cur.arousal) * 0.32, 0, 0.35) : 0

@@ -27,25 +27,25 @@ function isMToonLike(mat: THREE.Material): mat is MToonLikeMaterial {
  * warm porcelain-peach fill, directional key light, and soft violet rim separation.
  */
 export function setupAnimeVrmLighting(scene: THREE.Scene): void {
-  const hemi = new THREE.HemisphereLight(0xfff6fa, 0xe4c2d6, 0.96);
+  const hemi = new THREE.HemisphereLight(0xfffcf8, 0xf2e6de, 0.92);
   scene.add(hemi);
 
-  const key = new THREE.DirectionalLight(0xfff3ea, 0.96);
-  key.position.set(-1.6, 2.5, 3.8);
+  const key = new THREE.DirectionalLight(0xfffaf2, 0.9);
+  key.position.set(-1.4, 2.4, 3.6);
   scene.add(key);
 
-  const rim = new THREE.DirectionalLight(0xd4bcff, 0.72);
-  rim.position.set(2.4, 2.2, -2.5);
+  const rim = new THREE.DirectionalLight(0xfff6ee, 0.25);
+  rim.position.set(2.0, 2.0, -2.2);
   scene.add(rim);
 
-  const eyeFill = new THREE.DirectionalLight(0xf0f7ff, 0.28);
-  eyeFill.position.set(1.5, 1.3, 3.2);
+  const eyeFill = new THREE.DirectionalLight(0xffffff, 0.22);
+  eyeFill.position.set(1.4, 1.4, 3.0);
   scene.add(eyeFill);
 }
 
 /**
- * Tune VRM MToon materials at load time (zero extra textures or VRAM) for balanced
- * porcelain-peach skin (preserving nose/blush detail), glossy amethyst hair, jewel eyes, and sleek indigo fabric.
+ * Tune VRM MToon materials at load time (zero extra textures or VRAM) for clean,
+ * natural warm skin, rich hair depth without plastic rim glow, and balanced studio tones.
  */
 export function enhanceVrmLookDev(vrm: VRM): void {
   vrm.scene.traverse((obj) => {
@@ -58,53 +58,57 @@ export function enhanceVrmLookDev(vrm: VRM): void {
       const name = rawMat.name.toLowerCase();
 
       if (name.includes('eyeiris')) {
-        rawMat.color?.setRGB(1.08, 1.15, 1.15);
-        rawMat.emissive?.setRGB(0.05, 0.16, 0.18);
+        rawMat.color?.setRGB(1.04, 1.08, 1.08);
+        rawMat.emissive?.setRGB(0.02, 0.06, 0.07);
         if (typeof rawMat.emissiveIntensity === 'number') {
-          rawMat.emissiveIntensity = 0.75;
+          rawMat.emissiveIntensity = 0.5;
         }
       } else if (name.includes('eyehighlight')) {
-        rawMat.color?.setRGB(1.22, 1.22, 1.22);
-        rawMat.emissive?.setRGB(0.35, 0.42, 0.48);
+        rawMat.color?.setRGB(1.12, 1.12, 1.12);
+        rawMat.emissive?.setRGB(0.18, 0.2, 0.22);
         if (typeof rawMat.emissiveIntensity === 'number') {
-          rawMat.emissiveIntensity = 1.0;
+          rawMat.emissiveIntensity = 0.7;
         }
       } else if (name.includes('eyewhite')) {
-        rawMat.color?.setRGB(1.01, 1.0, 1.02);
-        rawMat.shadeColorFactor?.setRGB(0.90, 0.88, 0.95);
+        rawMat.color?.setRGB(1.0, 1.0, 1.0);
+        rawMat.shadeColorFactor?.setRGB(0.92, 0.91, 0.94);
       } else if (name.includes('_skin') || name.includes('face_') || name.includes('body_')) {
-        rawMat.color?.setRGB(0.99, 0.93, 0.92);
-        rawMat.shadeColorFactor?.setRGB(0.94, 0.69, 0.75);
-        rawMat.parametricRimColorFactor?.setRGB(0.32, 0.24, 0.42);
-        rawMat.parametricRimFresnelPowerFactor = 6.0;
-        rawMat.parametricRimLiftFactor = 0.05;
-        rawMat.rimLightingMixFactor = 0.75;
-        rawMat.shadingToonyFactor = 0.75;
+        rawMat.color?.setRGB(1.01, 0.98, 0.96);
+        rawMat.shadeColorFactor?.setRGB(0.92, 0.76, 0.74);
+        rawMat.parametricRimColorFactor?.setRGB(0.06, 0.05, 0.05);
+        rawMat.parametricRimFresnelPowerFactor = 12.0;
+        rawMat.parametricRimLiftFactor = 0.0;
+        rawMat.rimLightingMixFactor = 0.5;
+        rawMat.shadingToonyFactor = 0.8;
         if (name.includes('face')) {
-          rawMat.shadingShiftFactor = 0.38;
+          rawMat.shadingShiftFactor = 0.45;
         }
-        rawMat.giEqualizationFactor = 0.78;
-        rawMat.outlineColorFactor?.setRGB(0.28, 0.16, 0.21);
+        rawMat.giEqualizationFactor = 0.82;
+        rawMat.outlineColorFactor?.setRGB(0.26, 0.19, 0.19);
       } else if (name.includes('hair')) {
-        rawMat.color?.setRGB(1.08, 1.01, 1.15);
-        rawMat.shadeColorFactor?.setRGB(0.74, 0.64, 0.90);
-        rawMat.parametricRimColorFactor?.setRGB(0.58, 0.48, 0.88);
-        rawMat.parametricRimFresnelPowerFactor = 3.8;
-        rawMat.parametricRimLiftFactor = 0.09;
-        rawMat.rimLightingMixFactor = 0.85;
-        rawMat.matcapFactor?.setRGB(1.12, 1.05, 1.18);
+        rawMat.color?.setRGB(1.0, 0.98, 1.02);
+        if (name.includes('hairback')) {
+          rawMat.shadeColorFactor?.setRGB(0.62, 0.56, 0.74);
+        } else {
+          rawMat.shadeColorFactor?.setRGB(0.78, 0.74, 0.88);
+        }
+        rawMat.parametricRimColorFactor?.setRGB(0.14, 0.12, 0.2);
+        rawMat.parametricRimFresnelPowerFactor = 7.5;
+        rawMat.parametricRimLiftFactor = 0.02;
+        rawMat.rimLightingMixFactor = 0.6;
+        rawMat.matcapFactor?.setRGB(0.95, 0.93, 0.98);
       } else if (
         name.includes('onepiece') ||
         name.includes('tops') ||
         name.includes('cloth') ||
         name.includes('shoes')
       ) {
-        rawMat.color?.setRGB(1.06, 1.04, 1.14);
-        rawMat.shadeColorFactor?.setRGB(0.76, 0.74, 0.86);
-        rawMat.parametricRimColorFactor?.setRGB(0.40, 0.34, 0.65);
-        rawMat.parametricRimFresnelPowerFactor = 4.5;
-        rawMat.parametricRimLiftFactor = 0.07;
-        rawMat.rimLightingMixFactor = 0.85;
+        rawMat.color?.setRGB(1.0, 1.0, 1.02);
+        rawMat.shadeColorFactor?.setRGB(0.84, 0.84, 0.9);
+        rawMat.parametricRimColorFactor?.setRGB(0.08, 0.08, 0.12);
+        rawMat.parametricRimFresnelPowerFactor = 8.0;
+        rawMat.parametricRimLiftFactor = 0.02;
+        rawMat.rimLightingMixFactor = 0.5;
       }
 
       rawMat.needsUpdate = true;

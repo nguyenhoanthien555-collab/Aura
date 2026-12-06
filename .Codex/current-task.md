@@ -1,4 +1,13 @@
-# Current Task — VRM Anime MToon Look-Dev, Rim Light & Natural Pose Upgrade — COMPLETE & VERIFIED (2026-12-06 21:45)
+# Current Task — Natural VRM Look-Dev Correction & VTuber Bust Framing — COMPLETE & VERIFIED (2026-12-06 21:52)
+
+- **Look-Dev Correction ([vrmLookDev.ts](../web-studio/src/utils/vrmLookDev.ts), [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx), [YunaCompanionAura.tsx](../web-studio/src/components/YunaCompanionAura.tsx), [prisma.css](../web-studio/src/styles/prisma.css))**:
+  - Removed the over-saturated purple/magenta cast and glowing plastic hair rim light from the previous pass; replaced with clean neutral warm studio lighting (`0xfffcf8` / `0xf2e6de`), natural warm cream skin (`1.01, 0.98, 0.96`), rich front/back hair shadow depth (`hairback` `0.62, 0.56, 0.74`), subtle rim (`FresnelPower = 7.5–12.0`), and removed CSS canvas `filter`.
+  - Tightened `portrait` framing on `TransparentStageView` to a clean VTuber upper-bust shot (`z = max(1.06, 0.92 / aspect)`) and lowered idle `happy` (`0.04`) / `relaxed` (`0.08`) to keep lips natural.
+- **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`4/4` passed), `vite build` clean; live Chrome WebGL CDP capture verified [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`48.6%` `a=0` transparent, `0.37%` edge AA, `0` errors) and [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`0` errors).
+
+---
+
+# Previous Task — VRM Anime MToon Look-Dev, Rim Light & Natural Pose Upgrade — COMPLETE & VERIFIED (2026-12-06 21:45)
 
 - **Shared Anime MToon Shader & 4-Point Studio Rig (`web-studio/src/utils/vrmLookDev.ts`)**:
   - Replaced cold grey `0x8b91ad` Hemisphere bounce with warm porcelain-peach ambient lift (`0xfff6fa` / `0xe4c2d6`), directional key light (`0xfff3ea`), lavender rim (`0xd4bcff`), and soft eye fill.
