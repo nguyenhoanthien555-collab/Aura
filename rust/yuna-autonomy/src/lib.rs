@@ -1,3 +1,5 @@
+pub mod arbiter;
+pub mod inner_mind;
 pub mod outbox;
 pub mod planner;
 pub mod schedule;

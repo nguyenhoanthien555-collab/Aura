@@ -121,6 +121,7 @@ android/screen*.png
 
 # Local fine-tuned model candidates & weights (exceeds GitHub 100MB limit)
 brains/
+models/*.gguf
 *.safetensors
 *.gguf
 

@@ -194,7 +194,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--token", default=os.environ.get("YUNA_TRANSPORT_TOKEN", ""))
     parser.add_argument("--provider", choices=("local", "gemini", "groq"), default="local")
     parser.add_argument("--local-port", type=int, default=8088)
-    parser.add_argument("--local-model", default="qwen3-4b")
+    parser.add_argument("--local-model", default="glm-4-9b-0414-abliterated")
     parser.add_argument("--gemini-model", default="gemini-2.5-flash")
     parser.add_argument("--groq-model", default="llama-3.3-70b-versatile")
     parser.add_argument("--fallback-port", type=int, default=None)

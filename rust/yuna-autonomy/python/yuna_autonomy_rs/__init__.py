@@ -1,5 +1,15 @@
-"""Native durability helpers for the existing Yuna proactive daemon."""
+"""Native durability and attention helpers for Yuna autonomy."""
 
-from ._native import DurableNotifications, ProactiveSchedule, SimulatedPersonalState
+from ._native import (
+    AttentionArbiter,
+    DurableNotifications,
+    ProactiveSchedule,
+    SimulatedPersonalState,
+)
 
-__all__ = ["DurableNotifications", "ProactiveSchedule", "SimulatedPersonalState"]
+__all__ = [
+    "AttentionArbiter",
+    "DurableNotifications",
+    "ProactiveSchedule",
+    "SimulatedPersonalState",
+]

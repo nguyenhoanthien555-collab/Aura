@@ -11,13 +11,58 @@ import json
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
 from core.logger import logger
 from memory.models import EntityNode, EntityRelation, timestamp_now
 from memory.sanitizer import SensitiveDataSanitizer
-from memory.sqlite import SessionLocal, db_lock, init_graph_tables
+from memory.sqlite import SessionLocal, db_lock, engine, init_graph_tables
+
+_TEMPORAL_RELATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("valid_from", "TEXT"),
+    ("valid_to", "TEXT"),
+    ("invalidated_at", "TEXT"),
+    ("supersedes_id", "INTEGER"),
+    ("confidence", "REAL NOT NULL DEFAULT 1.0"),
+    ("evidence_episode_id", "INTEGER"),
+)
+
+
+def _ensure_temporal_columns(session: Optional[Session] = None) -> None:
+    """Idempotently add bi-temporal columns to existing entity_relations without touching user_version."""
+    try:
+        if session is not None:
+            exists = session.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entity_relations'")
+            ).first()
+            if not exists:
+                return
+            cols = {
+                str(row[1]).lower()
+                for row in session.execute(text("PRAGMA table_info(entity_relations)")).all()
+            }
+            for col_name, col_def in _TEMPORAL_RELATION_COLUMNS:
+                if col_name not in cols:
+                    session.execute(text(f"ALTER TABLE entity_relations ADD COLUMN {col_name} {col_def}"))
+            session.commit()
+        else:
+            with engine.begin() as conn:
+                exists = conn.execute(
+                    text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entity_relations'")
+                ).first()
+                if not exists:
+                    return
+                cols = {
+                    str(row[1]).lower()
+                    for row in conn.execute(text("PRAGMA table_info(entity_relations)")).all()
+                }
+                for col_name, col_def in _TEMPORAL_RELATION_COLUMNS:
+                    if col_name not in cols:
+                        conn.execute(text(f"ALTER TABLE entity_relations ADD COLUMN {col_name} {col_def}"))
+    except Exception as exc:
+        logger.debug("EntityGraphStore temporal column sync skipped: %s", exc)
 
 
 def normalize_entity_name(name: str) -> str:
@@ -41,7 +86,9 @@ class EntityGraphStore:
     """
 
     def __init__(self, session: Optional[Session] = None):
-        init_graph_tables()
+        if session is None:
+            init_graph_tables()
+        _ensure_temporal_columns(session)
         self._session = session
         self._owns_session = session is None
 
@@ -201,13 +248,16 @@ class EntityGraphStore:
                     session.add(tgt_node)
                     session.flush()
 
-                # Check if relation exists
+                # Check if active relation exists
                 stmt_rel = select(EntityRelation).where(
                     EntityRelation.source_id == src_node.id,
                     EntityRelation.relation == rel_type,
                     EntityRelation.target_id == tgt_node.id,
+                    EntityRelation.invalidated_at.is_(None),
+                    or_(EntityRelation.valid_to.is_(None), EntityRelation.valid_to == ""),
                 )
                 rel_obj = session.execute(stmt_rel).scalar_one_or_none()
+                now_ts = timestamp_now()
 
                 if rel_obj is None:
                     rel_obj = EntityRelation(
@@ -216,14 +266,36 @@ class EntityGraphStore:
                         target_id=tgt_node.id,
                         confidence=max(0.0, min(1.0, float(confidence))),
                         source=source,
-                        created_at=timestamp_now(),
+                        created_at=now_ts,
+                        valid_from=now_ts,
                     )
                     session.add(rel_obj)
                 else:
                     rel_obj.confidence = max(0.0, min(1.0, float(confidence)))
                     rel_obj.source = source
+                    if not rel_obj.valid_from:
+                        rel_obj.valid_from = rel_obj.created_at or now_ts
 
-                session.commit()
+                try:
+                    session.commit()
+                except IntegrityError:
+                    # Legacy SQLite tables with uq_entity_relation cannot insert a duplicate triple
+                    # when an invalidated historical row exists; reactivate it cleanly.
+                    session.rollback()
+                    legacy_stmt = select(EntityRelation).where(
+                        EntityRelation.source_id == src_node.id,
+                        EntityRelation.relation == rel_type,
+                        EntityRelation.target_id == tgt_node.id,
+                    )
+                    rel_obj = session.execute(legacy_stmt).scalar_one_or_none()
+                    if rel_obj is None:
+                        raise
+                    rel_obj.confidence = max(0.0, min(1.0, float(confidence)))
+                    rel_obj.source = source
+                    rel_obj.valid_from = now_ts
+                    rel_obj.valid_to = None
+                    rel_obj.invalidated_at = None
+                    session.commit()
                 session.refresh(rel_obj)
                 return rel_obj
             except Exception as e:
@@ -319,7 +391,9 @@ class EntityGraphStore:
                         or_(
                             EntityRelation.source_id.in_(seed_ids),
                             EntityRelation.target_id.in_(seed_ids),
-                        )
+                        ),
+                        EntityRelation.invalidated_at.is_(None),
+                        or_(EntityRelation.valid_to.is_(None), EntityRelation.valid_to == ""),
                     )
                     .limit(limit)
                 )
@@ -383,7 +457,11 @@ class EntityGraphStore:
                 if self._owns_session:
                     session.close()
 
-    def list_relations(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_relations(
+        self,
+        limit: int = 100,
+        include_invalidated: bool = False,
+    ) -> list[dict[str, Any]]:
         """List relations with resolved source and target names via single SQL join."""
         with db_lock:
             session = self._get_session()
@@ -399,9 +477,13 @@ class EntityGraphStore:
                     )
                     .join(src_node, EntityRelation.source_id == src_node.id)
                     .join(tgt_node, EntityRelation.target_id == tgt_node.id)
-                    .order_by(EntityRelation.created_at.desc())
-                    .limit(limit)
                 )
+                if not include_invalidated:
+                    stmt = stmt.where(
+                        EntityRelation.invalidated_at.is_(None),
+                        or_(EntityRelation.valid_to.is_(None), EntityRelation.valid_to == ""),
+                    )
+                stmt = stmt.order_by(EntityRelation.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).all()
 
                 return [

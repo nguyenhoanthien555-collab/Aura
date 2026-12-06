@@ -427,11 +427,27 @@ async fn attach_brain_and_bridge(
     let mut memory_reader = None;
     if brain_env.enabled {
         let mut brain = NativeBrain::new(brain_env.config, static_system, brain_env.initial_mood);
-        if let Some(db) = brain_env.memory_db {
-            brain = brain.with_memory_db(&db).await;
+        if let Some(db) = &brain_env.memory_db {
+            brain = brain.with_memory_db(db).await;
         }
         memory_reader = brain.memory_reader();
         transport = transport.with_brain(Arc::new(brain));
+    }
+    let mind_db_path = env::var_os("YUNA_MIND_DB")
+        .map(PathBuf::from)
+        .or_else(|| brain_env.memory_db.clone())
+        .or_else(|| brain_env.agent_db.clone());
+    if let Some(ref db_path) = mind_db_path {
+        transport = transport.with_mind_db(db_path).await?;
+    }
+    if let Some(raw_level) = optional_env("YUNA_MIND_AUTONOMY")? {
+        let level = yuna_agent::autonomy_dial::AutonomyLevel::parse(&raw_level).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "YUNA_MIND_AUTONOMY must be one of L0, L1, L2, L3, L4",
+            )
+        })?;
+        transport.mind().set_autonomy_level(level).await;
     }
     if brain_env.agent_enabled {
         let db_path = brain_env.agent_db.ok_or_else(|| {
@@ -446,10 +462,15 @@ async fn attach_brain_and_bridge(
             brain_env.agent_workspace,
             memory_reader,
         );
+        if let Some(core_store) = transport.mind().core_blocks_store().await {
+            yuna_agent::builtins::register_core_memory_tools(&mut registry, core_store);
+        }
         let mut policy = yuna_agent::policy::ToolPolicy {
             enabled: true,
             ..yuna_agent::policy::ToolPolicy::default()
-        };
+        }
+        .with_autonomy_level(transport.mind().autonomy_level())
+        .with_kill_switch(transport.mind().kill_switch());
         for tool in brain_env.agent_allowed_tools {
             if tool == "*" {
                 policy.allow_all = true;

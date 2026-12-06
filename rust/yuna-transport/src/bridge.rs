@@ -190,6 +190,10 @@ impl ChatBridge {
         self.port
     }
 
+    pub fn handles_memory_graph(&self) -> bool {
+        self.android_reads
+    }
+
     /// All non-chat Android compatibility routes, mountable alongside the
     /// native Rust chat/Brain/Memory router in hybrid mode.
     pub fn android_routes(&self) -> Router {

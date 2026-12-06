@@ -1,10 +1,14 @@
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use tokio::runtime::{Builder, Runtime};
 
+use crate::arbiter::{
+    ArbiterDecision, AttentionArbiter, Impulse, ImpulsePriority, PushOutcome, SuppressionWindow,
+};
 use crate::outbox::{
     ClaimedNotification, MAX_LEASE_MS, Notification, NotificationOutbox, OutboxError,
 };
@@ -293,11 +297,167 @@ impl From<RoutineError> for PyErr {
     }
 }
 
+#[pyclass(frozen, name = "AttentionArbiter", module = "yuna_autonomy_rs._native")]
+struct PyAttentionArbiter {
+    inner: Mutex<AttentionArbiter>,
+}
+
+#[pymethods]
+impl PyAttentionArbiter {
+    #[new]
+    #[pyo3(signature = (queue_capacity=128, global_cooldown_ms=120_000, max_per_day=0))]
+    fn new(queue_capacity: usize, global_cooldown_ms: i64, max_per_day: u32) -> Self {
+        let window = SuppressionWindow {
+            global_cooldown_ms,
+            max_per_day,
+            ..SuppressionWindow::default()
+        };
+        Self {
+            inner: Mutex::new(AttentionArbiter::new(queue_capacity, window)),
+        }
+    }
+
+    #[pyo3(signature = (in_focus_mode=false, in_voice_call=false, quiet_hours=None, utc_offset_minutes=420))]
+    fn set_suppression(
+        &self,
+        in_focus_mode: bool,
+        in_voice_call: bool,
+        quiet_hours: Option<Vec<(u8, u8)>>,
+        utc_offset_minutes: i32,
+    ) -> PyResult<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("arbiter lock poisoned"))?;
+        guard.window.in_focus_mode = in_focus_mode;
+        guard.window.in_voice_call = in_voice_call;
+        if let Some(windows) = quiet_hours {
+            guard.window.quiet_hours = windows;
+        }
+        guard.window.utc_offset_minutes = utc_offset_minutes;
+        Ok(())
+    }
+
+    fn set_category_cooldown(&self, kind: &str, cooldown_ms: i64) -> PyResult<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("arbiter lock poisoned"))?;
+        guard
+            .window
+            .category_cooldowns_ms
+            .insert(kind.to_owned(), cooldown_ms);
+        Ok(())
+    }
+
+    #[pyo3(signature = (kind, source, priority, summary, created_at_ms, id=None, expires_at_ms=None, dedup_key=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &self,
+        kind: &str,
+        source: &str,
+        priority: &str,
+        summary: &str,
+        created_at_ms: i64,
+        id: Option<&str>,
+        expires_at_ms: Option<i64>,
+        dedup_key: Option<&str>,
+    ) -> PyResult<&'static str> {
+        let parsed_priority = ImpulsePriority::parse(priority).ok_or_else(|| {
+            PyValueError::new_err(format!("invalid impulse priority: {priority}"))
+        })?;
+        let mut impulse = Impulse::new(kind, source, parsed_priority, summary, created_at_ms);
+        if let Some(explicit_id) = id {
+            impulse = impulse.with_id(explicit_id);
+        }
+        if let Some(exp) = expires_at_ms {
+            impulse = impulse.with_expires_at(exp);
+        }
+        if let Some(key) = dedup_key {
+            impulse = impulse.with_dedup_key(key);
+        }
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("arbiter lock poisoned"))?;
+        let outcome = match guard.submit(impulse) {
+            PushOutcome::Queued => "queued",
+            PushOutcome::Deduplicated => "deduplicated",
+            PushOutcome::ReplacedLowerPriority => "replaced_lower_priority",
+            PushOutcome::DroppedQueueFull => "dropped_queue_full",
+        };
+        Ok(outcome)
+    }
+
+    fn evaluate_next<'py>(&self, py: Python<'py>, now_ms: i64) -> PyResult<Bound<'py, PyDict>> {
+        let decision = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("arbiter lock poisoned"))?;
+            guard.evaluate_next(now_ms)
+        };
+        let out = PyDict::new(py);
+        match decision {
+            ArbiterDecision::Dispatch { impulse, reason } => {
+                out.set_item("decision", "dispatch")?;
+                out.set_item("reason", reason)?;
+                let item = PyDict::new(py);
+                item.set_item("id", impulse.id)?;
+                item.set_item("kind", impulse.kind)?;
+                item.set_item("source", impulse.source)?;
+                item.set_item("priority", impulse.priority.as_str())?;
+                item.set_item("summary", impulse.summary)?;
+                item.set_item("created_at_ms", impulse.created_at_ms)?;
+                item.set_item("expires_at_ms", impulse.expires_at_ms)?;
+                item.set_item("dedup_key", impulse.dedup_key)?;
+                out.set_item("impulse", item)?;
+            }
+            ArbiterDecision::Suppress {
+                impulse_id,
+                kind,
+                priority,
+                reason,
+            } => {
+                out.set_item("decision", "suppress")?;
+                out.set_item("reason", reason)?;
+                out.set_item("impulse_id", impulse_id)?;
+                out.set_item("kind", kind)?;
+                out.set_item("priority", priority.as_str())?;
+            }
+            ArbiterDecision::Empty { reason } => {
+                out.set_item("decision", "empty")?;
+                out.set_item("reason", reason)?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn queue_len(&self) -> PyResult<usize> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("arbiter lock poisoned"))?;
+        Ok(guard.queue.len())
+    }
+
+    fn clear(&self) -> PyResult<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("arbiter lock poisoned"))?;
+        guard.queue.clear();
+        Ok(())
+    }
+}
+
 #[pymodule]
 #[pyo3(name = "_native")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ProactiveSchedule>()?;
     module.add_class::<DurableNotifications>()?;
     module.add_class::<SimulatedPersonalState>()?;
-    module.add_class::<ProactiveLease>()
+    module.add_class::<ProactiveLease>()?;
+    module.add_class::<PyAttentionArbiter>()
 }

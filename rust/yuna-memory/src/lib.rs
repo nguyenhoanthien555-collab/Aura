@@ -1,5 +1,8 @@
 pub mod consolidation;
+pub mod core_blocks;
+pub mod diary;
 pub mod episodes;
+pub mod graph;
 pub mod hybrid;
 pub mod transcript;
 
@@ -11,8 +14,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Connection};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{ConnectOptions, Connection, SqlitePool};
 
 fn read_only_options(path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
@@ -21,6 +24,25 @@ fn read_only_options(path: &Path) -> SqliteConnectOptions {
         .pragma("query_only", "ON")
         .pragma("trusted_schema", "OFF")
         .busy_timeout(Duration::from_secs(2))
+}
+
+pub(crate) async fn open_rw_pool(
+    path: &Path,
+    create_if_missing: bool,
+    max_connections: u32,
+) -> Result<SqlitePool, sqlx::Error> {
+    SqlitePoolOptions::new()
+        .max_connections(max_connections)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(create_if_missing)
+                .foreign_keys(true)
+                .pragma("trusted_schema", "OFF")
+                .synchronous(SqliteSynchronous::Normal)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
 }
 
 #[derive(Debug, Serialize)]

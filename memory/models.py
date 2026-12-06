@@ -677,12 +677,11 @@ class EntityNode(Base):
 
 class EntityRelation(Base):
     """
-    A directed relation between two entities in Aura's knowledge graph.
+    A directed bi-temporal relation between two entities in Aura's knowledge graph.
     (e.g., Thien -> LIKES -> Bac Xiu, Aura -> CREATED_BY -> Thien).
     """
     __tablename__ = "entity_relations"
     __table_args__ = (
-        UniqueConstraint("source_id", "relation", "target_id", name="uq_entity_relation"),
         Index("ix_relation_source", "source_id"),
         Index("ix_relation_target", "target_id"),
     )
@@ -694,6 +693,11 @@ class EntityRelation(Base):
     confidence: Mapped[float] = mapped_column(Float(), default=1.0)
     source: Mapped[str] = mapped_column(String(32), default="user")
     created_at: Mapped[str] = mapped_column(default=timestamp_now)
+    valid_from: Mapped[str | None] = mapped_column(String(64), default=None, nullable=True)
+    valid_to: Mapped[str | None] = mapped_column(String(64), default=None, nullable=True)
+    invalidated_at: Mapped[str | None] = mapped_column(String(64), default=None, nullable=True)
+    supersedes_id: Mapped[int | None] = mapped_column(Integer(), default=None, nullable=True)
+    evidence_episode_id: Mapped[int | None] = mapped_column(Integer(), default=None, nullable=True)
 
 
 class UserToolConsent(Base):

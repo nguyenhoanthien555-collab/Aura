@@ -1,7 +1,11 @@
 pub mod activity;
+pub mod aec;
 pub mod duplex;
+pub mod loopback;
 pub mod pcm;
 pub mod playback;
+pub mod tts_client;
+pub mod vad_silero;
 
 #[cfg(all(windows, feature = "python"))]
 mod mp3;

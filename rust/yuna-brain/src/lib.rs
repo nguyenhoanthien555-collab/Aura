@@ -2,6 +2,7 @@
 
 pub mod composer;
 pub mod consistency;
+pub mod emotion_pad;
 pub mod mood;
 pub mod persona;
 pub mod style;

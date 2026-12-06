@@ -26,6 +26,12 @@ llm:
   # chain above and is still read by the router.
   fallback_model: openrouter/free
 
+  # Shared local GLM-4-9B-0414-abliterated gateway (`yuna_llm.rs` on :8088)
+  # for Python `custom` fallback slot.
+  custom_base_url: http://127.0.0.1:8088/v1
+  custom_model: glm-4-9b-0414-abliterated
+  custom_prompt_cache: true
+
   timeout: 120
   max_output_tokens: 2048
   temperature: 0.2

@@ -36,7 +36,7 @@ here.
 
 from brain.ports import EventPublisher
 from core.logger import logger
-from events.types import Mood, MoodChangedEvent
+from events.types import AffectUpdatedEvent, Mood, MoodChangedEvent
 
 
 class MoodTracker:
@@ -63,10 +63,16 @@ class MoodTracker:
 
         self._listeners: list = []
         self._release = None
+        self._affect_release = None
+        self._affect: AffectUpdatedEvent | None = None
 
     @property
     def mood(self) -> Mood:
         return self._mood
+
+    @property
+    def affect(self) -> AffectUpdatedEvent | None:
+        return self._affect
 
     @property
     def hint(self) -> str:
@@ -122,20 +128,24 @@ class MoodTracker:
         self.events = self.events or bus
 
         self._release = bus.subscribe(MoodChangedEvent, self._adopt)
+        try:
+            self._affect_release = bus.subscribe(AffectUpdatedEvent, self._adopt_affect)
+        except Exception:
+            self._affect_release = None
 
         return self
 
     def detach(self) -> None:
 
-        if self._release is None:
-            return
-
-        try:
-            self._release()
-        except Exception:
-            pass
-
-        self._release = None
+        for attr in ("_release", "_affect_release"):
+            release = getattr(self, attr, None)
+            if release is None:
+                continue
+            try:
+                release()
+            except Exception:
+                pass
+            setattr(self, attr, None)
 
     def on_change(self, listener):
         """Call `listener(mood)` on every real change. Returns a remover."""
@@ -153,6 +163,30 @@ class MoodTracker:
         mood = getattr(event, "mood", None)
 
         if not isinstance(mood, Mood) or mood is self._mood:
+            return
+
+        self._mood = mood
+
+        self._notify(mood)
+
+    def _adopt_affect(self, event: AffectUpdatedEvent) -> None:
+        """
+        Safely adopt an AffectUpdatedEvent without breaking MoodChangedEvent
+        subscribers or causing synchronous bus re-entrancy.
+        """
+
+        if isinstance(event, AffectUpdatedEvent):
+            self._affect = event
+
+        raw_mood = getattr(event, "mood", None)
+        if isinstance(raw_mood, Mood):
+            mood = raw_mood
+        elif isinstance(raw_mood, str):
+            mood = parse_mood(raw_mood, fallback=self._mood)
+        else:
+            return
+
+        if mood is self._mood:
             return
 
         self._mood = mood

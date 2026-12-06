@@ -6,9 +6,12 @@ pub mod bridge;
 pub mod fixture;
 #[cfg(feature = "cloud-gemini")]
 pub mod gemini_provider;
+pub mod glm4_envelope;
 mod health;
 mod legacy_context;
 pub mod local_provider;
+pub mod mind_routes;
+pub mod neuro_routes;
 mod protocol;
 mod provider_routing;
 mod session_turns;
@@ -21,7 +24,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRequest, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use futures_util::{Stream, StreamExt};
 pub use protocol::{ChatExchange, Turn};
@@ -126,6 +129,8 @@ pub struct Transport {
     brain: Option<Arc<brain_runtime::NativeBrain>>,
     agent: Option<Arc<yuna_agent::runtime::TaskRuntime>>,
     hybrid_bridge: Option<bridge::ChatBridge>,
+    pub(crate) mind: Arc<mind_routes::MindHub>,
+    pub(crate) neuro: Arc<neuro_routes::NeuroHub>,
     slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
     started: Instant,
@@ -152,8 +157,41 @@ impl Transport {
             brain: None,
             agent: None,
             hybrid_bridge: None,
+            mind: Arc::new(mind_routes::MindHub::new(
+                yuna_agent::autonomy_dial::AutonomyLevel::L1,
+            )),
+            neuro: Arc::new(neuro_routes::NeuroHub::new()),
             shutdown: CancellationToken::new(),
         }
+    }
+
+    pub fn mind(&self) -> &Arc<mind_routes::MindHub> {
+        &self.mind
+    }
+
+    pub fn neuro(&self) -> &Arc<neuro_routes::NeuroHub> {
+        &self.neuro
+    }
+
+    pub fn with_studio_dir(self, path: std::path::PathBuf) -> Self {
+        self.mind.set_studio_dir(path);
+        self
+    }
+
+    pub async fn with_mind_db(self, db_path: &std::path::Path) -> io::Result<Self> {
+        let core = yuna_memory::core_blocks::CoreMemoryStore::open(db_path)
+            .await
+            .map_err(io::Error::other)?;
+        let graph = yuna_memory::graph::TemporalGraphStore::open(db_path)
+            .await
+            .map_err(io::Error::other)?;
+        let diary = yuna_memory::diary::DiaryStore::open(db_path)
+            .await
+            .map_err(io::Error::other)?;
+        self.mind.set_core_blocks(Arc::new(core)).await;
+        self.mind.set_graph(Arc::new(graph)).await;
+        self.mind.set_diary(Arc::new(diary)).await;
+        Ok(self)
     }
 
     pub fn with_fallback(mut self, fallback: Arc<dyn Provider>) -> Self {
@@ -307,6 +345,30 @@ impl Transport {
                 get(brain_runtime::get_mood).post(brain_runtime::set_mood),
             )
             .route("/api/brain/runtime", get(brain_runtime::runtime_info))
+            .route("/api/brain/mind-state", get(mind_routes::get_mind_state))
+            .route("/api/brain/mind-stream", get(mind_routes::mind_stream))
+            .route("/api/brain/mind-tick", post(mind_routes::trigger_mind_tick))
+            .route("/api/autonomy/level", post(mind_routes::set_autonomy_level))
+            .route("/api/autonomy/kill", post(mind_routes::kill_switch_control))
+            .route("/api/memory/core-blocks", get(mind_routes::get_core_blocks))
+            .route(
+                "/api/memory/core-blocks/{key}",
+                put(mind_routes::update_core_block),
+            )
+            .route(
+                "/api/memory/temporal-graph",
+                get(mind_routes::get_memory_graph),
+            )
+            .route("/api/memory/diary", get(mind_routes::get_memory_diary))
+            .route("/api/world/neuro/status", get(neuro_routes::get_neuro_status))
+            .route(
+                "/api/world/neuro/dispatch",
+                post(neuro_routes::dispatch_neuro_action),
+            )
+            .route("/ws/neuro", get(neuro_routes::neuro_ws_upgrade))
+            .route("/studio", get(mind_routes::serve_studio_index))
+            .route("/studio/", get(mind_routes::serve_studio_index))
+            .route("/studio/{*path}", get(mind_routes::serve_studio_asset))
             .route("/api/agent/tools", get(agent_routes::list_tools))
             .route("/api/agent/tools/execute", post(agent_routes::execute_tool))
             .route("/api/agent/tasks", post(agent_routes::create_task))
@@ -318,7 +380,15 @@ impl Transport {
             .route(
                 "/api/agent/tasks/{task_id}/cancel",
                 post(agent_routes::cancel_task),
-            )
+            );
+        let has_bridge_graph = self
+            .hybrid_bridge
+            .as_ref()
+            .is_some_and(bridge::ChatBridge::handles_memory_graph);
+        if !has_bridge_graph {
+            router = router.route("/api/memory/graph", get(mind_routes::get_memory_graph));
+        }
+        let mut router = router
             .layer(DefaultBodyLimit::max(MAX_INPUT_BYTES))
             .with_state(self.clone());
         if let Some(bridge) = &self.hybrid_bridge {

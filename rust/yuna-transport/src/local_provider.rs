@@ -6,7 +6,10 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{ChatExchange, ChunkStream, Provider, ProviderFailure, ProviderIdentity, Turn};
+use crate::{
+    ChatExchange, ChunkStream, Provider, ProviderFailure, ProviderIdentity, Turn,
+    glm4_envelope::{self, EnvelopeConfig, EnvelopeMode, Glm4Envelope},
+};
 
 const MAX_SSE_BYTES: usize = 1024 * 1024;
 const MAX_TOKENS: u32 = 128;
@@ -26,6 +29,7 @@ pub struct LocalProvider {
     direct_token_count: bool,
     system_prompt: Option<Arc<str>>,
     persona: bool,
+    envelope: EnvelopeConfig,
 }
 
 impl LocalProvider {
@@ -54,6 +58,7 @@ impl LocalProvider {
             direct_token_count: false,
             system_prompt: None,
             persona: false,
+            envelope: EnvelopeConfig::default(),
         })
     }
 
@@ -82,7 +87,23 @@ impl LocalProvider {
         secondary.context_window = self.context_window;
         secondary.direct_token_count = self.direct_token_count;
         secondary.persona = self.persona;
+        secondary.envelope = self.envelope.clone();
         Ok(secondary)
+    }
+
+    pub fn with_glm4_envelope(mut self, envelope: EnvelopeConfig) -> Self {
+        self.envelope = envelope;
+        self
+    }
+
+    pub fn with_glm4_envelope_mode(
+        mut self,
+        mode: EnvelopeMode,
+        allowed_tools: Vec<String>,
+    ) -> Self {
+        self.envelope.mode = mode;
+        self.envelope.allowed_tools = allowed_tools;
+        self
     }
 
     pub fn with_persona(mut self, enabled: bool) -> Self {
@@ -143,6 +164,139 @@ impl LocalProvider {
         self.direct_token_count = true;
         self
     }
+
+    fn resolve_system_prompt(&self, turn: &Turn) -> Option<Arc<str>> {
+        if let Some(composed) = turn.system_prompt_override.clone() {
+            return Some(composed);
+        }
+        if !self.persona {
+            return self.system_prompt.clone();
+        }
+        let history = turn
+            .history
+            .iter()
+            .flat_map(|exchange| {
+                [
+                    yuna_brain::persona::Message {
+                        role: "user".into(),
+                        content: exchange.user.clone(),
+                    },
+                    yuna_brain::persona::Message {
+                        role: "assistant".into(),
+                        content: exchange.assistant.clone(),
+                    },
+                ]
+            })
+            .collect::<Vec<_>>();
+        let state = yuna_brain::persona::resolve(&history, &turn.text);
+        let section = format!(
+            "===== PERSONA =====\n{}",
+            yuna_brain::persona::render(&state)
+        );
+        Some(Arc::from(match self.system_prompt.as_deref() {
+            Some(base) => format!("{base}\n\n{section}"),
+            None => section,
+        }))
+    }
+
+    /// Probes `GET /props` on the local `llama-server` to detect whether it
+    /// fell back to `Chat format: Generic`.
+    pub async fn probe_generic_chat_format(&self) -> Result<bool, ProviderFailure> {
+        let response = self
+            .client
+            .get(format!("{}/props", self.base_url))
+            .send()
+            .await
+            .map_err(body_failure)?;
+        if !response.status().is_success() {
+            return Err(ProviderFailure::Unavailable);
+        }
+        let body = response.text().await.map_err(body_failure)?;
+        Ok(glm4_envelope::is_generic_chat_format(&body))
+    }
+
+    /// Executes a deterministic GBNF JSON-Schema Union Envelope request
+    /// (`decision: "reply" | "call_tool"`), keeping tool calling 100% reliable
+    /// even when `llama-server` falls back to `Chat format: Generic`.
+    pub async fn decide_envelope(
+        &self,
+        turn: &Turn,
+        allowed_tools: &[String],
+    ) -> Result<Glm4Envelope, ProviderFailure> {
+        let content = user_content(&turn.text, &turn.context, self.vision)?;
+        let base_system = self.resolve_system_prompt(turn);
+        let envelope_guide = glm4_envelope::system_instructions(allowed_tools);
+        let combined_system = match base_system.as_deref() {
+            Some(base) => format!("{base}\n\n{envelope_guide}"),
+            None => envelope_guide,
+        };
+        let history = match (&content, self.context_window) {
+            (Content::Text(input), Some(window)) => {
+                fit_history(
+                    TokenCounter {
+                        client: &self.client,
+                        base: &self.base_url,
+                        direct: self.direct_token_count,
+                    },
+                    window,
+                    &self.model,
+                    Some(&combined_system),
+                    &turn.history,
+                    input,
+                )
+                .await?
+            }
+            _ => &turn.history,
+        };
+        let mut request =
+            CompletionRequest::new(&self.model, Some(&combined_system), history, content);
+        request.stream = false;
+        request.cache_prompt = self.cache_prompt;
+        request.response_format = Some(glm4_envelope::response_format(allowed_tools));
+        if self.envelope.disable_thinking {
+            request.chat_template_kwargs = Some(serde_json::json!({ "enable_thinking": false }));
+        }
+        let response = self
+            .client
+            .post(format!("{}/v1/chat/completions", self.base_url))
+            .json(&request)
+            .send()
+            .await
+            .map_err(body_failure)?;
+        match response.status() {
+            reqwest::StatusCode::GATEWAY_TIMEOUT | reqwest::StatusCode::REQUEST_TIMEOUT => {
+                return Err(ProviderFailure::Timeout);
+            }
+            reqwest::StatusCode::BAD_REQUEST => {
+                let mut response = response;
+                return Err(classify_bad_request(&mut response).await);
+            }
+            _ => {}
+        }
+        let payload: NonStreamingCompletion = bounded_json(response).await?;
+        let raw = payload
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|choice| choice.message.content)
+            .ok_or(ProviderFailure::Unavailable)?;
+        glm4_envelope::parse_envelope(&raw, allowed_tools).map_err(|_| ProviderFailure::Unavailable)
+    }
+}
+
+#[derive(Deserialize)]
+struct NonStreamingCompletion {
+    choices: Vec<NonStreamingChoice>,
+}
+
+#[derive(Deserialize)]
+struct NonStreamingChoice {
+    message: NonStreamingMessage,
+}
+
+#[derive(Deserialize)]
+struct NonStreamingMessage {
+    content: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -296,6 +450,10 @@ struct CompletionRequest<'a> {
     temperature: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_prompt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -341,6 +499,8 @@ impl<'a> CompletionRequest<'a> {
             limit: CompletionLimit::MaxTokens(MAX_TOKENS),
             temperature: 0,
             cache_prompt: None,
+            response_format: None,
+            chat_template_kwargs: None,
         }
     }
 }
@@ -542,42 +702,27 @@ impl Provider for LocalProvider {
         let client = self.client.clone();
         let base = self.base_url.clone();
         let model = self.model.clone();
-        let system_prompt = if let Some(composed) = turn.system_prompt_override.clone() {
-            Some(composed)
-        } else if self.persona {
-            let history = turn
-                .history
-                .iter()
-                .flat_map(|exchange| {
-                    [
-                        yuna_brain::persona::Message {
-                            role: "user".into(),
-                            content: exchange.user.clone(),
-                        },
-                        yuna_brain::persona::Message {
-                            role: "assistant".into(),
-                            content: exchange.assistant.clone(),
-                        },
-                    ]
-                })
-                .collect::<Vec<_>>();
-            let state = yuna_brain::persona::resolve(&history, &turn.text);
-            let section = format!(
-                "===== PERSONA =====\n{}",
-                yuna_brain::persona::render(&state)
-            );
-            Some(Arc::from(match self.system_prompt.as_deref() {
-                Some(base) => format!("{base}\n\n{section}"),
-                None => section,
-            }))
-        } else {
-            self.system_prompt.clone()
-        };
+        let system_prompt = self.resolve_system_prompt(&turn);
         let vision = self.vision;
         let cache_prompt = self.cache_prompt;
         let context_window = self.context_window;
         let direct = self.direct_token_count;
+        let envelope = self.envelope.clone();
         Box::pin(async_stream::try_stream! {
+            let use_envelope = match envelope.mode {
+                EnvelopeMode::Disabled => false,
+                EnvelopeMode::Always => true,
+                EnvelopeMode::AutoOnGeneric => {
+                    let probe = client.get(format!("{base}/props")).send().await;
+                    match probe {
+                        Ok(resp) if resp.status().is_success() => {
+                            let body = resp.text().await.unwrap_or_default();
+                            glm4_envelope::is_generic_chat_format(&body)
+                        }
+                        _ => false,
+                    }
+                }
+            };
             let content = user_content(&turn.text, &turn.context, vision)?;
             let history = match (&content, context_window) {
                 (Content::Text(input), Some(window)) =>
@@ -585,6 +730,37 @@ impl Provider for LocalProvider {
                         &model, system_prompt.as_deref(), &turn.history, input).await?,
                 _ => &turn.history,
             };
+            if use_envelope {
+                let mut request = CompletionRequest::new(&model, system_prompt.as_deref(), history, content);
+                request.stream = false;
+                request.cache_prompt = cache_prompt;
+                request.response_format = Some(glm4_envelope::reply_only_response_format());
+                if envelope.disable_thinking {
+                    request.chat_template_kwargs = Some(serde_json::json!({ "enable_thinking": false }));
+                }
+                let response = client
+                    .post(format!("{base}/v1/chat/completions"))
+                    .json(&request)
+                    .send()
+                    .await
+                    .map_err(body_failure)?;
+                let payload: NonStreamingCompletion = bounded_json(response).await?;
+                let raw = payload
+                    .choices
+                    .into_iter()
+                    .next()
+                    .and_then(|choice| choice.message.content)
+                    .ok_or(ProviderFailure::Unavailable)?;
+                match glm4_envelope::parse_envelope(&raw, &envelope.allowed_tools) {
+                    Ok(Glm4Envelope::Reply { reply }) => {
+                        yield reply;
+                    }
+                    Ok(Glm4Envelope::CallTool { .. }) | Err(_) => {
+                        Err(ProviderFailure::Unsupported)?;
+                    }
+                }
+                return;
+            }
             let mut request = CompletionRequest::new(&model, system_prompt.as_deref(), history, content);
             request.cache_prompt = cache_prompt;
             let request = client.post(format!("{base}/v1/chat/completions")).json(&request);
@@ -860,6 +1036,87 @@ mod tests {
             completion_stream(provider.request(&cloud_turn(), &endpoint).unwrap(), false);
         assert_eq!(stream.next().await.unwrap().unwrap(), "hello");
         assert_eq!(stream.next().await.unwrap().unwrap(), " Yuna");
+        assert!(stream.next().await.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn decide_envelope_forces_json_schema_and_parses_tool_calls() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+
+        let app = Router::new()
+            .route(
+                "/props",
+                axum::routing::get(|| async { Json(json!({"chat_format": "Generic"})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["stream"], false);
+                    assert_eq!(body["response_format"]["type"], "json_schema");
+                    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+                    let content = if body["messages"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .unwrap()["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("CPU")
+                    {
+                        r#"<think>checking</think>{"decision":"call_tool","tool_name":"system_information","arguments":{}}"#
+                    } else {
+                        r#"{"decision":"reply","content":"Chào cậu nha!"}"#
+                    };
+                    Json(json!({
+                        "choices": [{
+                            "message": { "content": content }
+                        }]
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let provider = LocalProvider::new(port, "glm-4-9b-0414-abliterated".into())
+            .unwrap()
+            .with_glm4_envelope_mode(
+                EnvelopeMode::AutoOnGeneric,
+                vec!["system_information".to_owned()],
+            );
+        assert!(provider.probe_generic_chat_format().await.unwrap());
+
+        let turn_tool = Turn {
+            text: "Check host CPU".into(),
+            session_id: "s1".into(),
+            message_id: "m1".into(),
+            request_id: "r1".into(),
+            conversation_id: "c1".into(),
+            persona_version: "yuna-v1".into(),
+            context: Map::new(),
+            history: Vec::new(),
+            system_prompt_override: None,
+        };
+        let decision = provider
+            .decide_envelope(&turn_tool, &["system_information".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(
+            decision,
+            Glm4Envelope::CallTool {
+                tool: "system_information".to_owned(),
+                tool_args: Map::new(),
+            }
+        );
+
+        let mut turn_chat = turn_tool;
+        turn_chat.text = "Chào Yuna".into();
+        let mut stream = provider.stream(turn_chat);
+        assert_eq!(stream.next().await.unwrap().unwrap(), "Chào cậu nha!");
         assert!(stream.next().await.is_none());
         server.abort();
     }

@@ -308,6 +308,24 @@ class MoodChangedEvent(Event):
 
 
 @dataclass(frozen=True)
+class AffectUpdatedEvent(Event):
+    """
+    Continuous 3-axis PAD and 4-drive affect snapshot published alongside
+    or independently of MoodChangedEvent.
+    """
+
+    pleasure: float = 0.0
+    arousal: float = 0.0
+    dominance: float = 0.0
+    boredom: float = 0.1
+    curiosity: float = 0.35
+    social_energy: float = 0.75
+    playfulness: float = 0.3
+    mood: Mood = Mood.NEUTRAL
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class ExpressionChangedEvent(Event):
     """
     Aura's face changed.
