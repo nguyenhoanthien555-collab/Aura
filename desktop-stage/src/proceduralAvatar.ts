@@ -2,10 +2,11 @@ import * as THREE from "three";
 import type { ExpressionWeights } from "./types";
 
 function createToonGradientTexture(): THREE.DataTexture {
+  // Soft warm 4-band anime cel ramp (no harsh contrast or plastic glare).
   const data = new Uint8Array([
-    152, 148, 164, 255,
-    198, 194, 212, 255,
-    236, 233, 244, 255,
+    182, 174, 192, 255,
+    214, 208, 224, 255,
+    240, 236, 246, 255,
     255, 255, 255, 255,
   ]);
   const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
@@ -24,93 +25,93 @@ function createAnimeEyeTexture(isRightEye: boolean): THREE.CanvasTexture {
 
   ctx.clearRect(0, 0, size, size);
 
-  // Sclera rounded almond base
+  // Soft almond sclera
   ctx.save();
   ctx.beginPath();
-  ctx.ellipse(128, 136, 86, 72, 0, 0, Math.PI * 2);
+  ctx.ellipse(128, 138, 86, 70, 0, 0, Math.PI * 2);
   ctx.clip();
 
-  const scleraGrad = ctx.createLinearGradient(0, 64, 0, 208);
-  scleraGrad.addColorStop(0, "#DDD4ED");
+  const scleraGrad = ctx.createLinearGradient(0, 68, 0, 208);
+  scleraGrad.addColorStop(0, "#E3DAF0");
   scleraGrad.addColorStop(0.28, "#FCF9FF");
-  scleraGrad.addColorStop(1, "#F6F1FD");
+  scleraGrad.addColorStop(1, "#F7F2FD");
   ctx.fillStyle = scleraGrad;
   ctx.fillRect(0, 0, size, size);
 
   const irisX = isRightEye ? 124 : 132;
-  const irisY = 138;
-  const irisRx = 48;
-  const irisRy = 56;
+  const irisY = 140;
+  const irisRx = 49;
+  const irisRy = 55;
 
   const irisGrad = ctx.createLinearGradient(0, irisY - irisRy, 0, irisY + irisRy);
-  irisGrad.addColorStop(0, "#24194A");
-  irisGrad.addColorStop(0.42, "#6E52B8");
+  irisGrad.addColorStop(0, "#2C1F58");
+  irisGrad.addColorStop(0.42, "#7458BF");
   irisGrad.addColorStop(0.76, "#B79EEB");
-  irisGrad.addColorStop(1, "#8AB3DA");
+  irisGrad.addColorStop(1, "#90BCE4");
 
   ctx.beginPath();
   ctx.ellipse(irisX, irisY, irisRx, irisRy, 0, 0, Math.PI * 2);
   ctx.fillStyle = irisGrad;
   ctx.fill();
 
-  // Luminous sky-lavender lower crescent
+  // Luminous lower crescent
   ctx.beginPath();
-  ctx.ellipse(irisX, irisY + 22, 33, 22, 0, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(182, 216, 250, 0.58)";
+  ctx.ellipse(irisX, irisY + 22, 34, 21, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(188, 220, 252, 0.62)";
   ctx.fill();
 
-  // Pupil
+  // Soft deep pupil
   ctx.beginPath();
-  ctx.ellipse(irisX, irisY - 2, 17, 21, 0, 0, Math.PI * 2);
-  ctx.fillStyle = "#191134";
+  ctx.ellipse(irisX, irisY - 2, 17, 20, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "#1E153D";
   ctx.fill();
 
-  // Soft upper iris shadow
+  // Gentle upper iris shadow
   ctx.beginPath();
-  ctx.ellipse(irisX, irisY - 28, 45, 22, 0, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(28, 18, 58, 0.40)";
+  ctx.ellipse(irisX, irisY - 27, 45, 20, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(30, 20, 62, 0.36)";
   ctx.fill();
 
-  // Crisp anime specular catchlights
+  // Crisp anime catchlights
   ctx.fillStyle = "#FFFFFF";
   ctx.beginPath();
-  ctx.ellipse(irisX - 18, irisY - 22, 13, 10, -0.25, 0, Math.PI * 2);
+  ctx.ellipse(irisX - 18, irisY - 21, 13, 10, -0.25, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.beginPath();
-  ctx.arc(irisX + 18, irisY + 18, 5.5, 0, Math.PI * 2);
+  ctx.arc(irisX + 18, irisY + 17, 5.5, 0, Math.PI * 2);
   ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
   ctx.fill();
 
   ctx.restore();
 
-  // Graceful tapered upper eyelash arch
-  ctx.strokeStyle = "#2A1F42";
+  // Soft curved upper eyelash arch
+  ctx.strokeStyle = "#31244B";
   ctx.lineCap = "round";
-  ctx.lineWidth = 12;
+  ctx.lineWidth = 11.5;
   ctx.beginPath();
-  ctx.moveTo(42, 118);
-  ctx.bezierCurveTo(78, 66, 178, 66, 214, 116);
+  ctx.moveTo(42, 120);
+  ctx.bezierCurveTo(78, 68, 178, 68, 214, 118);
   ctx.stroke();
 
   // Subtle lower lash hint
-  ctx.strokeStyle = "rgba(58, 44, 86, 0.42)";
-  ctx.lineWidth = 4;
+  ctx.strokeStyle = "rgba(68, 52, 98, 0.36)";
+  ctx.lineWidth = 3.5;
   ctx.beginPath();
-  ctx.moveTo(76, 198);
-  ctx.quadraticCurveTo(128, 208, 180, 198);
+  ctx.moveTo(78, 198);
+  ctx.quadraticCurveTo(128, 207, 178, 198);
   ctx.stroke();
 
-  // Outer wing
-  ctx.strokeStyle = "#2A1F42";
-  ctx.lineWidth = 6.5;
+  // Delicate outer lash wing
+  ctx.strokeStyle = "#31244B";
+  ctx.lineWidth = 6;
   ctx.beginPath();
   if (isRightEye) {
-    ctx.moveTo(44, 114);
-    ctx.quadraticCurveTo(30, 106, 24, 96);
+    ctx.moveTo(44, 116);
+    ctx.quadraticCurveTo(30, 108, 25, 99);
   } else {
-    ctx.moveTo(212, 114);
-    ctx.quadraticCurveTo(226, 106, 232, 96);
+    ctx.moveTo(212, 116);
+    ctx.quadraticCurveTo(226, 108, 231, 99);
   }
   ctx.stroke();
 
@@ -126,9 +127,9 @@ function createBlushTexture(): THREE.CanvasTexture {
   canvas.height = 128;
   const ctx = canvas.getContext("2d")!;
   const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 58);
-  grad.addColorStop(0, "rgba(244, 152, 184, 0.65)");
-  grad.addColorStop(0.55, "rgba(244, 152, 184, 0.24)");
-  grad.addColorStop(1, "rgba(244, 152, 184, 0)");
+  grad.addColorStop(0, "rgba(246, 158, 186, 0.62)");
+  grad.addColorStop(0.55, "rgba(246, 158, 186, 0.22)");
+  grad.addColorStop(1, "rgba(246, 158, 186, 0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(canvas);
@@ -153,28 +154,33 @@ function createAuraParticleTexture(): THREE.CanvasTexture {
 }
 
 function sculptAnimeHeadGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(0.21, 48, 36);
+  // Youthful, slightly rounder anime head with soft cheeks and gentle rounded chin.
+  const geo = new THREE.SphereGeometry(0.205, 48, 36);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    y *= 1.07;
+    // Compact vertical ratio (avoids elongated mask look)
+    y *= 0.93;
     if (y < 0) {
-      const t = Math.min(1, -y / 0.225);
-      const jawTaper = 1.0 - t * 0.36;
+      const t = Math.min(1, -y / 0.195);
+      // Fuller youthful cheeks tapering smoothly into a gentle chin
+      const cheekRound = Math.sin(t * Math.PI) * 0.04;
+      const jawTaper = 1.0 + cheekRound - Math.pow(t, 1.45) * 0.30;
       x *= jawTaper;
-      z *= 1.0 - t * 0.24;
+      z *= 1.0 - t * 0.20;
       if (z > 0) {
-        z += t * 0.012;
+        z += t * 0.008;
       }
     } else {
-      x *= 0.96;
+      x *= 1.01;
     }
-    // Gently flatten face plane around eye level (front Z caps near ~0.188)
-    if (z > 0.13) {
-      z = 0.13 + (z - 0.13) * 0.72;
+
+    // Smooth front facial plane
+    if (z > 0.12) {
+      z = 0.12 + (z - 0.12) * 0.72;
     }
     pos.setXYZ(i, x, y, z);
   }
@@ -182,24 +188,25 @@ function sculptAnimeHeadGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function buildHairLock(
+function buildHairRibbon(
   points: [number, number, number][],
-  radiusBase: number,
+  widthBase: number,
+  flatDepthRatio: number,
   material: THREE.Material
 ): THREE.Mesh {
   const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
-  const geo = new THREE.TubeGeometry(curve, 18, radiusBase, 10, false);
+  const geo = new THREE.TubeGeometry(curve, 18, widthBase, 12, false);
   const pos = geo.attributes.position;
   const center = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
-    const ringIdx = Math.floor(i / 11);
+    const ringIdx = Math.floor(i / 13);
     const t = Math.min(1, ringIdx / 18);
     curve.getPointAt(t, center);
     const taper =
-      t < 0.16 ? 0.62 + (t / 0.16) * 0.38 : 1.0 - Math.pow((t - 0.16) / 0.84, 1.3) * 0.9;
+      t < 0.14 ? 0.75 + (t / 0.14) * 0.25 : 1.0 - Math.pow((t - 0.14) / 0.86, 1.35) * 0.88;
     const vx = center.x + (pos.getX(i) - center.x) * taper;
     const vy = center.y + (pos.getY(i) - center.y) * taper;
-    const vz = center.z + (pos.getZ(i) - center.z) * (taper * 0.65);
+    const vz = center.z + (pos.getZ(i) - center.z) * (taper * flatDepthRatio);
     pos.setXYZ(i, vx, vy, vz);
   }
   geo.computeVertexNormals();
@@ -227,19 +234,19 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
   const root = new THREE.Group();
 
   const skinMat = new THREE.MeshToonMaterial({
-    color: 0xfdece6,
+    color: 0xffefe9,
     gradientMap,
   });
   const skinShadowMat = new THREE.MeshToonMaterial({
-    color: 0xf4d5cd,
+    color: 0xf6d8d0,
     gradientMap,
   });
   const hairMat = new THREE.MeshToonMaterial({
-    color: 0xd5c9f7,
+    color: 0xd6cbf7,
     gradientMap,
   });
   const hairInnerMat = new THREE.MeshToonMaterial({
-    color: 0xb7a4ea,
+    color: 0xb9a6eb,
     gradientMap,
   });
   const outfitMat = new THREE.MeshToonMaterial({
@@ -254,82 +261,79 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
     color: 0xb79eeb,
     emissive: 0x7b5ec9,
     emissiveIntensity: 0.72,
-    roughness: 0.18,
-    metalness: 0.35,
+    roughness: 0.22,
+    metalness: 0.3,
   });
 
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
   // Cozy PRISMA turtleneck torso
-  const torsoGeo = new THREE.CylinderGeometry(0.155, 0.24, 0.4, 32);
-  torsoGeo.scale(1.22, 1.0, 0.66);
+  const torsoGeo = new THREE.CylinderGeometry(0.148, 0.23, 0.39, 32);
+  torsoGeo.scale(1.18, 1.0, 0.64);
   const torso = new THREE.Mesh(torsoGeo, outfitMat);
-  torso.position.set(0, -0.26, -0.01);
+  torso.position.set(0, -0.25, -0.01);
   bodyGroup.add(torso);
 
-  // Shoulders (graceful slender proportions)
+  // Graceful shoulders
   for (const side of [-1, 1]) {
-    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.076, 20, 16), outfitMat);
-    shoulder.scale.set(1.12, 0.78, 0.74);
-    shoulder.position.set(side * 0.175, -0.135, -0.01);
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.072, 20, 16), outfitMat);
+    shoulder.scale.set(1.1, 0.76, 0.72);
+    shoulder.position.set(side * 0.168, -0.132, -0.01);
     bodyGroup.add(shoulder);
   }
 
   // Sweater collar + lavender rim
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.084, 0.1, 0.09, 28), outfitMat);
-  collar.position.set(0, -0.045, 0.004);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.095, 0.085, 28), outfitMat);
+  collar.position.set(0, -0.048, 0.004);
   bodyGroup.add(collar);
 
-  const collarTrim = new THREE.Mesh(new THREE.TorusGeometry(0.084, 0.0075, 12, 32), trimMat);
+  const collarTrim = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.007, 12, 32), trimMat);
   collarTrim.rotation.x = Math.PI / 2;
-  collarTrim.position.set(0, -0.002, 0.004);
+  collarTrim.position.set(0, -0.007, 0.004);
   bodyGroup.add(collarTrim);
 
   // Glowing 4-point PRISMA crystal pendant
-  const pendant = new THREE.Mesh(new THREE.OctahedronGeometry(0.024, 0), crystalMat);
+  const pendant = new THREE.Mesh(new THREE.OctahedronGeometry(0.022, 0), crystalMat);
   pendant.scale.set(0.75, 1.25, 0.45);
-  pendant.position.set(0, -0.088, 0.108);
+  pendant.position.set(0, -0.09, 0.104);
   bodyGroup.add(pendant);
 
   // Slender neck
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.064, 0.135, 24), skinShadowMat);
-  neck.position.set(0, 0.055, 0.004);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.049, 0.06, 0.12, 24), skinShadowMat);
+  neck.position.set(0, 0.046, 0.004);
   bodyGroup.add(neck);
 
   // Head group
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.265, 0.01);
+  headGroup.position.set(0, 0.242, 0.01);
   bodyGroup.add(headGroup);
 
   const headMesh = new THREE.Mesh(sculptAnimeHeadGeometry(), skinMat);
   headGroup.add(headMesh);
 
-  // Subtle delicate anime nose hint
-  const nose = new THREE.Mesh(
-    new THREE.SphereGeometry(0.0045, 10, 10),
-    skinShadowMat
-  );
-  nose.scale.set(0.7, 1.35, 0.6);
-  nose.position.set(0, -0.045, 0.182);
+  // Ultra-delicate anime nose hint
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.0038, 10, 10), skinShadowMat);
+  nose.scale.set(0.7, 1.35, 0.55);
+  nose.position.set(0, -0.052, 0.179);
   headGroup.add(nose);
 
-  // Soft cheek blush decals seated cleanly outside face surface
+  // Soft warm cheek blush decals
   const blushTex = createBlushTexture();
   const blushMat = new THREE.MeshBasicMaterial({
     map: blushTex,
     transparent: true,
-    opacity: 0.56,
+    opacity: 0.6,
     depthWrite: false,
   });
   for (const side of [-1, 1]) {
-    const blush = new THREE.Mesh(new THREE.PlaneGeometry(0.068, 0.042), blushMat);
-    blush.position.set(side * 0.082, -0.056, 0.17);
+    const blush = new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.042), blushMat);
+    blush.position.set(side * 0.082, -0.064, 0.167);
     blush.rotation.y = side * 0.42;
     headGroup.add(blush);
   }
 
-  // Expressive anime eyes (youthful anime placement & larger scale)
+  // Expressive anime eyes seated near facial midline (youthful ratio)
   const leftEyeTex = createAnimeEyeTexture(false);
   const rightEyeTex = createAnimeEyeTexture(true);
   const eyeLeftMat = new THREE.MeshBasicMaterial({ map: leftEyeTex, transparent: true });
@@ -342,133 +346,183 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
   for (let idx = 0; idx < 2; idx++) {
     const side = idx === 0 ? -1 : 1;
     const eyeSocket = new THREE.Group();
-    eyeSocket.position.set(side * 0.067, -0.012, 0.181);
+    eyeSocket.position.set(side * 0.065, -0.022, 0.178);
     eyeSocket.rotation.y = side * 0.28;
     headGroup.add(eyeSocket);
 
     const eyePlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.09, 0.088),
+      new THREE.PlaneGeometry(0.094, 0.092),
       idx === 0 ? eyeRightMat : eyeLeftMat
     );
     eyeSocket.add(eyePlane);
     eyeGroups.push(eyeSocket);
 
-    // Skin-toned eyelid shutter (hidden when fully open so zero seam shows)
-    const lidMat = new THREE.MeshToonMaterial({ color: 0xfdece6, gradientMap });
-    const lid = new THREE.Mesh(new THREE.PlaneGeometry(0.092, 0.086), lidMat);
-    lid.position.set(0, 0.042, 0.003);
+    // Skin-toned eyelid shutter (hidden when open)
+    const lidMat = new THREE.MeshToonMaterial({ color: 0xffefe9, gradientMap });
+    const lid = new THREE.Mesh(new THREE.PlaneGeometry(0.096, 0.088), lidMat);
+    lid.position.set(0, 0.044, 0.003);
     lid.scale.y = 0.01;
     lid.visible = false;
     eyeSocket.add(lid);
     eyelids.push(lid);
 
-    // Delicate eyebrow arch
+    // Gentle, soft anime eyebrow arch
     const browCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.026, 0.046, 0.004),
-      new THREE.Vector3(0, 0.053, 0.005),
-      new THREE.Vector3(0.026, 0.045, 0.004),
+      new THREE.Vector3(-0.025, 0.046, 0.004),
+      new THREE.Vector3(0, 0.051, 0.005),
+      new THREE.Vector3(0.025, 0.045, 0.004),
     ]);
     const brow = new THREE.Mesh(
-      new THREE.TubeGeometry(browCurve, 10, 0.0023, 6, false),
-      new THREE.MeshBasicMaterial({ color: 0x52407a })
+      new THREE.TubeGeometry(browCurve, 12, 0.0021, 6, false),
+      new THREE.MeshBasicMaterial({ color: 0x675294 })
     );
     eyeSocket.add(brow);
     eyebrows.push(brow);
   }
 
-  // Delicate anime mouth seated cleanly on lower face
+  // Soft coral-pink anime mouth (#E58FA5) with gentle smile line + RMS inner mouth
   const mouthGroup = new THREE.Group();
-  mouthGroup.position.set(0, -0.104, 0.17);
+  mouthGroup.position.set(0, -0.104, 0.168);
   headGroup.add(mouthGroup);
 
   const mouthInterior = new THREE.Mesh(
-    new THREE.CircleGeometry(0.013, 20),
-    new THREE.MeshBasicMaterial({ color: 0x9b3c5d })
+    new THREE.CircleGeometry(0.011, 20),
+    new THREE.MeshBasicMaterial({ color: 0xd97d96 })
   );
   mouthInterior.scale.set(1.05, 0.08, 1);
   mouthGroup.add(mouthInterior);
 
   const mouthLipCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.016, 0.003, 0.002),
-    new THREE.Vector3(0, -0.0015, 0.003),
-    new THREE.Vector3(0.016, 0.003, 0.002),
+    new THREE.Vector3(-0.017, 0.0035, 0.002),
+    new THREE.Vector3(0, -0.002, 0.003),
+    new THREE.Vector3(0.017, 0.0035, 0.002),
   ]);
   const mouthLipLine = new THREE.Mesh(
-    new THREE.TubeGeometry(mouthLipCurve, 12, 0.0019, 6, false),
-    new THREE.MeshBasicMaterial({ color: 0x6b354d })
+    new THREE.TubeGeometry(mouthLipCurve, 14, 0.002, 6, false),
+    new THREE.MeshBasicMaterial({ color: 0xe58fa5 })
   );
   mouthGroup.add(mouthLipLine);
 
-  // Flowing anime hair — rotated BACKWARD (-X) so forehead, eyebrows & eyes stay 100% open!
+  // Plush layered anime hair (smooth dome + overlapping wide fringe + full side locks)
   const hairGroup = new THREE.Group();
   headGroup.add(hairGroup);
 
   const crown = new THREE.Mesh(
-    new THREE.SphereGeometry(0.22, 36, 28, 0, Math.PI * 2, 0, Math.PI * 0.44),
+    new THREE.SphereGeometry(0.222, 40, 28, 0, Math.PI * 2, 0, Math.PI * 0.47),
     hairMat
   );
-  crown.position.set(0, 0.024, -0.025);
-  // Negative X rotation tilts +Y pole toward -Z (back of head), keeping the forehead clear.
-  crown.rotation.x = -0.42;
+  crown.scale.set(1.03, 0.96, 1.02);
+  crown.position.set(0, 0.018, -0.022);
+  // Subtle backward tilt keeps crown framing upper hairline seamlessly while exposing eyes.
+  crown.rotation.x = -0.22;
   hairGroup.add(crown);
 
-  // Back hair drape behind ears & shoulders
+  // Full layered back hair drape
   const backHair = new THREE.Mesh(new THREE.SphereGeometry(0.242, 32, 24), hairInnerMat);
-  backHair.scale.set(1.02, 1.38, 0.72);
-  backHair.position.set(0, -0.07, -0.125);
+  backHair.scale.set(1.05, 1.32, 0.75);
+  backHair.position.set(0, -0.068, -0.122);
   hairGroup.add(backHair);
 
-  // Parted wispy front bangs framing forehead down to just above the brows
-  const bangConfigs: [number, number, number][][] = [
-    [
-      [0.01, 0.215, 0.07],
-      [-0.048, 0.155, 0.165],
-      [-0.092, 0.062, 0.188],
-    ],
-    [
-      [0.018, 0.22, 0.075],
-      [-0.008, 0.16, 0.178],
-      [-0.028, 0.075, 0.194],
-    ],
-    [
-      [0.028, 0.22, 0.075],
-      [0.056, 0.162, 0.174],
-      [0.086, 0.068, 0.188],
-    ],
-    [
-      [0.052, 0.21, 0.068],
-      [0.115, 0.145, 0.148],
-      [0.148, 0.045, 0.162],
-    ],
-    [
-      [-0.055, 0.205, 0.065],
-      [-0.125, 0.14, 0.138],
-      [-0.156, 0.042, 0.155],
-    ],
+  // Overlapping wide-ribbon front bangs covering entire forehead & temple hairline smoothly
+  const bangSpecs: { pts: [number, number, number][]; w: number }[] = [
+    // Far-left temple curtain
+    {
+      pts: [
+        [-0.08, 0.19, 0.04],
+        [-0.145, 0.12, 0.125],
+        [-0.175, 0.02, 0.148],
+      ],
+      w: 0.044,
+    },
+    // Left inner-temple fringe
+    {
+      pts: [
+        [-0.03, 0.202, 0.075],
+        [-0.095, 0.135, 0.155],
+        [-0.132, 0.038, 0.172],
+      ],
+      w: 0.042,
+    },
+    // Left center bang
+    {
+      pts: [
+        [0.008, 0.208, 0.082],
+        [-0.042, 0.142, 0.172],
+        [-0.074, 0.052, 0.188],
+      ],
+      w: 0.040,
+    },
+    // Center-left soft lock
+    {
+      pts: [
+        [0.016, 0.21, 0.086],
+        [-0.008, 0.148, 0.18],
+        [-0.024, 0.062, 0.194],
+      ],
+      w: 0.036,
+    },
+    // Center-right parted bang
+    {
+      pts: [
+        [0.024, 0.21, 0.086],
+        [0.036, 0.148, 0.18],
+        [0.052, 0.058, 0.194],
+      ],
+      w: 0.038,
+    },
+    // Right inner bang
+    {
+      pts: [
+        [0.042, 0.206, 0.08],
+        [0.086, 0.14, 0.168],
+        [0.112, 0.048, 0.184],
+      ],
+      w: 0.040,
+    },
+    // Right temple fringe
+    {
+      pts: [
+        [0.075, 0.196, 0.065],
+        [0.132, 0.128, 0.144],
+        [0.158, 0.03, 0.164],
+      ],
+      w: 0.043,
+    },
+    // Far-right temple curtain
+    {
+      pts: [
+        [0.10, 0.185, 0.035],
+        [0.162, 0.115, 0.118],
+        [0.184, 0.015, 0.142],
+      ],
+      w: 0.044,
+    },
   ];
-  for (const pts of bangConfigs) {
-    hairGroup.add(buildHairLock(pts, 0.026, hairMat));
+  for (const spec of bangSpecs) {
+    hairGroup.add(buildHairRibbon(spec.pts, spec.w, 0.36, hairMat));
   }
 
   // Twin cheek-framing side locks (sway softly)
-  const sideLockLeft = buildHairLock(
+  const sideLockLeft = buildHairRibbon(
     [
-      [-0.17, 0.13, 0.02],
-      [-0.198, -0.02, 0.085],
-      [-0.182, -0.2, 0.095],
-      [-0.158, -0.32, 0.08],
+      [-0.174, 0.12, 0.02],
+      [-0.196, -0.025, 0.084],
+      [-0.178, -0.185, 0.092],
+      [-0.152, -0.295, 0.078],
     ],
-    0.036,
+    0.042,
+    0.55,
     hairMat
   );
-  const sideLockRight = buildHairLock(
+  const sideLockRight = buildHairRibbon(
     [
-      [0.17, 0.13, 0.02],
-      [0.198, -0.02, 0.085],
-      [0.182, -0.2, 0.095],
-      [0.158, -0.32, 0.08],
+      [0.174, 0.12, 0.02],
+      [0.196, -0.025, 0.084],
+      [0.178, -0.185, 0.092],
+      [0.152, -0.295, 0.078],
     ],
-    0.036,
+    0.042,
+    0.55,
     hairMat
   );
   hairGroup.add(sideLockLeft, sideLockRight);
@@ -476,43 +530,44 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
   // Flowing back locks
   for (const side of [-1, 1]) {
     hairGroup.add(
-      buildHairLock(
+      buildHairRibbon(
         [
-          [side * 0.13, 0.11, -0.14],
-          [side * 0.19, -0.09, -0.165],
-          [side * 0.205, -0.32, -0.12],
+          [side * 0.135, 0.10, -0.14],
+          [side * 0.192, -0.09, -0.162],
+          [side * 0.202, -0.30, -0.115],
         ],
-        0.052,
+        0.056,
+        0.6,
         hairInnerMat
       )
     );
   }
 
-  // PRISMA Starlight Hairpin on left temple (clearly perched outside bangs)
+  // PRISMA Starlight Hairpin on left temple
   const pinGroup = new THREE.Group();
-  pinGroup.position.set(-0.122, 0.12, 0.156);
-  pinGroup.rotation.set(0.1, -0.45, 0.28);
+  pinGroup.position.set(-0.128, 0.108, 0.156);
+  pinGroup.rotation.set(0.1, -0.42, 0.26);
   const pinStar = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.021, 0),
+    new THREE.OctahedronGeometry(0.02, 0),
     new THREE.MeshStandardMaterial({
       color: 0x8ab3da,
       emissive: 0xb79eeb,
       emissiveIntensity: 0.85,
-      roughness: 0.15,
-      metalness: 0.4,
+      roughness: 0.18,
+      metalness: 0.35,
     })
   );
   pinStar.scale.set(1.15, 1.15, 0.35);
   pinGroup.add(pinStar);
   hairGroup.add(pinGroup);
 
-  // PAD Emotional Aura Particles (keep outside face center so sparkles don't sit on nose)
+  // PAD Emotional Aura Particles (strictly behind avatar so none cross over chin/face)
   const particleCount = 30;
   const particlePositions = new Float32Array(particleCount * 3);
   const particleSeeds = Array.from({ length: particleCount }, (_, i) => ({
     angle: (i / particleCount) * Math.PI * 2,
-    radius: 0.48 + (i % 5) * 0.06,
-    height: -0.26 + ((i * 0.19) % 0.82),
+    radius: 0.50 + (i % 5) * 0.06,
+    height: -0.24 + ((i * 0.18) % 0.78),
     speed: 0.22 + (i % 4) * 0.09,
     phase: i * 0.73,
   }));
@@ -520,11 +575,11 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
   particleGeo.setAttribute("position", new THREE.BufferAttribute(particlePositions, 3));
   const particleTex = createAuraParticleTexture();
   const particleMat = new THREE.PointsMaterial({
-    size: 0.055,
+    size: 0.052,
     map: particleTex,
     color: 0xb79eeb,
     transparent: true,
-    opacity: 0.68,
+    opacity: 0.65,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
@@ -545,10 +600,10 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
       pokeBounce,
       killSwitchActive,
     }) {
-      const breath = Math.sin(elapsed * 1.85) * 0.008;
-      bodyGroup.position.y = breath - pokeBounce * 0.032;
-      const squashY = 1.0 - pokeBounce * 0.06;
-      const squashXZ = 1.0 + pokeBounce * 0.038;
+      const breath = Math.sin(elapsed * 1.85) * 0.007;
+      bodyGroup.position.y = breath - pokeBounce * 0.03;
+      const squashY = 1.0 - pokeBounce * 0.055;
+      const squashXZ = 1.0 + pokeBounce * 0.035;
       bodyGroup.scale.set(squashXZ, squashY, squashXZ);
 
       const clampedX = Math.max(-1, Math.min(1, gazeX));
@@ -558,43 +613,43 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
       headGroup.rotation.z =
         Math.sin(elapsed * 0.9) * 0.025 + expressions.happy * 0.035 - expressions.sad * 0.045;
 
-      sideLockLeft.rotation.z = Math.sin(elapsed * 1.6) * 0.032 + headGroup.rotation.z * 0.4;
-      sideLockRight.rotation.z = -Math.sin(elapsed * 1.6 + 0.6) * 0.032 + headGroup.rotation.z * 0.4;
+      sideLockLeft.rotation.z = Math.sin(elapsed * 1.6) * 0.03 + headGroup.rotation.z * 0.4;
+      sideLockRight.rotation.z = -Math.sin(elapsed * 1.6 + 0.6) * 0.03 + headGroup.rotation.z * 0.4;
 
       const lidClose = Math.min(
         1,
-        Math.max(blinkWeight, expressions.relaxed * 0.22 + expressions.sad * 0.16)
+        Math.max(blinkWeight, expressions.relaxed * 0.2 + expressions.sad * 0.15)
       );
       for (let i = 0; i < 2; i++) {
         const lid = eyelids[i];
         lid.visible = lidClose > 0.02;
         lid.scale.y = 0.02 + lidClose * 0.98;
-        lid.position.y = 0.042 - lidClose * 0.041;
+        lid.position.y = 0.044 - lidClose * 0.043;
 
         const brow = eyebrows[i];
         const side = i === 0 ? -1 : 1;
         brow.position.y =
-          expressions.surprised * 0.011 + expressions.happy * 0.005 - expressions.angry * 0.008;
+          expressions.surprised * 0.009 + expressions.happy * 0.004 - expressions.angry * 0.007;
         brow.rotation.z =
-          side * (expressions.sad * 0.15 - expressions.angry * 0.16 + expressions.happy * 0.05);
+          side * (expressions.sad * 0.14 - expressions.angry * 0.15 + expressions.happy * 0.05);
 
-        eyeGroups[i].position.x = side * 0.067 + clampedX * 0.003;
-        eyeGroups[i].position.y = -0.012 + clampedY * 0.0025;
+        eyeGroups[i].position.x = side * 0.065 + clampedX * 0.003;
+        eyeGroups[i].position.y = -0.022 + clampedY * 0.0025;
       }
 
-      blushMat.opacity = 0.42 + expressions.happy * 0.34;
+      blushMat.opacity = 0.46 + expressions.happy * 0.32;
 
-      const openAmt = Math.max(0.06, Math.min(1.0, lipSyncRms * 1.1));
-      mouthInterior.scale.set(1.0 + expressions.happy * 0.2, openAmt * 1.05, 1);
+      const openAmt = Math.max(0.05, Math.min(1.0, lipSyncRms * 1.05));
+      mouthInterior.scale.set(1.0 + expressions.happy * 0.2, openAmt * 1.0, 1);
       mouthInterior.visible = lipSyncRms > 0.04;
-      mouthLipLine.scale.y = 1.0 + expressions.happy * 0.55 - expressions.sad * 0.65;
+      mouthLipLine.scale.y = 1.0 + expressions.happy * 0.55 - expressions.sad * 0.6;
 
       if (killSwitchActive) {
         auraColor.setHex(0xd99bbe);
         particleMat.opacity = 0.28;
       } else {
         auraColor.setHSL(expressions.aura_hue / 360, 0.72, 0.74);
-        particleMat.opacity = 0.42 + expressions.aura_intensity * 0.4;
+        particleMat.opacity = 0.42 + expressions.aura_intensity * 0.38;
       }
       particleMat.color.copy(auraColor);
       crystalMat.emissive.copy(auraColor);
@@ -605,8 +660,7 @@ export function createProceduralYunaAvatar(): ProceduralAvatarController {
         const s = particleSeeds[i];
         const a = s.angle + elapsed * s.speed * speedMul;
         const px = Math.cos(a) * s.radius;
-        // Keep aura particles orbiting beside/behind her so none cross directly over her face.
-        const pz = Math.sin(a) * (s.radius * 0.45) - 0.18;
+        const pz = -0.26 - Math.abs(Math.sin(a)) * 0.22;
         const py = s.height + Math.sin(elapsed * 1.3 + s.phase) * 0.06;
         posAttr.setXYZ(i, px, py, pz);
       }
