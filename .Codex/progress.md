@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-06 19:18 — Full Pure-Rust Hot-Path Port (Audio DSP, Fillers, Chat Queue, Native Launcher)
+
+- **`yuna-voice` Pure-Rust DSP & Fillers (`audio_dsp.rs`, `filler_bank.rs`)**: Replaced per-clause `ffmpeg.exe` spawns with pure-Rust WAV PCM16/F32 codec, silence-edge trimming, 180 Hz low-shelf biquad warmth EQ, `tanh` soft-knee peak limiter, equal-power crossfade clause stitcher, 20 ms RMS lip-sync envelope extractor, and non-repeating `FillerBank` backchannels.
+- **`yuna-autonomy` Viewer Chat Queue (`chat_queue.rs`)**: Ported Vietnamese diacritic folding (`fold_vietnamese`), bounded dedup/cooldown tracking, 8s gift rollups, 2s cross-viewer burst coalescing, question/`@yuna` priority scoring, and 6s `osu!` focus-mode TTL shedding into pure Rust.
+- **`yuna-transport` Routes & Native Launcher (`mind_routes.rs`, `lib.rs`, `bin/yuna_launcher.rs`)**: Added 8 authenticated `/api/voice/*` & `/api/stream/chat/*` routes (`wave2_mind_neuro.rs` tested), built pure-Rust `yuna_launcher.exe` (`TcpStream` health probing, `--stream-profile`, `--stop`, `--status`), updated [START_YUNA.bat](../START_YUNA.bat) / [STOP_YUNA.bat](../STOP_YUNA.bat) and Desktop `Yuna Studio.lnk` / `Yuna - Stop.lnk`, wired `_render_clause_fast` in `D:\YUNA-VTuber\scripts\yuna_tts_worker.py` and `yuna_lip_sync` in [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx).
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace --quiet` (`148 passed; 0 failed; 5 ignored`), `--release` build clean, `web-studio` `4/4` + `vite build`, `yuna_tts_worker.py` `py_compile` + `42/42` `test_yuna_ai_startup.py`, live Chrome WebGL screenshots verified.
+
 ## 2026-12-06 19:00 — Option 1: RTX 4060 8 GB Stream-Safe Profile, TikTok No-BG VRM Stage & Chunked Streaming TTS
 
 - **Stream-Safe LLM & Launcher (`yuna_llm.rs`, `START_YUNA.bat`, `D:\YUNA-VTuber\scripts\start_yuna.ps1`)**:

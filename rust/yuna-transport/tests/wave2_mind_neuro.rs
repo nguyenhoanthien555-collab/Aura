@@ -555,3 +555,125 @@ async fn voice_plan_clauses_splits_for_fast_ttfa_and_preserves_pacing() {
     );
     assert!(body["pacing"]["speed"].as_f64().is_some());
 }
+
+#[tokio::test]
+async fn voice_process_chunk_and_stitch_stream_produce_wav_and_lip_sync() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+    use yuna_voice::audio_dsp::encode_pcm16_wav;
+
+    let app = test_transport().router();
+    let sr = 24_000u32;
+    let tone: Vec<f32> = (0..2_400)
+        .map(|i| (i as f32 * 0.05).sin() * 0.45)
+        .collect();
+    let wav_b64 = B64.encode(encode_pcm16_wav(&tone, sr));
+
+    let (status, processed) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice/process-chunk",
+        Some("test-secret"),
+        Some(json!({
+            "wav_b64": wav_b64,
+            "warmth_db": 1.5,
+            "gain_db": 2.0,
+            "frame_ms": 20
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(processed["sample_rate"].as_u64(), Some(24_000));
+    let out_bytes = B64
+        .decode(processed["wav_b64"].as_str().expect("wav_b64"))
+        .expect("b64");
+    assert_eq!(&out_bytes[0..4], b"RIFF");
+    let frames = processed["lip_sync_frames"].as_array().expect("frames");
+    assert!(!frames.is_empty());
+
+    let (status, stitched) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice/stitch-stream",
+        Some("test-secret"),
+        Some(json!({
+            "chunks": [
+                { "wav_b64": wav_b64, "pause_ms": 40 },
+                { "wav_b64": wav_b64, "pause_ms": 0 }
+            ],
+            "crossfade_ms": 20
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stitched["chunk_count"].as_u64(), Some(2));
+    assert!(stitched["duration_ms"].as_u64().unwrap_or(0) >= 220);
+}
+
+#[tokio::test]
+async fn stream_chat_queue_coalesces_bursts_and_prioritizes_gifts_and_questions() {
+    let app = test_transport().router();
+
+    let (status, fillers) =
+        send_json(&app, Method::GET, "/api/voice/fillers", Some("test-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!fillers["fillers"].as_array().unwrap().is_empty());
+
+    let (status, next_filler) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice/fillers/next",
+        Some("test-secret"),
+        Some(json!({ "category": "osu_miss" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next_filler["clip"]["category"], "osu_miss");
+
+    let (s1, r1) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/chat/ingest",
+        Some("test-secret"),
+        Some(json!({
+            "id": "m1",
+            "user": "viewer_a",
+            "name": "Viewer A",
+            "text": "Miss rồi haha",
+            "kind": "comment",
+            "source": "tiktok"
+        })),
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(r1["outcome"], "enqueued");
+
+    let (s2, r2) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/chat/ingest",
+        Some("test-secret"),
+        Some(json!({
+            "id": "m2",
+            "user": "viewer_b",
+            "name": "Viewer B",
+            "text": "miss roi haha",
+            "kind": "comment",
+            "source": "tiktok"
+        })),
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(r2["outcome"], "coalesced_burst");
+    assert_eq!(r2["queue_len"].as_u64(), Some(1));
+
+    let (sp, popped) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/chat/pop",
+        Some("test-secret"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(sp, StatusCode::OK);
+    assert_eq!(popped["event"]["coalesced_count"].as_u64(), Some(2));
+}

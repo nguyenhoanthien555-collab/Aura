@@ -16,6 +16,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
     },
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STD};
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ use yuna_agent::{
 };
 use yuna_autonomy::{
     arbiter::{AttentionArbiter, Impulse, ImpulsePriority, PushOutcome, SuppressionWindow},
+    chat_queue::{IncomingChatEvent, ViewerChatQueue},
     inner_mind::{
         InnerMindConfig, InnerMindEngine, InnerMindError, InnerMindEvent, MindContextSnapshot,
         MindThinkInput, MindThinker, ThinkFuture, TickOutcome,
@@ -36,8 +38,13 @@ use yuna_memory::{
     diary::DiaryStore,
     graph::TemporalGraphStore,
 };
-use yuna_voice::tts_client::{
-    ClauseSegmenter, ClauseSegmenterConfig, PadEmotionInput, TtsPacing,
+use yuna_voice::{
+    audio_dsp::{
+        AudioDspConfig, compute_lip_sync_envelope, decode_wav, encode_pcm16_wav,
+        process_clause_pcm, stitch_clauses,
+    },
+    filler_bank::{FillerBank, FillerCategory},
+    tts_client::{ClauseSegmenter, ClauseSegmenterConfig, PadEmotionInput, TtsPacing},
 };
 
 use crate::{Transport, unauthorized};
@@ -71,6 +78,8 @@ pub struct MindHub {
     core_blocks: AsyncRwLock<Option<Arc<CoreMemoryStore>>>,
     graph: AsyncRwLock<Option<Arc<TemporalGraphStore>>>,
     diary: AsyncRwLock<Option<Arc<DiaryStore>>>,
+    chat_queue: Mutex<ViewerChatQueue>,
+    filler_bank: Mutex<FillerBank>,
     studio_dir: RwLock<PathBuf>,
     vrm_path: RwLock<Option<PathBuf>>,
 }
@@ -101,6 +110,8 @@ impl MindHub {
             core_blocks: AsyncRwLock::new(None),
             graph: AsyncRwLock::new(None),
             diary: AsyncRwLock::new(None),
+            chat_queue: Mutex::new(ViewerChatQueue::default()),
+            filler_bank: Mutex::new(FillerBank::with_dir(PathBuf::from("data/fillers"))),
             studio_dir: RwLock::new(studio_dir),
             vrm_path: RwLock::new(default_vrm_path()),
         }
@@ -1008,4 +1019,277 @@ pub(crate) async fn plan_voice_clauses(
         "clauses": planned,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ProcessVoiceChunkRequest {
+    wav_b64: String,
+    warmth_db: Option<f32>,
+    gain_db: Option<f32>,
+    limiter_ceiling: Option<f32>,
+    trim_pad_ms: Option<u32>,
+    frame_ms: Option<u32>,
+}
+
+pub(crate) async fn process_voice_chunk(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<ProcessVoiceChunkRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let raw_bytes = match BASE64_STD.decode(body.wav_b64.trim()) {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_base64", "message": "wav_b64 must be valid base64" })),
+            )
+                .into_response();
+        }
+    };
+    let wav = match decode_wav(&raw_bytes) {
+        Ok(w) => w,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_wav", "message": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let cfg = AudioDspConfig {
+        warmth_db: body.warmth_db.unwrap_or(0.0),
+        gain_db: body.gain_db.unwrap_or(0.0),
+        limiter_ceiling: body.limiter_ceiling.unwrap_or(0.95),
+        trim_pad_ms: body.trim_pad_ms.unwrap_or(20),
+        ..AudioDspConfig::default()
+    };
+    let frame_ms = body.frame_ms.unwrap_or(20).clamp(5, 100);
+    let processed = process_clause_pcm(&wav.samples, wav.sample_rate, &cfg);
+    let duration_ms = ((processed.len() as u64 * 1_000) / u64::from(wav.sample_rate)) as u64;
+    let lip_sync_frames = compute_lip_sync_envelope(&processed, wav.sample_rate, frame_ms);
+    let out_wav = encode_pcm16_wav(&processed, wav.sample_rate);
+
+    Json(json!({
+        "wav_b64": BASE64_STD.encode(out_wav),
+        "sample_rate": wav.sample_rate,
+        "duration_ms": duration_ms,
+        "frame_ms": frame_ms,
+        "lip_sync_frames": lip_sync_frames,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StitchChunkItem {
+    wav_b64: String,
+    pause_ms: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StitchVoiceStreamRequest {
+    chunks: Vec<StitchChunkItem>,
+    crossfade_ms: Option<u32>,
+    warmth_db: Option<f32>,
+    gain_db: Option<f32>,
+    frame_ms: Option<u32>,
+}
+
+pub(crate) async fn stitch_voice_stream(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<StitchVoiceStreamRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    if body.chunks.is_empty() || body.chunks.len() > 64 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_chunks", "message": "Provide 1..64 audio chunks" })),
+        )
+            .into_response();
+    }
+
+    let cfg = AudioDspConfig {
+        warmth_db: body.warmth_db.unwrap_or(0.0),
+        gain_db: body.gain_db.unwrap_or(0.0),
+        ..AudioDspConfig::default()
+    };
+    let crossfade_ms = body.crossfade_ms.unwrap_or(20).min(200);
+    let frame_ms = body.frame_ms.unwrap_or(20).clamp(5, 100);
+
+    let mut sample_rate: Option<u32> = None;
+    let mut parts: Vec<(Vec<f32>, u32)> = Vec::with_capacity(body.chunks.len());
+    for item in &body.chunks {
+        let raw_bytes = match BASE64_STD.decode(item.wav_b64.trim()) {
+            Ok(b) => b,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_base64", "message": "chunk wav_b64 invalid" })),
+                )
+                    .into_response();
+            }
+        };
+        let wav = match decode_wav(&raw_bytes) {
+            Ok(w) => w,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid_wav", "message": err.to_string() })),
+                )
+                    .into_response();
+            }
+        };
+        if let Some(prev_sr) = sample_rate {
+            if prev_sr != wav.sample_rate {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "sample_rate_mismatch",
+                        "message": "All stitched chunks must share the same sample rate"
+                    })),
+                )
+                    .into_response();
+            }
+        } else {
+            sample_rate = Some(wav.sample_rate);
+        }
+        let processed = process_clause_pcm(&wav.samples, wav.sample_rate, &cfg);
+        parts.push((processed, item.pause_ms.unwrap_or(0)));
+    }
+
+    let sr = sample_rate.unwrap_or(24_000);
+    let chunk_count = parts.len();
+    let stitched = stitch_clauses(&parts, sr, crossfade_ms);
+    let duration_ms = ((stitched.len() as u64 * 1_000) / u64::from(sr)) as u64;
+    let lip_sync_frames = compute_lip_sync_envelope(&stitched, sr, frame_ms);
+    let out_wav = encode_pcm16_wav(&stitched, sr);
+
+    Json(json!({
+        "wav_b64": BASE64_STD.encode(out_wav),
+        "sample_rate": sr,
+        "duration_ms": duration_ms,
+        "chunk_count": chunk_count,
+        "frame_ms": frame_ms,
+        "lip_sync_frames": lip_sync_frames,
+    }))
+    .into_response()
+}
+
+pub(crate) async fn list_voice_fillers(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let bank = state.mind.filler_bank.lock().await;
+    Json(json!({ "fillers": bank.list() })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NextFillerRequest {
+    category: FillerCategory,
+}
+
+pub(crate) async fn next_voice_filler(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<NextFillerRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let mut bank = state.mind.filler_bank.lock().await;
+    match bank.next_for(body.category) {
+        Some((clip, wav)) => Json(json!({
+            "clip": clip,
+            "wav_b64": wav.map(|bytes| BASE64_STD.encode(bytes)),
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no_filler", "message": "No fillers registered for category" })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn ingest_stream_chat(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(event): Json<IncomingChatEvent>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let focus_mode = state.mind.snapshot().await.in_focus_mode;
+    let now_ms = unix_ms();
+    let mut queue = state.mind.chat_queue.lock().await;
+    let outcome = queue.ingest(event, now_ms, focus_mode);
+    let stats = queue.stats(now_ms, focus_mode);
+    Json(json!({
+        "outcome": outcome,
+        "queue_len": stats.queue_len,
+        "dropped": stats.dropped,
+        "coalesced_total": stats.coalesced_total,
+    }))
+    .into_response()
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct PopStreamChatRequest {
+    in_focus_mode: Option<bool>,
+    now_ms: Option<i64>,
+}
+
+pub(crate) async fn pop_stream_chat(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    payload: Option<Json<PopStreamChatRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let body = payload.map(|Json(v)| v).unwrap_or_default();
+    let live_focus = state.mind.snapshot().await.in_focus_mode;
+    let focus_mode = body.in_focus_mode.unwrap_or(live_focus);
+    let now_ms = body.now_ms.unwrap_or_else(unix_ms);
+    let mut queue = state.mind.chat_queue.lock().await;
+    let event = queue.pop(now_ms, focus_mode);
+    let queue_len = queue.len();
+    Json(json!({
+        "event": event,
+        "queue_len": queue_len,
+    }))
+    .into_response()
+}
+
+pub(crate) async fn stream_chat_stats(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let focus_mode = state.mind.snapshot().await.in_focus_mode;
+    let now_ms = unix_ms();
+    let mut queue = state.mind.chat_queue.lock().await;
+    Json(queue.stats(now_ms, focus_mode)).into_response()
+}
+
+pub(crate) async fn clear_stream_chat(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let mut queue = state.mind.chat_queue.lock().await;
+    queue.clear();
+    Json(json!({ "cleared": true, "queue_len": 0 })).into_response()
 }

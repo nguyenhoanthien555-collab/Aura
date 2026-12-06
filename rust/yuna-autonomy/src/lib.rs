@@ -1,4 +1,5 @@
 pub mod arbiter;
+pub mod chat_queue;
 pub mod inner_mind;
 pub mod outbox;
 pub mod planner;

@@ -1,6 +1,8 @@
 pub mod activity;
 pub mod aec;
+pub mod audio_dsp;
 pub mod duplex;
+pub mod filler_bank;
 pub mod loopback;
 pub mod pcm;
 pub mod playback;

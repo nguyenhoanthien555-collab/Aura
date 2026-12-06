@@ -1,3 +1,9 @@
+## 2026-12-06 19:18 — Full Pure-Rust Hot Paths (Audio DSP, Fillers, Viewer Chat Queue, Native Launcher)
+
+- **Audio DSP & Lip-Sync**: Pure-Rust `yuna_voice::audio_dsp` + `/api/voice/{process-chunk,stitch-stream}` replace per-clause FFmpeg subprocesses with in-memory biquad warmth EQ, soft limiter, equal-power crossfade stitching, and 50 Hz RMS lip-sync (`yuna_lip_sync` -> `TransparentStageView`), backed by non-repeating `FillerBank` (`/api/voice/fillers/*`).
+- **Viewer Chat Queue**: Pure-Rust `yuna_autonomy::chat_queue` + `/api/stream/chat/{ingest,pop,stats,clear}` handles Vietnamese folding, 2s burst coalescing, gift rollups, and `osu!` focus-mode TTL shedding.
+- **Native Launcher**: `yuna_launcher.exe` (`START_YUNA.bat` / `STOP_YUNA.bat` / Desktop shortcuts) replaces shell `curl`/retry loops with direct `TcpStream` health checks and single-command startup/teardown. Only VieNeu ONNX CPU synthesis (Python) and Three.js WebGL stage rendering (browser) stay outside Rust.
+
 ## 2026-12-06 19:00 — Stream-Safe RTX 4060 Profile, TikTok No-BG VRM Stage & Streaming TTS Planner
 
 - **LLM Stream Profile**: `yuna_llm.exe --stream-profile` enforces `q4_0` KV cache + `4096` context + `512/256` micro-batches on `:8088` so `GLM-4-9B`, TikTok Live Studio, `osu!lazer`, and `yuna.vrm` coexist within RTX 4060 8 GB VRAM; `D:\YUNA-VTuber\scripts\start_yuna.ps1` shares `:8088`.

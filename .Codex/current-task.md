@@ -1,4 +1,27 @@
-# Current Task — Option 1: RTX 4060 8 GB Stream-Safe Profile, TikTok No-BG VRM Stage & Chunked Streaming TTS — COMPLETE & VERIFIED (2026-12-06 19:00)
+# Current Task — Full Pure-Rust Hot-Path Port (Audio DSP, Fillers, Chat Queue, Native Launcher) — COMPLETE & VERIFIED (2026-12-06 19:18)
+
+- **Pure-Rust Audio DSP, Crossfade Stitcher & Real RMS Lip-Sync (`rust/yuna-voice/src/audio_dsp.rs`, `filler_bank.rs`)**:
+  - Replaced per-clause `ffmpeg.exe` process spawns with pure-Rust RIFF/WAVE PCM16 & Float32 codec, silence-edge trimming (`trim_silence_edges`), 2nd-order 180 Hz low-shelf warmth biquad (`apply_warmth_low_shelf`), soft-knee `tanh` peak limiter (`apply_gain_and_soft_limiter`), equal-power cosine/sine crossfade stitcher (`stitch_clauses`), and 50 Hz (`20 ms`) RMS lip-sync envelope extractor (`compute_lip_sync_envelope`).
+  - Added pre-cached zero-latency Vietnamese backchannel selector (`FillerBank` for `OsuMiss`, `OsuCombo`, `Thinking`, `GiftThanks`, `ChatGreeting`) backed by optional WAV files in `data/fillers/`.
+- **Pure-Rust Viewer Chat Queue & Burst Coalescer (`rust/yuna-autonomy/src/chat_queue.rs`)**:
+  - Ported TikTok/live viewer queue into pure Rust (`ViewerChatQueue`, `fold_vietnamese`) with bounded dedup/cooldown maps (`4,000` keys), `8s` gift rollups, `2s` identical-reaction burst coalescing across viewers, question/`@yuna` priority scoring, and `6s` focus-mode (`osu!`) stale-comment shedding.
+- **Transport API & Native Rust Launcher (`rust/yuna-transport/`)**:
+  - Exposed 8 new routes in `mind_routes.rs` & `lib.rs` (`/api/voice/process-chunk`, `/api/voice/stitch-stream` with 8 MiB route limit, `/api/voice/fillers`, `/api/voice/fillers/next`, `/api/stream/chat/{ingest,pop,stats,clear}`).
+  - Built zero-shell `yuna_launcher.exe` (`src/bin/yuna_launcher.rs`) probing `:8088/health` & `:8012/api/health` over `TcpStream` (`--stream-profile`, `--full-vram`, `--no-browser`, `--stage`, `--status`, `--stop`), wired to [START_YUNA.bat](../START_YUNA.bat), [STOP_YUNA.bat](../STOP_YUNA.bat), and Desktop `Yuna Studio.lnk` / `Yuna - Stop.lnk`.
+  - Updated `D:\YUNA-VTuber\scripts\yuna_tts_worker.py` (`_render_clause_fast`) to delegate DSP + RMS extraction to Rust `:8012/api/voice/process-chunk` (with pure NumPy fallback, zero `ffmpeg.exe` spawn when `pitch=0, speed=1`) and wired `yuna_lip_sync` frames into [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx).
+- **What Remains Outside Rust (By Necessity)**:
+  - Neural VieNeu ONNX TTS inference (`D:\YUNA-VTuber\scripts\yuna_tts_worker.py`, CPU ONNX = 0 MiB VRAM), `llama-server.exe` CUDA C++ inference (managed by Rust `yuna_llm.exe`), and Three.js `@pixiv/three-vrm` WebGL rendering (`web-studio/`).
+- **Verified Checks (after final edits)**:
+  - `cargo clippy --locked --offline --workspace --all-targets -- -D warnings`: `0 warnings`.
+  - `cargo test --locked --offline --workspace --quiet`: `148 passed; 0 failed; 5 ignored`.
+  - `cargo build --locked --offline --release -p yuna-transport`: `exit 0` (`yuna-transport.exe`, `yuna_llm.exe`, `yuna_launcher.exe`); `.\target\release\yuna_launcher.exe --status` -> `exit 0` JSON.
+  - `pnpm --dir D:\YUNA\web-studio test`: `4 passed`; `pnpm --dir D:\YUNA\web-studio run build`: clean.
+  - `D:\YUNA-VTuber`: `py_compile` clean + `pytest -q tests/test_yuna_ai_startup.py`: `42 passed`.
+  - Live Chrome WebGL CDP captures verified: [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`720x1080`, `body_bg="rgba(0, 0, 0, 0)"`, `0` errors) & [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`1440x900`, `0` errors).
+
+---
+
+# Previous Task — Option 1: RTX 4060 8 GB Stream-Safe Profile, TikTok No-BG VRM Stage & Chunked Streaming TTS — COMPLETE & VERIFIED (2026-12-06 19:00)
 
 - **Stream-Safe Shared LLM & VRAM Profile (`yuna_llm.rs`, `START_YUNA.bat`, `D:\YUNA-VTuber\scripts\start_yuna.ps1`)**:
   - Added `--stream-profile` / `--full-vram` flags + `select_stream_tuning()` in `rust/yuna-transport/src/bin/yuna_llm.rs` (constraining KV cache to `q4_0`, context to `4096`, `--batch-size 512`, `--ubatch-size 256` when streaming or free VRAM `< 6200` MiB unless `--full-vram`).

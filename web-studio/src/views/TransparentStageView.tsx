@@ -40,12 +40,34 @@ export function TransparentStageView() {
 
   const speechBurstUntilRef = useRef<number>(0);
   const lastSpokenRef = useRef<string | null>(null);
+  const lipSyncRef = useRef<{ frames: number[]; frameMs: number; startedAt: number } | null>(null);
   const stateRef = useRef({
     pleasure: 0.25,
     arousal: 0.14,
     mood: 'neutral',
     killActive: false,
   });
+
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; frames?: unknown; frameMs?: unknown } | null;
+      if (!data || data.type !== 'yuna_lip_sync' || !Array.isArray(data.frames)) {
+        return;
+      }
+      const frames = data.frames
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v) && v >= 0);
+      if (frames.length === 0) return;
+      const frameMs = clamp(Number(data.frameMs) || 20, 5, 100);
+      lipSyncRef.current = {
+        frames,
+        frameMs,
+        startedAt: performance.now(),
+      };
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   const latestEvent = events[0];
   const latestOutcome = latestEvent?.outcome;
@@ -257,10 +279,20 @@ export function TransparentStageView() {
       rotateVrmBone(activeVrm, 'leftLowerArm', -0.18, -0.08, -0.06);
       rotateVrmBone(activeVrm, 'rightLowerArm', -0.18, 0.08, 0.06);
 
-      const isSpeaking = !cur.killActive && now < speechBurstUntilRef.current;
-      const mouthOpen = isSpeaking
-        ? 0.12 + 0.18 * Math.abs(Math.sin(now * 0.016))
-        : 0;
+      let mouthOpen = 0;
+      if (!cur.killActive) {
+        const activeLip = lipSyncRef.current;
+        if (activeLip) {
+          const idx = Math.floor((now - activeLip.startedAt) / activeLip.frameMs);
+          if (idx >= 0 && idx < activeLip.frames.length) {
+            mouthOpen = clamp(activeLip.frames[idx] * 0.34, 0, 0.34);
+          } else {
+            lipSyncRef.current = null;
+          }
+        } else if (now < speechBurstUntilRef.current) {
+          mouthOpen = 0.12 + 0.18 * Math.abs(Math.sin(now * 0.016));
+        }
+      }
 
       const em = activeVrm.expressionManager;
       if (em) {

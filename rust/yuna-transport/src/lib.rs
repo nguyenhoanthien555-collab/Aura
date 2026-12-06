@@ -24,7 +24,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRequest, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use futures_util::{Stream, StreamExt};
 pub use protocol::{ChatExchange, Turn};
@@ -378,6 +378,31 @@ impl Transport {
             .route("/ws/neuro", get(neuro_routes::neuro_ws_upgrade))
             .route("/api/avatar/yuna.vrm", get(mind_routes::serve_vrm_avatar))
             .route("/api/voice/plan-clauses", post(mind_routes::plan_voice_clauses))
+            .route(
+                "/api/voice/process-chunk",
+                post(mind_routes::process_voice_chunk)
+                    .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+            )
+            .route(
+                "/api/voice/stitch-stream",
+                post(mind_routes::stitch_voice_stream)
+                    .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+            )
+            .route("/api/voice/fillers", get(mind_routes::list_voice_fillers))
+            .route(
+                "/api/voice/fillers/next",
+                post(mind_routes::next_voice_filler),
+            )
+            .route(
+                "/api/stream/chat/ingest",
+                post(mind_routes::ingest_stream_chat),
+            )
+            .route("/api/stream/chat/pop", post(mind_routes::pop_stream_chat))
+            .route("/api/stream/chat/stats", get(mind_routes::stream_chat_stats))
+            .route(
+                "/api/stream/chat/clear",
+                delete(mind_routes::clear_stream_chat),
+            )
             .route("/studio", get(mind_routes::serve_studio_index))
             .route("/studio/", get(mind_routes::serve_studio_index))
             .route("/studio/{*path}", get(mind_routes::serve_studio_asset))
