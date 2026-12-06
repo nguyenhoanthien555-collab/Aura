@@ -1,0 +1,497 @@
+@import "@fontsource/manrope/500.css";
+@import "@fontsource/manrope/600.css";
+@import "@fontsource/manrope/700.css";
+
+:root {
+  --prisma-canvas: #1e1b29;
+  --prisma-panel: rgba(30, 27, 41, 0.86);
+  --prisma-panel-elevated: rgba(40, 36, 54, 0.92);
+  --prisma-lavender: #b79eeb;
+  --prisma-sky: #8ab3da;
+  --prisma-sakura: #d99bbe;
+  --prisma-mint: #7ad0a7;
+  --prisma-text: #f2eef9;
+  --prisma-muted: rgba(242, 238, 249, 0.64);
+  --prisma-hairline: rgba(183, 158, 235, 0.22);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--prisma-text);
+  font-family: "Manrope", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* Browser standalone preview gets a subtle radial midnight Aetheria backdrop
+   while Tauri transparent window stays 100% transparent over the desktop. */
+body.browser-preview {
+  background:
+    radial-gradient(circle at 50% 34%, rgba(183, 158, 235, 0.2), transparent 48%),
+    radial-gradient(circle at 72% 24%, rgba(138, 179, 218, 0.14), transparent 42%),
+    radial-gradient(circle at 30% 72%, rgba(217, 155, 190, 0.12), transparent 46%),
+    #1e1b29;
+}
+
+.stage-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+#stage-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: pointer;
+}
+
+.stage-top-strip {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.brand-chip,
+.top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.brand-chip {
+  padding: 5px 10px 5px 8px;
+  border-radius: 999px;
+  background: var(--prisma-panel);
+  border: 1px solid var(--prisma-hairline);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.brand-crest {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: linear-gradient(135deg, var(--prisma-lavender), var(--prisma-sky));
+  box-shadow: 0 0 10px rgba(183, 158, 235, 0.65);
+}
+
+.brand-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--prisma-text);
+}
+
+.runtime-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--prisma-sky);
+  background: rgba(138, 179, 218, 0.14);
+  border: 1px solid rgba(138, 179, 218, 0.25);
+}
+
+.runtime-badge.is-live {
+  color: var(--prisma-mint);
+  background: rgba(122, 208, 167, 0.14);
+  border-color: rgba(122, 208, 167, 0.28);
+}
+
+.icon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--prisma-panel);
+  border: 1px solid var(--prisma-hairline);
+  color: var(--prisma-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
+}
+
+.icon-pill:hover {
+  border-color: rgba(183, 158, 235, 0.5);
+  background: var(--prisma-panel-elevated);
+}
+
+.icon-pill.is-locked {
+  color: var(--prisma-lavender);
+  border-color: rgba(183, 158, 235, 0.65);
+  box-shadow: 0 0 14px rgba(183, 158, 235, 0.24);
+}
+
+.thought-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 124px;
+  transform: translateX(-50%);
+  width: min(410px, calc(100vw - 28px));
+  padding: 9px 13px;
+  border-radius: 14px;
+  background: var(--prisma-panel);
+  border: 1px solid var(--prisma-hairline);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 10px 28px rgba(10, 8, 18, 0.42);
+  z-index: 15;
+}
+
+.thought-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+
+.thought-kicker,
+.hud-kicker {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--prisma-muted);
+}
+
+.mini-action {
+  border: 1px solid rgba(183, 158, 235, 0.28);
+  background: rgba(183, 158, 235, 0.12);
+  color: var(--prisma-lavender);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-action:hover {
+  background: rgba(183, 158, 235, 0.22);
+}
+
+.thought-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--prisma-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hud-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: min(440px, calc(100vw - 24px));
+  padding: 10px 13px;
+  border-radius: 18px;
+  background: var(--prisma-panel);
+  border: 1px solid var(--prisma-hairline);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow:
+    0 16px 38px rgba(10, 8, 18, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  z-index: 20;
+}
+
+.hud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mood-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 92px;
+}
+
+.mood-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--prisma-lavender);
+  box-shadow: 0 0 12px var(--prisma-lavender);
+}
+
+.mood-dot.mood-happy {
+  background: var(--prisma-sakura);
+  box-shadow: 0 0 12px var(--prisma-sakura);
+}
+
+.mood-dot.mood-curious {
+  background: var(--prisma-sky);
+  box-shadow: 0 0 12px var(--prisma-sky);
+}
+
+.mood-dot.mood-teasing {
+  background: var(--prisma-lavender);
+  box-shadow: 0 0 12px var(--prisma-lavender);
+}
+
+.mood-dot.mood-focused {
+  background: var(--prisma-mint);
+  box-shadow: 0 0 12px var(--prisma-mint);
+}
+
+.mood-dot.mood-sleepy {
+  background: #7c7596;
+  box-shadow: 0 0 8px rgba(124, 117, 150, 0.5);
+}
+
+.mood-meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+}
+
+.mood-label {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.pad-bars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  flex: 1;
+}
+
+.pad-meter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pad-key {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--prisma-muted);
+}
+
+.pad-track {
+  position: relative;
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(242, 238, 249, 0.12);
+  overflow: hidden;
+}
+
+.pad-fill {
+  height: 100%;
+  width: 56%;
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+
+.pad-p {
+  background: linear-gradient(90deg, var(--prisma-lavender), var(--prisma-sakura));
+}
+
+.pad-a {
+  background: linear-gradient(90deg, var(--prisma-sky), var(--prisma-lavender));
+}
+
+.pad-d {
+  background: linear-gradient(90deg, var(--prisma-mint), var(--prisma-sky));
+}
+
+.pad-val {
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--prisma-muted);
+  min-width: 32px;
+  text-align: right;
+}
+
+.hud-divider {
+  height: 1px;
+  margin: 8px 0;
+  background: rgba(183, 158, 235, 0.16);
+}
+
+.hud-row-bottom {
+  flex-wrap: wrap;
+}
+
+.autonomy-dial {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 10px;
+  background: rgba(20, 17, 29, 0.65);
+  border: 1px solid rgba(183, 158, 235, 0.16);
+  gap: 2px;
+}
+
+.dial-btn {
+  border: none;
+  background: transparent;
+  color: var(--prisma-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.dial-btn:hover {
+  color: var(--prisma-text);
+}
+
+.dial-btn.is-active {
+  background: linear-gradient(135deg, rgba(183, 158, 235, 0.3), rgba(138, 179, 218, 0.25));
+  color: var(--prisma-text);
+  box-shadow: inset 0 0 0 1px rgba(183, 158, 235, 0.45);
+}
+
+.hud-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vrm-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(138, 179, 218, 0.34);
+  background: rgba(138, 179, 218, 0.12);
+  color: var(--prisma-sky);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vrm-btn:hover {
+  background: rgba(138, 179, 218, 0.22);
+}
+
+.kill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(122, 208, 167, 0.35);
+  background: rgba(122, 208, 167, 0.12);
+  color: var(--prisma-mint);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.kill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.kill-kbd {
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: rgba(242, 238, 249, 0.08);
+  color: var(--prisma-muted);
+}
+
+.kill-badge.is-triggered {
+  border-color: rgba(217, 155, 190, 0.85);
+  background: rgba(217, 72, 118, 0.28);
+  color: #ffd5e8;
+  box-shadow: 0 0 18px rgba(217, 72, 118, 0.36);
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 16px;
+  border-radius: 22px;
+  border: 2px dashed rgba(183, 158, 235, 0.72);
+  background: rgba(30, 27, 41, 0.82);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 30;
+}
+
+.drop-overlay[hidden] {
+  display: none;
+}
+
+.drop-card {
+  max-width: 280px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+
+.drop-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--prisma-lavender);
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(183, 158, 235, 0.35);
+}
+
+.drop-card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--prisma-muted);
+}

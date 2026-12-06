@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>YUNA Desktop Stage</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231e1b29'/><polygon points='16,4 20,12 28,16 20,20 16,28 12,20 4,16 12,12' fill='%23b79eeb'/></svg>" />
+  </head>
+  <body>
+    <div id="stage-root" class="stage-root">
+      <canvas id="stage-canvas" aria-label="YUNA 3D Stage"></canvas>
+
+      <div id="drop-overlay" class="drop-overlay" hidden>
+        <div class="drop-card">
+          <span class="drop-badge">VRM 0.x / 1.0</span>
+          <strong>Drop a .vrm avatar onto the stage</strong>
+          <p>YUNA switches seamlessly between her procedural cel-shaded form and any VRM model.</p>
+        </div>
+      </div>
+
+      <header class="stage-top-strip" data-tauri-drag-region>
+        <div class="brand-chip" data-tauri-drag-region>
+          <span class="brand-crest" aria-hidden="true"></span>
+          <span class="brand-title">YUNA</span>
+          <span id="runtime-badge" class="runtime-badge">BROWSER</span>
+        </div>
+        <div class="top-actions">
+          <button id="btn-drag-handle" class="icon-pill" title="Drag stage window" data-tauri-drag-region>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="4" r="1.2"/><circle cx="11" cy="4" r="1.2"/>
+              <circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/>
+              <circle cx="5" cy="12" r="1.2"/><circle cx="11" cy="12" r="1.2"/>
+            </svg>
+          </button>
+          <button id="btn-click-through" class="icon-pill" title="Toggle click-through lock" aria-pressed="false">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="3.5" y="7" width="9" height="6.5" rx="2"/>
+              <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>
+            </svg>
+            <span id="click-through-label">Interactive</span>
+          </button>
+        </div>
+      </header>
+
+      <aside id="thought-pill" class="thought-pill" role="status" aria-live="polite">
+        <div class="thought-header">
+          <span class="thought-kicker">INNER THOUGHT</span>
+          <button id="btn-mind-tick" class="mini-action" title="Pulse inner mind tick">Pulse</button>
+        </div>
+        <p id="thought-text" class="thought-text">
+          Observing quietly beside you — ready whenever you want to chat.
+        </p>
+      </aside>
+
+      <section class="hud-dock" aria-label="YUNA PRISMA Stage Controls">
+        <div class="hud-row hud-row-top">
+          <div class="mood-cluster">
+            <span id="mood-dot" class="mood-dot mood-neutral" aria-hidden="true"></span>
+            <div class="mood-meta">
+              <span class="hud-kicker">MOOD</span>
+              <span id="mood-label" class="mood-label">Neutral</span>
+            </div>
+          </div>
+
+          <div class="pad-bars" aria-label="PAD Affect Coordinates">
+            <div class="pad-meter" title="Pleasure (-1 to +1)">
+              <span class="pad-key">P</span>
+              <div class="pad-track"><div id="pad-p-fill" class="pad-fill pad-p"></div></div>
+              <span id="pad-p-val" class="pad-val">+0.15</span>
+            </div>
+            <div class="pad-meter" title="Arousal (-1 to +1)">
+              <span class="pad-key">A</span>
+              <div class="pad-track"><div id="pad-a-fill" class="pad-fill pad-a"></div></div>
+              <span id="pad-a-val" class="pad-val">+0.10</span>
+            </div>
+            <div class="pad-meter" title="Dominance (-1 to +1)">
+              <span class="pad-key">D</span>
+              <div class="pad-track"><div id="pad-d-fill" class="pad-fill pad-d"></div></div>
+              <span id="pad-d-val" class="pad-val">+0.05</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-divider"></div>
+
+        <div class="hud-row hud-row-bottom">
+          <div class="autonomy-dial" role="group" aria-label="Autonomy Level L0 to L4">
+            <button class="dial-btn" data-level="L0" title="L0: Observe only">L0</button>
+            <button class="dial-btn is-active" data-level="L1" title="L1: Proactive speech + safe read">L1</button>
+            <button class="dial-btn" data-level="L2" title="L2: Co-pilot confirm">L2</button>
+            <button class="dial-btn" data-level="L3" title="L3: Trusted workflow">L3</button>
+            <button class="dial-btn" data-level="L4" title="L4: Full companion">L4</button>
+          </div>
+
+          <div class="hud-actions">
+            <label class="vrm-btn" for="vrm-file-input" title="Load .vrm avatar model">
+              <span id="avatar-source-label">Load VRM</span>
+            </label>
+            <input id="vrm-file-input" type="file" accept=".vrm,.glb" hidden />
+
+            <button id="btn-kill-switch" class="kill-badge" title="Panic Kill-Switch (Ctrl+Shift+Y)" aria-pressed="false">
+              <span class="kill-dot" aria-hidden="true"></span>
+              <span id="kill-label">SAFE</span>
+              <kbd class="kill-kbd">Ctrl+Shift+Y</kbd>
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
