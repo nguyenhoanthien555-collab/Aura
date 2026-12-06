@@ -12,8 +12,9 @@ use tauri::{
 
 use crate::{
     commands::{
-        KillSwitchState, StageState, fetch_mind_state, get_stage_config, reset_kill_switch,
-        set_autonomy_level, set_click_through, step_mind_tick, trigger_kill_switch,
+        KillSwitchState, StageState, fetch_mind_state, get_stage_config, load_default_vrm,
+        reset_kill_switch, set_autonomy_level, set_click_through, step_mind_tick,
+        trigger_kill_switch,
     },
     stage::{
         AutonomyLevel, HotkeySpec, build_autonomy_payload, build_kill_trigger_payload,
@@ -189,6 +190,7 @@ pub fn run() {
             trigger_kill_switch,
             reset_kill_switch,
             step_mind_tick,
+            load_default_vrm,
         ])
         .run(tauri::generate_context!())
         .expect("error while running YUNA Desktop Stage");

@@ -415,3 +415,32 @@ pub async fn step_mind_tick(
     state.update_from_mind_state(&normalized);
     Ok(normalized)
 }
+
+#[tauri::command]
+pub async fn load_default_vrm() -> Result<Option<Vec<u8>>, String> {
+    tokio::task::spawn_blocking(|| {
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(explicit) = std::env::var_os("YUNA_VRM_PATH") {
+            candidates.push(std::path::PathBuf::from(explicit));
+        }
+        candidates.push(std::path::PathBuf::from(
+            r"D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm",
+        ));
+        candidates.push(std::path::PathBuf::from(
+            "../YUNA-VTuber/avatar/assets/aura_v0/yuna.vrm",
+        ));
+        candidates.push(std::path::PathBuf::from(
+            "../../YUNA-VTuber/avatar/assets/aura_v0/yuna.vrm",
+        ));
+        candidates.push(std::path::PathBuf::from("avatar/yuna.vrm"));
+
+        let Some(found) = candidates.into_iter().find(|p| p.is_file()) else {
+            return Ok(None);
+        };
+        std::fs::read(&found)
+            .map(Some)
+            .map_err(|err| format!("failed reading VRM at {}: {err}", found.display()))
+    })
+    .await
+    .map_err(|err| format!("vrm read join error: {err}"))?
+}

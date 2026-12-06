@@ -186,6 +186,44 @@ function bootstrap() {
     }
   }
 
+  async function autoLoadCanonicalVrm() {
+    const explicitVrm = params.get("vrm");
+    if (explicitVrm) {
+      try {
+        await renderer.loadVrmUrl(explicitVrm, "YUNA VRoid");
+        return;
+      } catch {
+        // Fall through to Tauri/backend discovery.
+      }
+    }
+
+    const tauriBytes = await bridge.loadDefaultVrmBytes();
+    if (tauriBytes) {
+      try {
+        const copy = new Uint8Array(tauriBytes.byteLength);
+        copy.set(tauriBytes);
+        await renderer.loadVrmFromArrayBuffer(copy.buffer, "YUNA VRoid");
+        return;
+      } catch {
+        // Fall through to HTTP URLs.
+      }
+    }
+
+    const urls = [bridge.getBackendVrmUrl(), "/yuna.vrm"];
+    for (const url of urls) {
+      try {
+        await renderer.loadVrmUrl(url, "YUNA VRoid");
+        return;
+      } catch {
+        // Try next candidate.
+      }
+    }
+
+    avatarSourceLabel.textContent = "Drop yuna.vrm";
+  }
+
+  void autoLoadCanonicalVrm();
+
   vrmInput.addEventListener("change", () => {
     const file = vrmInput.files?.[0];
     void handleVrmFile(file);

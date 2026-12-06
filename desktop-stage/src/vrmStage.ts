@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRM, VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
-import { createProceduralYunaAvatar, type ProceduralAvatarController } from "./proceduralAvatar";
 import type { ExpressionWeights, Live2DHostBridge } from "./types";
 
 export interface StageRendererOptions {
@@ -11,11 +10,15 @@ export interface StageRendererOptions {
   onAvatarSourceChanged?: (label: string) => void;
 }
 
+const approach = (current: number, target: number, speed: number, dt: number): number =>
+  Math.abs(current - target) < 0.0001
+    ? target
+    : target + (current - target) * Math.exp(-speed * dt);
+
 export class YunaStageRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly procedural: ProceduralAvatarController;
   private readonly live2dHook: Live2DHostBridge;
   private readonly onAvatarSourceChanged?: (label: string) => void;
 
@@ -31,6 +34,7 @@ export class YunaStageRenderer {
 
   private blinkTimer = 0;
   private blinkDuration = 0;
+  private doubleBlinkQueued = false;
   private lipSyncRms = 0;
   private lipSyncTarget = 0;
   private pokeBounce = 0;
@@ -38,9 +42,9 @@ export class YunaStageRenderer {
   private mood = "neutral";
   private killSwitchActive = false;
   private expressions: ExpressionWeights = {
-    happy: 0.24,
-    relaxed: 0.28,
-    surprised: 0.1,
+    happy: 0.2,
+    relaxed: 0.22,
+    surprised: 0.05,
     angry: 0,
     sad: 0,
     blink_interval_sec: 4.0,
@@ -61,33 +65,28 @@ export class YunaStageRenderer {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 1;
     this.renderer.setClearColor(0x000000, 0);
 
     this.scene = new THREE.Scene();
 
-    this.camera = new THREE.PerspectiveCamera(32, 1, 0.1, 25);
-    // Frame Yuna cleanly between top strip and bottom PRISMA HUD dock.
-    this.camera.position.set(0, 0.12, 1.88);
-    this.camera.lookAt(0, 0.08, 0);
-
-    // PRISMA soft studio lighting rig
-    const hemi = new THREE.HemisphereLight(0xf2eef9, 0x2e2646, 1.15);
+    this.camera = new THREE.PerspectiveCamera(28, 1, 0.01, 100);
+    // Calibrated lighting rig from YUNA-VTuber studio viewer for VRoid MToon materials.
+    const hemi = new THREE.HemisphereLight(0xfff6ff, 0x8b91ad, 0.88);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7f2, 1.35);
-    keyLight.position.set(1.2, 1.8, 2.2);
-    this.scene.add(keyLight);
+    const key = new THREE.DirectionalLight(0xfff6ed, 0.92);
+    key.position.set(-2, 3, 4);
+    this.scene.add(key);
 
-    const skyFill = new THREE.DirectionalLight(0x8ab3da, 0.65);
-    skyFill.position.set(-1.6, 0.8, 1.2);
-    this.scene.add(skyFill);
+    const rim = new THREE.DirectionalLight(0xd3c1ff, 0.45);
+    rim.position.set(2, 2, -2);
+    this.scene.add(rim);
 
-    const lavenderRim = new THREE.DirectionalLight(0xb79eeb, 0.85);
-    lavenderRim.position.set(-0.6, 1.3, -1.6);
-    this.scene.add(lavenderRim);
-
-    this.procedural = createProceduralYunaAvatar();
-    this.scene.add(this.procedural.root);
+    const fill = new THREE.DirectionalLight(0xd3fff6, 0.25);
+    fill.position.set(2, 1, 3);
+    this.scene.add(fill);
 
     this.resize();
     window.addEventListener("resize", this.handleResize);
@@ -115,8 +114,12 @@ export class YunaStageRenderer {
     const parent = this.renderer.domElement.parentElement;
     const width = Math.max(1, parent?.clientWidth ?? window.innerWidth);
     const height = Math.max(1, parent?.clientHeight ?? window.innerHeight);
+    const aspect = width / height;
     this.renderer.setSize(width, height, false);
-    this.camera.aspect = width / height;
+    this.camera.aspect = aspect;
+    // Place Yuna's portrait bust clearly between top strip and bottom PRISMA dock.
+    this.camera.position.set(0.02, 1.32, Math.max(1.45, 1.12 / Math.max(0.45, aspect)));
+    this.camera.lookAt(0, 1.24, 0);
     this.camera.updateProjectionMatrix();
   }
 
@@ -130,64 +133,157 @@ export class YunaStageRenderer {
     this.lipSyncTarget = Math.max(0, Math.min(1, rms));
   }
 
-  async loadVrmFile(file: File): Promise<void> {
-    const objectUrl = URL.createObjectURL(file);
-    try {
-      const loader = new GLTFLoader();
-      loader.register((parser) => new VRMLoaderPlugin(parser));
-      const gltf = await loader.loadAsync(objectUrl);
-      const vrm = gltf.userData.vrm as VRM | undefined;
-      if (!vrm) {
-        throw new Error("Selected file does not contain valid VRM metadata");
-      }
-
-      VRMUtils.removeUnnecessaryVertices(gltf.scene);
-      VRMUtils.combineSkeletons(gltf.scene);
+  private mountVrm(vrm: VRM, sceneRoot: THREE.Object3D, label: string) {
+    const metaVersion = (vrm.meta as { metaVersion?: string } | undefined)?.metaVersion;
+    if (metaVersion === "0") {
       VRMUtils.rotateVRM0(vrm);
-
-      if (this.activeVrm) {
-        this.scene.remove(this.activeVrm.scene);
-        VRMUtils.deepDispose(this.activeVrm.scene);
-      }
-
-      this.activeVrm = vrm;
-      this.procedural.root.visible = false;
-      this.scene.add(vrm.scene);
-
-      // Auto-frame VRM bust at camera eye level
-      const box = new THREE.Box3().setFromObject(vrm.scene);
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      const headHeight = box.min.y + size.y * 0.78;
-      vrm.scene.position.set(-center.x, -headHeight + 0.16, -center.z);
-
-      this.onAvatarSourceChanged?.(file.name.replace(/\.vrm$/i, ""));
-    } finally {
-      URL.revokeObjectURL(objectUrl);
     }
-  }
 
-  restoreProceduralAvatar() {
+    sceneRoot.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.frustumCulled = false;
+      }
+    });
+
     if (this.activeVrm) {
       this.scene.remove(this.activeVrm.scene);
       VRMUtils.deepDispose(this.activeVrm.scene);
-      this.activeVrm = null;
     }
-    this.procedural.root.visible = true;
-    this.onAvatarSourceChanged?.("Load VRM");
+
+    this.activeVrm = vrm;
+    this.scene.add(vrm.scene);
+    this.applyVrmRestAndIdlePose(vrm, 1.0);
+    vrm.update(0.016);
+    this.renderer.render(this.scene, this.camera);
+
+    document.documentElement.dataset.vrmLoaded = "true";
+    this.onAvatarSourceChanged?.(label);
+  }
+
+  async loadVrmFromArrayBuffer(buffer: ArrayBuffer, label = "YUNA VRoid"): Promise<void> {
+    const loader = new GLTFLoader();
+    loader.register((parser) => new VRMLoaderPlugin(parser));
+    const gltf = await loader.parseAsync(buffer, "");
+    const vrm = gltf.userData.vrm as VRM | undefined;
+    if (!vrm) {
+      throw new Error("Loaded GLB does not contain valid VRM metadata");
+    }
+    this.mountVrm(vrm, gltf.scene, label);
+  }
+
+  async loadVrmUrl(url: string, label = "YUNA VRoid"): Promise<void> {
+    const loader = new GLTFLoader();
+    loader.register((parser) => new VRMLoaderPlugin(parser));
+    const gltf = await loader.loadAsync(url);
+    const vrm = gltf.userData.vrm as VRM | undefined;
+    if (!vrm) {
+      throw new Error(`Resource at ${url} does not contain valid VRM metadata`);
+    }
+    this.mountVrm(vrm, gltf.scene, label);
+  }
+
+  async loadVrmFile(file: File): Promise<void> {
+    const buffer = await file.arrayBuffer();
+    await this.loadVrmFromArrayBuffer(buffer, file.name.replace(/\.(vrm|glb)$/i, ""));
+  }
+
+  private rotateBone(
+    vrm: VRM,
+    name: Parameters<NonNullable<VRM["humanoid"]>["getNormalizedBoneNode"]>[0],
+    x: number,
+    y: number,
+    z: number,
+    dt: number,
+    immediate = false
+  ) {
+    const bone = vrm.humanoid?.getNormalizedBoneNode(name);
+    if (!bone) return;
+    if (immediate) {
+      bone.rotation.set(x, y, z);
+    } else {
+      bone.rotation.set(
+        approach(bone.rotation.x, x, 11, dt),
+        approach(bone.rotation.y, y, 11, dt),
+        approach(bone.rotation.z, z, 11, dt)
+      );
+    }
+  }
+
+  private applyVrmRestAndIdlePose(vrm: VRM, dt: number, immediate = false) {
+    const freeze = this.killSwitchActive;
+    const t = freeze ? 0 : this.elapsed;
+    const breath = freeze ? 0 : Math.sin(t * 1.55) * 0.014;
+    const sway = freeze ? 0 : Math.sin(t * 0.51) * 0.016 + Math.sin(t * 0.23 + 0.7) * 0.008;
+
+    this.rotateBone(vrm, "hips", 0, Math.sin(t * 0.39) * 0.008, 0, dt, immediate);
+    this.rotateBone(vrm, "spine", breath * 0.4, Math.sin(t * 0.33) * 0.01, sway, dt, immediate);
+    this.rotateBone(vrm, "chest", breath, Math.sin(t * 0.37) * 0.018, -sway * 0.35, dt, immediate);
+    this.rotateBone(
+      vrm,
+      "neck",
+      -this.smoothGazeY * 0.05,
+      this.smoothGazeX * 0.08,
+      0,
+      dt,
+      immediate
+    );
+    this.rotateBone(
+      vrm,
+      "head",
+      Math.sin(t * 0.69) * 0.022 - this.smoothGazeY * 0.1 + this.pokeBounce * 0.06,
+      Math.sin(t * 0.37) * 0.032 + this.smoothGazeX * 0.18,
+      Math.sin(t * 0.53) * 0.025 + this.pokeBounce * 0.04,
+      dt,
+      immediate
+    );
+
+    // Relaxed A-pose arms & curled fingers matching YUNA-VTuber studio motion.js
+    this.rotateBone(vrm, "leftUpperArm", -0.075, 0, -1.41 + Math.sin(t * 0.78) * 0.013, dt, immediate);
+    this.rotateBone(vrm, "rightUpperArm", -0.075, 0, 1.41 + Math.sin(t * 0.78 + 1) * 0.013, dt, immediate);
+    this.rotateBone(vrm, "leftLowerArm", -0.18, -0.08, -0.06, dt, immediate);
+    this.rotateBone(vrm, "rightLowerArm", -0.18, 0.08, 0.06, dt, immediate);
+    this.rotateBone(vrm, "leftHand", 0, 0, -0.045, dt, immediate);
+    this.rotateBone(vrm, "rightHand", 0, 0, 0.045, dt, immediate);
+
+    const sides = ["left", "right"] as const;
+    const fingers = ["Index", "Middle", "Ring", "Little"] as const;
+    for (const side of sides) {
+      const sign = side === "left" ? -1 : 1;
+      for (const finger of fingers) {
+        const curl = 0.09 + (finger === "Little" ? 0.07 : 0);
+        this.rotateBone(vrm, `${side}${finger}Proximal`, 0, 0, sign * curl, dt, immediate);
+        this.rotateBone(vrm, `${side}${finger}Intermediate`, 0, 0, sign * curl * 0.7, dt, immediate);
+        this.rotateBone(vrm, `${side}${finger}Distal`, 0, 0, sign * curl * 0.4, dt, immediate);
+      }
+    }
+
+    const eyeYaw = Math.sin(t * 0.31) * 0.018 + this.smoothGazeX * 0.035;
+    const eyePitch = Math.sin(t * 0.27) * 0.006 - this.smoothGazeY * 0.02;
+    this.rotateBone(vrm, "leftEye", eyePitch, eyeYaw, 0, dt, immediate);
+    this.rotateBone(vrm, "rightEye", eyePitch, eyeYaw, 0, dt, immediate);
   }
 
   private computeBlink(dt: number): number {
+    if (this.killSwitchActive) {
+      return 0.35;
+    }
     this.blinkTimer += dt;
-    const interval = Math.max(1.8, this.expressions.blink_interval_sec || 4.0);
+    const interval = Math.max(2.2, this.expressions.blink_interval_sec || 4.0);
     if (this.blinkDuration > 0) {
       this.blinkDuration -= dt;
-      const progress = 1 - Math.max(0, this.blinkDuration) / 0.16;
+      const progress = 1 - Math.max(0, this.blinkDuration) / 0.14;
       return Math.sin(progress * Math.PI);
+    }
+    if (this.doubleBlinkQueued && this.blinkTimer >= 0.24) {
+      this.doubleBlinkQueued = false;
+      this.blinkTimer = 0;
+      this.blinkDuration = 0.14;
+      return 0;
     }
     if (this.blinkTimer >= interval) {
       this.blinkTimer = 0;
-      this.blinkDuration = 0.16;
+      this.blinkDuration = 0.14;
+      this.doubleBlinkQueued = Math.random() < 0.22;
     }
     return 0;
   }
@@ -208,37 +304,18 @@ export class YunaStageRenderer {
     if (this.activeVrm) {
       const em = this.activeVrm.expressionManager;
       if (em) {
-        em.setValue("happy", this.expressions.happy);
-        em.setValue("relaxed", this.expressions.relaxed);
-        em.setValue("surprised", this.expressions.surprised);
-        em.setValue("angry", this.expressions.angry);
-        em.setValue("sad", this.expressions.sad);
+        // Keep facial blendshapes subtle & authentic like YUNA-VTuber motion.js.
+        em.setValue("happy", Math.min(0.42, this.expressions.happy * 0.65));
+        em.setValue("relaxed", Math.min(0.24, Math.max(0.08, this.expressions.relaxed * 0.45)));
+        em.setValue("surprised", Math.min(0.38, this.expressions.surprised * 0.55));
+        em.setValue("angry", Math.min(0.32, this.expressions.angry * 0.5));
+        em.setValue("sad", Math.min(0.32, this.expressions.sad * 0.5));
         em.setValue("blink", blinkWeight);
-        em.setValue("aa", Math.min(1, this.lipSyncRms * 0.9));
-        em.setValue("ih", Math.min(1, this.lipSyncRms * 0.35));
+        em.setValue("aa", Math.min(0.32, this.lipSyncRms * 0.45));
+        em.setValue("ih", Math.min(0.14, this.lipSyncRms * 0.2));
       }
-      const head = this.activeVrm.humanoid?.getNormalizedBoneNode("head");
-      if (head) {
-        head.rotation.y = this.smoothGazeX * 0.22;
-        head.rotation.x = -this.smoothGazeY * 0.14;
-      }
-      const chest = this.activeVrm.humanoid?.getNormalizedBoneNode("chest");
-      if (chest) {
-        chest.rotation.x = Math.sin(this.elapsed * 1.8) * 0.015;
-      }
+      this.applyVrmRestAndIdlePose(this.activeVrm, dt, false);
       this.activeVrm.update(dt);
-    } else {
-      this.procedural.update({
-        dt,
-        elapsed: this.elapsed,
-        gazeX: this.smoothGazeX,
-        gazeY: this.smoothGazeY,
-        blinkWeight,
-        lipSyncRms: this.lipSyncRms,
-        expressions: this.expressions,
-        pokeBounce: this.pokeBounce,
-        killSwitchActive: this.killSwitchActive,
-      });
     }
 
     this.live2dHook.syncFrame({
@@ -260,7 +337,6 @@ export class YunaStageRenderer {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener("resize", this.handleResize);
     window.removeEventListener("pointermove", this.handlePointerMove);
-    this.procedural.dispose();
     if (this.activeVrm) {
       VRMUtils.deepDispose(this.activeVrm.scene);
     }

@@ -41,6 +41,24 @@ use crate::{Transport, unauthorized};
 
 const DEFAULT_STUDIO_DIR: &str = "web-studio/dist";
 
+fn default_vrm_path() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("YUNA_VRM_PATH") {
+        let candidate = PathBuf::from(explicit);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let candidates = [
+        r"D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm",
+        "../YUNA-VTuber/avatar/assets/aura_v0/yuna.vrm",
+        "avatar/yuna.vrm",
+    ];
+    candidates
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+}
+
 /// Shared Rust-native inner mind, autonomy dial, and memory/studio hub state.
 pub struct MindHub {
     engine: Mutex<InnerMindEngine>,
@@ -51,6 +69,7 @@ pub struct MindHub {
     graph: AsyncRwLock<Option<Arc<TemporalGraphStore>>>,
     diary: AsyncRwLock<Option<Arc<DiaryStore>>>,
     studio_dir: RwLock<PathBuf>,
+    vrm_path: RwLock<Option<PathBuf>>,
 }
 
 impl MindHub {
@@ -80,6 +99,7 @@ impl MindHub {
             graph: AsyncRwLock::new(None),
             diary: AsyncRwLock::new(None),
             studio_dir: RwLock::new(studio_dir),
+            vrm_path: RwLock::new(default_vrm_path()),
         }
     }
 
@@ -119,6 +139,14 @@ impl MindHub {
 
     pub fn studio_dir(&self) -> PathBuf {
         self.studio_dir.read().expect("studio_dir lock").clone()
+    }
+
+    pub fn set_vrm_path(&self, path: Option<PathBuf>) {
+        *self.vrm_path.write().expect("vrm_path lock") = path;
+    }
+
+    pub fn vrm_path(&self) -> Option<PathBuf> {
+        self.vrm_path.read().expect("vrm_path lock").clone()
     }
 
     pub async fn submit_impulse(&self, impulse: Impulse) -> PushOutcome {
@@ -816,5 +844,55 @@ fn content_type_for(path: &FsPath) -> &'static str {
         "wasm" => "application/wasm",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
+    }
+}
+
+pub(crate) async fn serve_vrm_avatar(State(state): State<Transport>) -> Response {
+    let Some(path) = state.mind.vrm_path() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "vrm_not_configured",
+                "message": "no yuna.vrm model file found on disk",
+            })),
+        )
+            .into_response();
+    };
+
+    let bytes = tokio::task::spawn_blocking(move || {
+        if !path.is_file() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        std::fs::read(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await;
+
+    match bytes {
+        Ok(Ok(data)) => {
+            let mut resp = Response::new(Body::from(data));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("model/gltf-binary"),
+            );
+            resp.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=3600"),
+            );
+            resp
+        }
+        Ok(Err(status)) => (
+            status,
+            Json(json!({
+                "error": "vrm_unavailable",
+                "message": "configured yuna.vrm file could not be read",
+            })),
+        )
+            .into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "vrm read failed").into_response(),
     }
 }

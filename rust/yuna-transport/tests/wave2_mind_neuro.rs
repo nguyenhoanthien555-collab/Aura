@@ -485,3 +485,46 @@ async fn neuro_websocket_and_dispatch_roundtrip_over_live_server() {
     let _ = stop_tx.send(());
     let _ = server_task.await;
 }
+
+#[tokio::test]
+async fn avatar_vrm_endpoint_serves_binary_or_404() {
+    let dir = tempdir().expect("tempdir");
+    let vrm_file = dir.path().join("yuna.vrm");
+    let fake_glb = b"glTF\x02\x00\x00\x00yuna-vrm-fixture";
+    fs::write(&vrm_file, fake_glb).expect("write vrm");
+
+    let app_ok = test_transport().with_vrm_path(vrm_file).router();
+    let resp = app_ok
+        .oneshot(
+            Request::builder()
+                .uri("/api/avatar/yuna.vrm")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("model/gltf-binary")
+    );
+    let body = http_body_util::BodyExt::collect(resp.into_body())
+        .await
+        .expect("body")
+        .to_bytes();
+    assert_eq!(body.as_ref(), fake_glb);
+
+    let app_missing = test_transport().without_vrm_avatar().router();
+    let resp_404 = app_missing
+        .oneshot(
+            Request::builder()
+                .uri("/api/avatar/yuna.vrm")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
+}

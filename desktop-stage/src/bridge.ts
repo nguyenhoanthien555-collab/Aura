@@ -128,6 +128,29 @@ export class StageBridge {
     this.token = token;
   }
 
+  get backendUrlValue(): string {
+    return this.backendUrl;
+  }
+
+  getBackendVrmUrl(): string {
+    return `${this.backendUrl}/api/avatar/yuna.vrm`;
+  }
+
+  async loadDefaultVrmBytes(): Promise<Uint8Array | null> {
+    if (!this.tauriActive) {
+      return null;
+    }
+    try {
+      const bytes = await invoke<number[] | null>("load_default_vrm");
+      if (!bytes || bytes.length === 0) {
+        return null;
+      }
+      return new Uint8Array(bytes);
+    } catch {
+      return null;
+    }
+  }
+
   async getConfig(): Promise<StageConfigSnapshot> {
     if (this.tauriActive) {
       return invoke<StageConfigSnapshot>("get_stage_config");

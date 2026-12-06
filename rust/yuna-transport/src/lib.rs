@@ -178,6 +178,16 @@ impl Transport {
         self
     }
 
+    pub fn with_vrm_path(self, path: std::path::PathBuf) -> Self {
+        self.mind.set_vrm_path(Some(path));
+        self
+    }
+
+    pub fn without_vrm_avatar(self) -> Self {
+        self.mind.set_vrm_path(None);
+        self
+    }
+
     pub async fn with_mind_db(self, db_path: &std::path::Path) -> io::Result<Self> {
         let core = yuna_memory::core_blocks::CoreMemoryStore::open(db_path)
             .await
@@ -366,6 +376,7 @@ impl Transport {
                 post(neuro_routes::dispatch_neuro_action),
             )
             .route("/ws/neuro", get(neuro_routes::neuro_ws_upgrade))
+            .route("/api/avatar/yuna.vrm", get(mind_routes::serve_vrm_avatar))
             .route("/studio", get(mind_routes::serve_studio_index))
             .route("/studio/", get(mind_routes::serve_studio_index))
             .route("/studio/{*path}", get(mind_routes::serve_studio_asset))
