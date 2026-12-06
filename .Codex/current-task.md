@@ -1,4 +1,16 @@
-# Current Task — Ultra-Light Performance & Size Optimization Pack — COMPLETE & VERIFIED (2026-12-06 20:12)
+# Current Task — VRM Anime MToon Look-Dev, Rim Light & Natural Pose Upgrade — COMPLETE & VERIFIED (2026-12-06 21:45)
+
+- **Shared Anime MToon Shader & 4-Point Studio Rig (`web-studio/src/utils/vrmLookDev.ts`)**:
+  - Replaced cold grey `0x8b91ad` Hemisphere bounce with warm porcelain-peach ambient lift (`0xfff6fa` / `0xe4c2d6`), directional key light (`0xfff3ea`), lavender rim (`0xd4bcff`), and soft eye fill.
+  - Applied per-material MToon tuning (`enhanceVrmLookDev`, zero extra textures or VRAM): balanced porcelain-peach skin (`color=(0.99,0.93,0.92)`, rose cel shade `(0.94,0.69,0.75)`, `shadingShiftFactor=0.38` on face to preserve nose/blush depth, plum-brown outlines), luminous amethyst hair rim highlights (`FresnelPower=3.8`), glowing teal `eyeiris` + crisp `eyehighlight` catchlights, and midnight-indigo fabric rim.
+  - Added `applyNaturalIdlePose()` + subtle `3/4` yaw (`+0.075`) across both [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx) and [YunaCompanionAura.tsx](../web-studio/src/components/YunaCompanionAura.tsx), plus CSS `saturate(1.08) contrast(1.03)` on `.transparent-stage-canvas` in [prisma.css](../web-studio/src/styles/prisma.css).
+- **Verified Checks (after final calibration)**:
+  - `pnpm --dir D:\YUNA\web-studio test`: `4 passed` (`vitest`); `pnpm --dir D:\YUNA\web-studio run build`: clean (`vrmLookDev` split chunk, `TransparentStageView` `4.89 kB`).
+  - Live Chrome WebGL CDP capture + visual before/after refinement + RGBA check: [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`720x1080`, `body_bg="rgba(0, 0, 0, 0)"`, `58.2%` `a=0` transparent, `0.31%` edge AA, `0` errors) & [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`1440x900`, `0` errors).
+
+---
+
+# Previous Task — Ultra-Light Performance & Size Optimization Pack — COMPLETE & VERIFIED (2026-12-06 20:12)
 
 - **LLM Ultra-Light Profile & Native Launcher (`yuna_llm.rs`, `yuna_launcher.rs`, Desktop `Yuna Studio.lnk`)**:
   - Added `--ultra-light` (`ctx=2048`, `kv=q4_0`, `b=256`, `ub=128`, `--no-mmap`, `--no-warmup`) + `--ngl <N>` pass-through across `yuna_llm.exe` and `yuna_launcher.exe` (made `--ultra-light` the default profile in `yuna_launcher.exe` and Desktop `Yuna Studio.lnk`), saving ~0.7–1.0 GB VRAM and avoiding double RAM mmap of GGUF files.

@@ -3,6 +3,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import type { AffectState } from '../types/yuna';
+import {
+  applyNaturalIdlePose,
+  enhanceVrmLookDev,
+  setupAnimeVrmLighting,
+} from '../utils/vrmLookDev';
 import { YunaCrystalCrest } from './YunaCrystalCrest';
 
 interface YunaCompanionAuraProps {
@@ -16,19 +21,6 @@ interface YunaCompanionAuraProps {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
-}
-
-function rotateVrmBone(
-  vrm: VRM,
-  name: Parameters<NonNullable<VRM['humanoid']>['getNormalizedBoneNode']>[0],
-  x: number,
-  y: number,
-  z: number
-) {
-  const bone = vrm.humanoid?.getNormalizedBoneNode(name);
-  if (bone) {
-    bone.rotation.set(x, y, z);
-  }
 }
 
 export function YunaCompanionAura({
@@ -94,17 +86,7 @@ export function YunaCompanionAura({
     camera.position.set(0.02, 1.37, 1.18);
     camera.lookAt(0, 1.32, 0);
 
-    const hemi = new THREE.HemisphereLight(0xfff6ff, 0x8b91ad, 0.88);
-    scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xfff6ed, 0.92);
-    key.position.set(-2, 3, 4);
-    scene.add(key);
-    const rim = new THREE.DirectionalLight(0xd3c1ff, 0.45);
-    rim.position.set(2, 2, -2);
-    scene.add(rim);
-    const fill = new THREE.DirectionalLight(0xd3fff6, 0.25);
-    fill.position.set(2, 1, 3);
-    scene.add(fill);
+    setupAnimeVrmLighting(scene);
 
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
@@ -150,11 +132,10 @@ export function YunaCompanionAura({
           }
         });
         activeVrm = vrm;
+        enhanceVrmLookDev(vrm);
+        vrm.scene.rotation.y += 0.075;
         scene.add(vrm.scene);
-        rotateVrmBone(vrm, 'leftUpperArm', -0.075, 0, -1.41);
-        rotateVrmBone(vrm, 'rightUpperArm', -0.075, 0, 1.41);
-        rotateVrmBone(vrm, 'leftLowerArm', -0.18, -0.08, -0.06);
-        rotateVrmBone(vrm, 'rightLowerArm', -0.18, 0.08, 0.06);
+        applyNaturalIdlePose(vrm, 0);
         vrm.update(0.016);
         renderer.render(scene, camera);
         document.documentElement.dataset.vrmLoaded = 'true';
@@ -196,30 +177,12 @@ export function YunaCompanionAura({
           }
         }
 
-        rotateVrmBone(activeVrm, 'spine', Math.sin(t * 1.55) * 0.008, 0, Math.sin(t * 0.51) * 0.014);
-        rotateVrmBone(
-          activeVrm,
-          'chest',
-          Math.sin(t * 1.55) * 0.012,
-          Math.sin(t * 0.37) * 0.016,
-          -Math.sin(t * 0.51) * 0.006
-        );
-        rotateVrmBone(
-          activeVrm,
-          'head',
-          Math.sin(t * 0.69) * 0.02,
-          Math.sin(t * 0.37) * 0.032,
-          Math.sin(t * 0.53) * 0.022
-        );
-        rotateVrmBone(activeVrm, 'leftUpperArm', -0.075, 0, -1.41 + Math.sin(t * 0.78) * 0.012);
-        rotateVrmBone(activeVrm, 'rightUpperArm', -0.075, 0, 1.41 + Math.sin(t * 0.78 + 1) * 0.012);
-        rotateVrmBone(activeVrm, 'leftLowerArm', -0.18, -0.08, -0.06);
-        rotateVrmBone(activeVrm, 'rightLowerArm', -0.18, 0.08, 0.06);
+        applyNaturalIdlePose(activeVrm, t);
 
         const em = activeVrm.expressionManager;
         if (em) {
-          em.setValue('happy', cur.killActive ? 0 : clamp(Math.max(0, p) * 0.42, 0, 0.42));
-          em.setValue('relaxed', cur.killActive ? 0 : 0.14);
+          em.setValue('happy', cur.killActive ? 0 : clamp(0.12 + Math.max(0, p) * 0.4, 0, 0.48));
+          em.setValue('relaxed', cur.killActive ? 0 : 0.18);
           em.setValue('surprised', cur.mood === 'curious' ? clamp(Math.max(0, a) * 0.32, 0, 0.35) : 0);
           em.setValue('sad', cur.killActive ? 0.25 : clamp(Math.max(0, -p) * 0.3, 0, 0.32));
           em.setValue('blink', blink);

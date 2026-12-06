@@ -1137,6 +1137,7 @@ button {
   height: 100%;
   display: block;
   background: transparent;
+  filter: saturate(1.08) contrast(1.03);
 }
 
 .transparent-stage-error {

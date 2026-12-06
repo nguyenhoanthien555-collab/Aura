@@ -4,25 +4,17 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { getStoredToken } from '../api/client';
 import { useMindStream } from '../hooks/useMindStream';
+import {
+  applyNaturalIdlePose,
+  enhanceVrmLookDev,
+  setupAnimeVrmLighting,
+} from '../utils/vrmLookDev';
 
 type OutputBgMode = 'transparent' | 'chroma-green' | 'chroma-magenta';
 type CameraMode = 'portrait' | 'full';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
-}
-
-function rotateVrmBone(
-  vrm: VRM,
-  name: Parameters<NonNullable<VRM['humanoid']>['getNormalizedBoneNode']>[0],
-  x: number,
-  y: number,
-  z: number
-) {
-  const bone = vrm.humanoid?.getNormalizedBoneNode(name);
-  if (bone) {
-    bone.rotation.set(x, y, z);
-  }
 }
 
 export function TransparentStageView() {
@@ -171,18 +163,7 @@ export function TransparentStageView() {
     applyCamera();
     window.addEventListener('resize', applyCamera);
 
-    // Calibrated YUNA-VTuber MToon lighting rig
-    const hemi = new THREE.HemisphereLight(0xfff6ff, 0x8b91ad, 0.88);
-    scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xfff6ed, 0.92);
-    key.position.set(-2, 3, 4);
-    scene.add(key);
-    const rim = new THREE.DirectionalLight(0xd3c1ff, 0.45);
-    rim.position.set(2, 2, -2);
-    scene.add(rim);
-    const fill = new THREE.DirectionalLight(0xd3fff6, 0.25);
-    fill.position.set(2, 1, 3);
-    scene.add(fill);
+    setupAnimeVrmLighting(scene);
 
     let disposed = false;
     let activeVrm: VRM | null = null;
@@ -215,11 +196,10 @@ export function TransparentStageView() {
           }
         });
         activeVrm = vrm;
+        enhanceVrmLookDev(vrm);
+        vrm.scene.rotation.y += 0.075;
         scene.add(vrm.scene);
-        rotateVrmBone(vrm, 'leftUpperArm', -0.075, 0, -1.41);
-        rotateVrmBone(vrm, 'rightUpperArm', -0.075, 0, 1.41);
-        rotateVrmBone(vrm, 'leftLowerArm', -0.18, -0.08, -0.06);
-        rotateVrmBone(vrm, 'rightLowerArm', -0.18, 0.08, 0.06);
+        applyNaturalIdlePose(vrm, 0);
         vrm.update(0.016);
         renderer.render(scene, camera);
         document.documentElement.dataset.vrmLoaded = 'true';
@@ -267,25 +247,7 @@ export function TransparentStageView() {
         }
       }
 
-      rotateVrmBone(activeVrm, 'spine', Math.sin(t * 1.55) * 0.008, 0, Math.sin(t * 0.51) * 0.014);
-      rotateVrmBone(
-        activeVrm,
-        'chest',
-        Math.sin(t * 1.55) * 0.012,
-        Math.sin(t * 0.37) * 0.016,
-        -Math.sin(t * 0.51) * 0.006
-      );
-      rotateVrmBone(
-        activeVrm,
-        'head',
-        Math.sin(t * 0.69) * 0.022,
-        Math.sin(t * 0.37) * 0.036,
-        Math.sin(t * 0.53) * 0.024
-      );
-      rotateVrmBone(activeVrm, 'leftUpperArm', -0.075, 0, -1.41 + Math.sin(t * 0.78) * 0.013);
-      rotateVrmBone(activeVrm, 'rightUpperArm', -0.075, 0, 1.41 + Math.sin(t * 0.78 + 1) * 0.013);
-      rotateVrmBone(activeVrm, 'leftLowerArm', -0.18, -0.08, -0.06);
-      rotateVrmBone(activeVrm, 'rightLowerArm', -0.18, 0.08, 0.06);
+      applyNaturalIdlePose(activeVrm, t);
 
       let mouthOpen = 0;
       if (!cur.killActive) {
@@ -304,8 +266,8 @@ export function TransparentStageView() {
 
       const em = activeVrm.expressionManager;
       if (em) {
-        em.setValue('happy', cur.killActive ? 0 : clamp(Math.max(0, cur.pleasure) * 0.42, 0, 0.42));
-        em.setValue('relaxed', cur.killActive ? 0 : 0.14);
+        em.setValue('happy', cur.killActive ? 0 : clamp(0.12 + Math.max(0, cur.pleasure) * 0.4, 0, 0.48));
+        em.setValue('relaxed', cur.killActive ? 0 : 0.18);
         em.setValue(
           'surprised',
           cur.mood === 'curious' ? clamp(Math.max(0, cur.arousal) * 0.32, 0, 0.35) : 0

@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-06 21:45 — VRM Anime MToon Look-Dev, Rim Lighting & Natural Pose Upgrade Complete
+
+- **Look-Dev & Lighting (`web-studio/src/utils/vrmLookDev.ts`, `TransparentStageView.tsx`, `YunaCompanionAura.tsx`, `prisma.css`)**:
+  - Replaced cold grey bounce light and flat MToon defaults with calibrated warm porcelain-peach skin + rose cel shadows, glossy amethyst hair rim lighting, luminous teal eyes + catchlights, sleek indigo dress rim, subtle 3/4 stance (`applyNaturalIdlePose`), and `saturate(1.08) contrast(1.03)` on stage canvas (0 extra VRAM).
+  - Audited visually Before vs Pass 1 vs Pass 2 (pulled skin exposure back ~12% after Pass 1 so nose/blush detail remains crisp without washout).
+- **Verified**: `web-studio` `vitest` (`4/4`) + `vite build` clean; Chrome WebGL CDP capture `0` errors, [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`58.2%` `a=0`, `0.31%` edge AA) and [studio_mind.png](../web-studio/screenshots/studio_mind.png) visually confirmed.
+
 ## 2026-12-06 20:12 — Ultra-Light Optimization Pack Complete (`-48%` Binary Size, `-77%` Entry JS, iGPU VRM Offload)
 
 - **LLM & Launcher (`yuna_llm.rs`, `yuna_launcher.rs`)**: Added `--ultra-light` (`ctx=2048`, `kv=q4_0`, `b=256`, `ub=128`, `--no-mmap`, `--no-warmup`) + `--ngl <N>`, set as default in `yuna_launcher.exe` and Desktop `Yuna Studio.lnk`.

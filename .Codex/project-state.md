@@ -1,3 +1,7 @@
+## 2026-12-06 21:45 — Anime MToon Look-Dev & Lighting for Canonical `yuna.vrm`
+
+- **Shared Look-Dev (`web-studio/src/utils/vrmLookDev.ts`)**: `setupAnimeVrmLighting`, `enhanceVrmLookDev`, and `applyNaturalIdlePose` upgrade `yuna.vrm` skin warmth, hair Fresnel rim highlights, iris catchlights, and 3/4 posture identically across `TransparentStageView` and Studio preview (`YunaCompanionAura`) with zero extra textures or VRAM overhead.
+
 ## 2026-12-06 20:12 — Ultra-Light Stream Mode Default & Resource Footprints
 
 - **Ultra-Light Default**: `yuna_launcher.exe` and Desktop `Yuna Studio.lnk` launch `yuna_llm.exe --ultra-light` (`ctx=2048`, `q4_0` KV cache, `256/128` batches, `--no-mmap`, `--no-warmup`, optional `--ngl N`), reducing both RTX 4060 VRAM pressure and 16 GB system RAM duplication.
