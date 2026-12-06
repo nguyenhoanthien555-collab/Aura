@@ -18,7 +18,7 @@ use tokio::time::{Instant, timeout_at};
 use tracing::Instrument;
 
 use crate::protocol::{
-    ChatInput, Event, Frame, MAX_INPUT_BYTES, SocketQuery, Turn, new_id, supplied_id,
+    ChatInput, ClientTurnIds, Event, Frame, MAX_INPUT_BYTES, SocketQuery, Turn, new_id, supplied_id,
 };
 use crate::{Reply, Transport, TurnFailure, capacity_exhausted, invalid_input};
 
@@ -109,6 +109,7 @@ async fn handle(socket: WebSocket, state: Transport, session_id: String, message
             return;
         }
     };
+    let client_ids = ClientTurnIds::from_context(&turn.context);
     let (turn, lease) = state.begin_turn(turn);
     let saved_input = state.transcript_writer.is_some().then(|| turn.text.clone());
     let deadline = Instant::now() + state.config.turn_timeout;
@@ -178,7 +179,7 @@ async fn handle(socket: WebSocket, state: Transport, session_id: String, message
     terminal(
         &mut writer,
         &state,
-        Frame::new(&session_id, &message_id, event),
+        Frame::new(&session_id, &message_id, event).with_client_ids(client_ids),
     )
     .await;
 }
@@ -230,7 +231,8 @@ async fn stream(
     received: Instant,
     deadline: Instant,
 ) -> Option<(Reply, Option<TurnFailure>)> {
-    let started = Frame::new(session_id, message_id, Event::Started);
+    let started = Frame::new(session_id, message_id, Event::Started)
+        .with_client_ids(ClientTurnIds::from_context(&turn.context));
     if !send(writer, &started, write_deadline(state, deadline)).await {
         return None;
     }

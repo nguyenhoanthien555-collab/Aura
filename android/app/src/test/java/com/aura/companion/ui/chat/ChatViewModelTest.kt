@@ -308,21 +308,15 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `a stream that opens but says nothing still falls back`() {
-
-        // Worse than a refusal: the handshake succeeds, so nothing failed -
-        // the socket simply closes with no frames. Keying the fallback on
-        // "no text arrived" rather than "the socket errored" is what covers
-        // this.
-        streamRoute = { streaming { socket -> socket.close(1000, null) } }
-        chatRoute = { chatOk("Still here.") }
+    fun `a stream that closes after receiving a turn preserves the failed message without REST replay`() {
+        streamRoute = { streaming { } }
 
         val viewModel = send(viewModel(), "hello")
 
-        val state = await(viewModel, "the REST reply") { settled(it) }
+        val state = await(viewModel, "the interrupted turn") { !it.isSending && it.error != null }
 
-        assertEquals("Still here.", aura(state).single().text)
-        assertFalse(state.isSending)
+        assertTrue(state.messages.single().failed)
+        assertEquals(0, chatRequests())
     }
 
     // ------------------------------------------------------------------

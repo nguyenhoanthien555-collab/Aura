@@ -216,7 +216,7 @@ fun settingsAccess(
         // A subsystem switched off server-side, which the settings route does
         // not do - but a 503 carrying Aura's own marker is still Aura saying
         // "not now" rather than "not here".
-        is AuraError.Unavailable -> SettingsAccess.ServerError
+        is AuraError.Unavailable, is AuraError.Provider -> SettingsAccess.ServerError
         is AuraError.NotConfigured -> SettingsAccess.NotConnected
         is AuraError.Unknown -> SettingsAccess.Unexplained
     }

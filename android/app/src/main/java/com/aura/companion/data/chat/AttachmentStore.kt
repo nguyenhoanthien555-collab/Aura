@@ -47,6 +47,7 @@ class AttachmentStore(
         width: Int = 0,
         height: Int = 0,
         store: ConversationStore? = null,
+        destinationKey: String? = null,
     ): LocalAttachmentRecord {
         val convDir = File(attachmentsRoot, sanitizeId(conversationId)).apply { mkdirs() }
         val id = UUID.randomUUID().toString()
@@ -70,6 +71,7 @@ class AttachmentStore(
             height = height,
             sizeBytes = fullFile.length(),
             status = LocalAttachmentRecord.STATUS_LOCAL,
+            destinationKey = destinationKey,
         )
         store?.saveAttachment(record)
         return record
@@ -84,6 +86,7 @@ class AttachmentStore(
         messageId: String?,
         base64Jpeg: String,
         store: ConversationStore? = null,
+        destinationKey: String? = null,
     ): LocalAttachmentRecord? {
         if (base64Jpeg.isBlank()) return null
         val bytes = decodeBase64Bytes(base64Jpeg) ?: return null
@@ -94,6 +97,7 @@ class AttachmentStore(
                 fullJpegBytes = bytes,
                 thumbnailJpegBytes = null,
                 store = store,
+                destinationKey = destinationKey,
             )
         }.getOrNull()
     }
@@ -144,10 +148,17 @@ class AttachmentStore(
         userText: String,
         conversationId: String,
         store: ConversationStore,
+        destinationKey: String,
     ): LocalAttachmentRecord? {
         if (!isFollowUpImageReference(userText)) return null
+        val activeUserMessages = store.readMessages(conversationId)
+            .filter { it.author == Author.USER && !it.failed }
+            .mapTo(hashSetOf()) { it.id }
         val attachments = store.listAttachments(conversationId)
-            .filter { it.status != LocalAttachmentRecord.STATUS_DELETED }
+            .filter {
+                it.status != LocalAttachmentRecord.STATUS_DELETED && it.destinationKey == destinationKey &&
+                    it.messageId in activeUserMessages
+            }
             .sortedByDescending { it.createdAt }
         return attachments.firstOrNull { existsOnDisk(it) }
     }

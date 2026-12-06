@@ -40,6 +40,7 @@ class FakeSettings(
     chatgptSessionToken: String = "",
     directOpenAiApiKey: String = "",
     directOpenAiModel: String = SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL,
+    allowChatGptWebFallback: Boolean = false,
 ) : DeviceSettings {
 
     private val _settings = MutableStateFlow(
@@ -56,6 +57,7 @@ class FakeSettings(
             chatgptSessionToken = chatgptSessionToken,
             directOpenAiApiKey = directOpenAiApiKey,
             directOpenAiModel = directOpenAiModel,
+            allowChatGptWebFallback = allowChatGptWebFallback,
         )
     )
 
@@ -105,6 +107,10 @@ class FakeSettings(
 
     override fun setChatgptSessionToken(token: String) {
         current = current.copy(chatgptSessionToken = token)
+    }
+
+    override fun setAllowChatGptWebFallback(enabled: Boolean) {
+        current = current.copy(allowChatGptWebFallback = enabled)
     }
 
     override fun setDirectOpenAiApiKey(apiKey: String) {

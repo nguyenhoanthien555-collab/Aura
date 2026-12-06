@@ -58,9 +58,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.aura.companion.AuraApplication
+import com.aura.companion.data.AuraError
+import com.aura.companion.data.AuraResult
 import com.aura.companion.data.chat.Author
+import com.aura.companion.data.chat.ChatTurn
 import com.aura.companion.data.chat.ModeCapabilities
 import com.aura.companion.data.chat.StoredMessage
+import com.aura.companion.data.local.TurnLatencyMetrics
+import com.aura.companion.data.local.TurnLatencyStage
 import com.aura.companion.data.remote.StreamEvent
 import com.aura.companion.ui.components.YunaCrystalCrest
 import com.aura.companion.ui.theme.AuraIcons
@@ -70,7 +75,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Foreground full-duplex voice call with Yuna (Plan UX-12, F3-05, F3-07, §21.5).
@@ -87,6 +94,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
 
     private lateinit var voice: AuraVoiceManager
     private var turn: Job? = null
+    private var activeVoiceTurnId: String? = null
     private var rearm: Job? = null
     private var consentTimeout: Job? = null
     private var pendingConsent by mutableStateOf<StreamEvent.ToolConsentRequest?>(null)
@@ -95,10 +103,15 @@ class LiveDuplexCallActivity : ComponentActivity() {
     private var active by mutableStateOf(false)
     private var awaitingWake by mutableStateOf(false)
     private var isThinking by mutableStateOf(false)
+    private var mindSupported by mutableStateOf(false)
+    private var killSwitchActive by mutableStateOf(false)
+    private var killSwitchPending by mutableStateOf(false)
     private var status by mutableStateOf("Sẵn sàng trò chuyện")
     private var livePartial by mutableStateOf("")
     private var liveAssistantStreaming by mutableStateOf("")
     private val callEntries = mutableStateListOf<CallEntry>()
+    private val pendingPlaybackTiming = AtomicReference<Pair<String, Long>?>(null)
+    private var playbackMode = "cloud"
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -120,12 +133,17 @@ class LiveDuplexCallActivity : ComponentActivity() {
         )
         voice.onSpeechStartedListener = {
             if (!previewingConsent) {
-                voice.stopSpeaking()
+                stopSpeechForBargeIn()
                 if (pendingConsent == null) {
                     turn?.cancel()
                     isThinking = false
                 }
                 status = "Yuna đang nghe..."
+            }
+        }
+        voice.onPlaybackStartedListener = {
+            pendingPlaybackTiming.getAndSet(null)?.let { (mode, speechEnded) ->
+                TurnLatencyMetrics.local.record(mode, TurnLatencyStage.SPEECH_TO_PLAYBACK, System.nanoTime() - speechEnded)
             }
         }
         voice.onSpeechDoneListener = {
@@ -134,6 +152,18 @@ class LiveDuplexCallActivity : ComponentActivity() {
                 scheduleListen(500)
             } else if (active && !isThinking && pendingConsent == null) {
                 scheduleListen(400)
+            }
+        }
+
+        if (!container.settings.current.isStandalone && container.settings.current.isConfigured) {
+            lifecycleScope.launch {
+                when (val mind = container.repository.mindState()) {
+                    is AuraResult.Ok -> {
+                        mindSupported = true
+                        killSwitchActive = mind.value.killSwitch.active
+                    }
+                    else -> mindSupported = false
+                }
             }
         }
 
@@ -158,6 +188,10 @@ class LiveDuplexCallActivity : ComponentActivity() {
                     liveAssistantStreaming = liveAssistantStreaming,
                     entries = callEntries,
                     pendingConsent = pendingConsent,
+                    showKillSwitch = mindSupported,
+                    killSwitchActive = killSwitchActive,
+                    killSwitchPending = killSwitchPending,
+                    onToggleKillSwitch = ::toggleEmergencyKillSwitch,
                     onPrimaryAction = {
                         if (pendingConsent != null) {
                             voice.stopSpeaking()
@@ -165,7 +199,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
                             scheduleListen(500)
                         } else if (speaking) {
                             // Explicit one-tap barge-in
-                            voice.stopSpeaking()
+                            stopSpeechForBargeIn()
                             turn?.cancel()
                             isThinking = false
                             active = true
@@ -203,6 +237,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
         if (pendingConsent != null && previewingConsent) return
         livePartial = ""
         status = if (awaitingWake) "Đang chờ “Aura ơi” trên thiết bị..." else "Yuna đang nghe..."
+        var speechEnded: Long? = null
         voice.startListening(
             onResult = { text ->
                 livePartial = ""
@@ -217,7 +252,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
                     }
                     return@startListening
                 }
-                if (awaitingWake) {
+                val commandText = if (awaitingWake) {
                     val command = WakePhrase.command(text)
                     if (command == null) {
                         scheduleListen(400)
@@ -228,13 +263,14 @@ class LiveDuplexCallActivity : ComponentActivity() {
                         scheduleListen(300)
                         return@startListening
                     }
-                }
-                if (AuraVoiceManager.isExitPhrase(text)) {
+                    command
+                } else text
+                if (AuraVoiceManager.isExitPhrase(commandText)) {
                     stopCall()
                     finish()
                     return@startListening
                 }
-                handleSpokenTurn(text)
+                handleSpokenTurn(commandText, speechEnded)
             },
             onPartialResult = { partial ->
                 if (active && !previewingConsent) {
@@ -252,24 +288,36 @@ class LiveDuplexCallActivity : ComponentActivity() {
                 }
             },
             onDeviceOnly = awaitingWake,
+            onSpeechEnded = { speechEnded = it },
         )
     }
 
-    private fun handleSpokenTurn(spokenText: String) {
+    private fun stopSpeechForBargeIn() {
+        val started = System.nanoTime()
+        val wasSpeaking = voice.isSpeaking.value
+        pendingPlaybackTiming.set(null)
+        voice.stopSpeaking()
+        if (wasSpeaking) TurnLatencyMetrics.local.record(playbackMode, TurnLatencyStage.BARGE_IN_STOP, System.nanoTime() - started)
+    }
+
+    private fun handleSpokenTurn(spokenText: String, speechEnded: Long?) {
         val container = (application as AuraApplication).container
+        val destination = container.repository.captureChatDestination()
         val store = container.conversationStore
+        val conversation = destination.conversation ?: store.currentConversation()
         val userMsgId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
 
-        // Persist user spoken turn into unified ConversationStore (Plan F3-07)
-        appendToConversationStore(
+        val savedUserMessage = store.appendMessage(
+            conversation.id,
+            conversation.activeBranchId,
             StoredMessage(
                 id = userMsgId,
                 text = spokenText,
                 author = Author.USER,
                 timestamp = now,
                 failed = false,
-            )
+            ),
         )
         callEntries.add(CallEntry(fromUser = true, text = spokenText))
 
@@ -277,16 +325,19 @@ class LiveDuplexCallActivity : ComponentActivity() {
         liveAssistantStreaming = ""
         status = "Yuna đang suy nghĩ..."
 
-        turn?.cancel()
         val turnToken = UUID.randomUUID().toString()
+        activeVoiceTurnId = turnToken
+        turn?.cancel()
+        val request = ChatTurn(destination, spokenText, JsonObject(emptyMap()), requestId = turnToken, messageId = userMsgId)
+        playbackMode = destination.capabilities.modeId
         turn = lifecycleScope.launch {
             var reply = ""
             val segmenter = SpeechSegmenter()
             var streamedSentenceCount = 0
             try {
-                container.repository.stream(spokenText).collect { event ->
+                container.repository.stream(request).collect { event ->
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if (!active) return@collect
+                    if (!active || activeVoiceTurnId != turnToken) return@collect
                     when (event) {
                         is StreamEvent.Chunk -> {
                             reply += event.text
@@ -294,6 +345,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
                             val ready = segmenter.pushDelta(event.text)
                             for (sentence in ready) {
                                 if (streamedSentenceCount == 0) {
+                                    speechEnded?.let { pendingPlaybackTiming.set(playbackMode to it) }
                                     status = "Yuna đang nói — bạn có thể ngắt lời"
                                 }
                                 runCatching { voice.enqueueSentence(sentence, turnToken) }
@@ -316,6 +368,8 @@ class LiveDuplexCallActivity : ComponentActivity() {
                             runCatching { voice.speak(event.toolDescription) }
                         }
 
+                        is StreamEvent.ProviderChanged -> playbackMode = event.modeId
+
                         is StreamEvent.Complete -> {
                             clearConsent()
                             isThinking = false
@@ -323,21 +377,27 @@ class LiveDuplexCallActivity : ComponentActivity() {
                             liveAssistantStreaming = ""
                             if (finalText.isNotBlank()) {
                                 callEntries.add(CallEntry(fromUser = false, text = finalText))
-                                appendToConversationStore(
-                                    StoredMessage(
-                                        id = UUID.randomUUID().toString(),
-                                        text = finalText,
-                                        author = Author.AURA,
-                                        timestamp = System.currentTimeMillis(),
-                                        failed = false,
+                                if (savedUserMessage) {
+                                    store.appendMessage(
+                                        conversation.id,
+                                        conversation.activeBranchId,
+                                        StoredMessage(
+                                            id = UUID.randomUUID().toString(),
+                                            text = finalText,
+                                            author = Author.AURA,
+                                            timestamp = System.currentTimeMillis(),
+                                            failed = false,
+                                        ),
+                                        requiredMessageId = userMsgId,
                                     )
-                                )
+                                }
                                 status = "Yuna đang nói — bạn có thể ngắt lời"
                                 if (streamedSentenceCount > 0) {
                                     segmenter.flush().forEach { tail ->
                                         runCatching { voice.enqueueSentence(tail, turnToken) }
                                     }
                                 } else {
+                                    speechEnded?.let { pendingPlaybackTiming.set(playbackMode to it) }
                                     runCatching { voice.speak(finalText) }
                                 }
                             } else {
@@ -347,6 +407,7 @@ class LiveDuplexCallActivity : ComponentActivity() {
                         }
 
                         is StreamEvent.Failed -> {
+                            pendingPlaybackTiming.set(null)
                             clearConsent()
                             isThinking = false
                             liveAssistantStreaming = ""
@@ -358,23 +419,20 @@ class LiveDuplexCallActivity : ComponentActivity() {
                     }
                 }
             } catch (error: kotlinx.coroutines.CancellationException) {
-                isThinking = false
-                liveAssistantStreaming = ""
+                if (activeVoiceTurnId == turnToken) {
+                    isThinking = false
+                    liveAssistantStreaming = ""
+                }
                 throw error
             } catch (_: Exception) {
+                if (activeVoiceTurnId != turnToken) return@launch
                 clearConsent()
                 isThinking = false
                 liveAssistantStreaming = ""
                 status = "Cuộc gọi bị gián đoạn. Yuna không tự gửi lại yêu cầu."
+            } finally {
+                if (activeVoiceTurnId == turnToken) activeVoiceTurnId = null
             }
-        }
-    }
-
-    private fun appendToConversationStore(message: StoredMessage) {
-        val store = (application as AuraApplication).container.conversationStore
-        runCatching {
-            val existing = store.read().messages
-            store.write(existing + message)
         }
     }
 
@@ -386,8 +444,43 @@ class LiveDuplexCallActivity : ComponentActivity() {
         }
     }
 
+    private fun toggleEmergencyKillSwitch() {
+        if (killSwitchPending) return
+        val nextActive = !killSwitchActive
+        if (nextActive) {
+            stopSpeechForBargeIn()
+            turn?.cancel()
+            isThinking = false
+        }
+        killSwitchPending = true
+        val container = (application as AuraApplication).container
+        lifecycleScope.launch {
+            val reason = if (nextActive) "live_call_emergency_stop" else "live_call_resume"
+            when (val res = container.repository.setKillSwitch(active = nextActive, reason = reason)) {
+                is AuraResult.Ok -> {
+                    killSwitchActive = res.value.killSwitch.active
+                    status = if (killSwitchActive) {
+                        "Đã tạm dừng tự chủ khẩn cấp (Kill-Switch)"
+                    } else {
+                        "Đã mở lại tự chủ cho Yuna"
+                    }
+                }
+                is AuraResult.Failed -> {
+                    if (res.error == AuraError.NotSupported) {
+                        mindSupported = false
+                    } else {
+                        status = res.error.userMessage
+                    }
+                }
+            }
+            killSwitchPending = false
+        }
+    }
+
     private fun stopCall() {
         active = false
+        activeVoiceTurnId = null
+        pendingPlaybackTiming.set(null)
         isThinking = false
         livePartial = ""
         liveAssistantStreaming = ""
@@ -445,6 +538,10 @@ class LiveDuplexCallActivity : ComponentActivity() {
         liveAssistantStreaming: String,
         entries: List<CallEntry>,
         pendingConsent: StreamEvent.ToolConsentRequest?,
+        showKillSwitch: Boolean,
+        killSwitchActive: Boolean,
+        killSwitchPending: Boolean,
+        onToggleKillSwitch: () -> Unit,
         onPrimaryAction: () -> Unit,
         onToggleWakeListen: () -> Unit,
         onDecideConsent: (Boolean) -> Unit,
@@ -502,18 +599,73 @@ class LiveDuplexCallActivity : ComponentActivity() {
                     )
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        color = if (killSwitchActive) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                        },
                         modifier = Modifier.padding(top = 4.dp),
                     ) {
                         Text(
-                            text = modeName,
+                            text = if (killSwitchActive) "$modeName · Đã ngắt tự chủ" else modeName,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (killSwitchActive) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
                 }
-                Spacer(Modifier.size(48.dp))
+                if (showKillSwitch) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (killSwitchActive) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.80f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (killSwitchActive) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                            },
+                        ),
+                        enabled = !killSwitchPending,
+                        onClick = onToggleKillSwitch,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (killSwitchActive) AuraIcons.Refresh else AuraIcons.Stop,
+                                contentDescription = if (killSwitchActive) "Mở lại tự chủ" else "Ngắt khẩn cấp",
+                                tint = if (killSwitchActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (killSwitchActive) "Mở lại" else "Ngắt AI",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (killSwitchActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.size(48.dp))
+                }
             }
 
             Spacer(Modifier.height(14.dp))

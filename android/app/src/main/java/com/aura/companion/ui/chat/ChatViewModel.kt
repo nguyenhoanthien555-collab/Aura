@@ -10,9 +10,13 @@ import com.aura.companion.accessibility.IntentRouter
 import com.aura.companion.data.AuraError
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.AuraResult
+import com.aura.companion.data.ProviderIssue
 import com.aura.companion.data.chat.ConversationStore
+import com.aura.companion.data.chat.ChatDestination
+import com.aura.companion.data.chat.ChatTurn
 import com.aura.companion.data.chat.ConversationSummary
 import com.aura.companion.data.chat.DeleteConversationScope
+import com.aura.companion.data.chat.ImageInputSupport
 import com.aura.companion.data.chat.LocalMemoryItem
 import com.aura.companion.data.chat.LocalMemorySyncState
 import com.aura.companion.data.chat.MemoryCommandParser
@@ -22,6 +26,8 @@ import com.aura.companion.data.chat.ModeCapabilities
 import com.aura.companion.data.chat.Transcript
 import com.aura.companion.data.chat.WorkingSummaryBuilder
 import com.aura.companion.data.local.DeviceTelemetryProbe
+import com.aura.companion.data.local.TurnLatencyMetrics
+import com.aura.companion.data.local.TurnLatencyStage
 import com.aura.companion.data.remote.ChatGPTWebClient
 import com.aura.companion.data.remote.ChatGPTWebViewBridge
 import com.aura.companion.data.remote.GeminiWebViewBridge
@@ -140,12 +146,21 @@ class ChatViewModel(
         ChatGPTWebClient.cancelCurrentCall()
         _state.update { current ->
             val hadStreaming = current.messages.any { it.streaming }
+            val unansweredImage = current.messages.lastOrNull()?.takeIf {
+                current.isSending && !hadStreaming && it.author == ChatMessage.Author.USER &&
+                    (it.attachmentId != null || it.imageBitmap != null)
+            }
             current.copy(
                 messages = current.messages.map {
-                    if (it.streaming) it.copy(streaming = false, interrupted = true) else it
+                    when {
+                        it.streaming -> it.copy(streaming = false, interrupted = true)
+                        it.id == unansweredImage?.id -> it.copy(failed = true)
+                        else -> it
+                    }
                 },
                 isSending = false,
-                turnPhase = if (hadStreaming) TurnPhase.CANCELLED else TurnPhase.IDLE,
+                turnPhase = if (hadStreaming || unansweredImage != null) TurnPhase.CANCELLED else TurnPhase.IDLE,
+                turnDestinationLabel = null,
                 isAgentRunning = false,
                 isHandsFreeMode = false,
                 agentStatusText = "",
@@ -1083,20 +1098,23 @@ class ChatViewModel(
         }
     }
 
-    fun send() {
+    fun send() = send(retrying = null)
 
+    private fun send(retrying: ChatMessage?, branchPrefix: List<ChatMessage>? = null) {
+        val sendStartedNanos = System.nanoTime()
         val text = _state.value.draft.trim()
         val attachedImageB64 = _state.value.attachedImageBase64
         val attachedImageBmp = _state.value.attachedImageBitmap
 
         if ((text.isEmpty() && attachedImageB64 == null) || _state.value.isSending) return
 
-        if (!settings.current.isConfigured) {
+        val destination = repository.captureChatDestination()
+        if (!destination.settings.isConfigured) {
             _state.update { it.copy(error = AuraError.NotConfigured) }
             return
         }
 
-        if (!settings.current.isOnDevice && !isOnline()) {
+        if (!destination.settings.isOnDevice && !isOnline()) {
             _state.update {
                 it.copy(
                     error = AuraError.Offline,
@@ -1108,7 +1126,7 @@ class ChatViewModel(
 
         // Capability gate for image attachments BEFORE sending (Plan F4-03 / I04):
         // Never silently strip an image; preserve BOTH draft and attachment so the user can switch mode.
-        val caps = repository.capabilities()
+        val caps = destination.capabilities
         if (attachedImageB64 != null && !caps.supportsImageInput) {
             _state.update {
                 it.copy(
@@ -1124,17 +1142,26 @@ class ChatViewModel(
 
         val messageText = if (text.isNotBlank()) text else "Phân tích và cho tôi biết về hình ảnh này."
 
-        val outgoingId = UUID.randomUUID().toString()
+        val outgoingId = retrying?.id ?: UUID.randomUUID().toString()
         val activeConvId = _state.value.activeConversationId
-        val savedAttachment = if (attachedImageB64 != null && activeConvId.isNotBlank()) {
+        if (destination.conversation != null && destination.conversation.id != activeConvId) {
+            _state.update { it.copy(error = AuraError.Unavailable("Cuộc trò chuyện vừa thay đổi. Hãy kiểm tra tin nhắn trước khi gửi.")) }
+            return
+        }
+        val savedAttachmentId = retrying?.attachmentId ?: if (attachedImageB64 != null && activeConvId.isNotBlank()) {
             attachmentStore?.saveBase64Image(
                 conversationId = activeConvId,
                 messageId = outgoingId,
                 base64Jpeg = attachedImageB64,
                 store = conversationStore,
-            )
+                destinationKey = destination.attachmentDestination,
+            )?.id
         } else {
             null
+        }
+        if (attachedImageB64 != null && attachmentStore != null && activeConvId.isNotBlank() && savedAttachmentId == null) {
+            _state.update { it.copy(error = AuraError.Unavailable("Không thể lưu ảnh đính kèm. Vui lòng kiểm tra bộ nhớ trên máy và thử lại.")) }
+            return
         }
 
         val outgoing = ChatMessage(
@@ -1142,21 +1169,29 @@ class ChatViewModel(
             text = messageText,
             author = ChatMessage.Author.USER,
             imageBitmap = attachedImageBmp,
-            attachmentId = savedAttachment?.id,
+            attachmentId = savedAttachmentId,
         )
 
         val turnToken = UUID.randomUUID().toString()
         activeTurnToken = turnToken
-        conversationStore?.updateLastMode(activeConvId, settings.current.intelligenceMode)
+        if (branchPrefix != null) {
+            conversationStore?.invalidateWorkingSummary(activeConvId)
+            conversationStore?.write(branchPrefix.map { it.stored() })
+            kept = branchPrefix
+        }
+        conversationStore?.updateLastMode(activeConvId, caps.modeId)
 
         _state.update {
+            val previous = branchPrefix ?: if (retrying == null) it.messages else it.messages.filterNot { item -> item.id == retrying.id }
             it.copy(
-                messages = it.messages + outgoing,
+                messages = previous + outgoing,
                 draft = "",
                 attachedImageBase64 = null,
                 attachedImageBitmap = null,
                 isSending = true,
-                turnPhase = TurnPhase.PREPARING,
+                turnPhase = if (attachedImageB64 != null) TurnPhase.UPLOADING_IMAGE else TurnPhase.PREPARING,
+                turnDestinationLabel = caps.dataDestinationLabel,
+                activeLocalAction = if (branchPrefix != null) null else it.activeLocalAction,
                 error = null,
                 highlightedMessageId = null,
             )
@@ -1213,7 +1248,7 @@ class ChatViewModel(
             // a server round-trip, so it happens here rather than in
             // `send` itself, which is not suspending.
             if (attachedImageB64 == null) {
-                val deviceAction = wantsDeviceAction(messageText, outgoing.id)
+                val deviceAction = wantsDeviceAction(messageText, outgoing.id, destination)
                     ?: return@launch
                 if (deviceAction && startAgentTask(messageText)) return@launch
             }
@@ -1226,28 +1261,27 @@ class ChatViewModel(
             }
 
             // Follow-up image reference within active conversation/branch (Plan F4-05 / I06):
-            // Attach ONLY the latest valid attachment when user explicitly refers back to it on a vision mode.
-            val effectiveImageB64 = attachedImageB64 ?: run {
-                val store = conversationStore
-                val attStore = attachmentStore
-                if (caps.supportsImageInput && store != null && attStore != null && activeConvId.isNotBlank()) {
-                    val ref = attStore.resolveFollowUpAttachment(messageText, activeConvId, store)
-                    val b64 = ref?.let { attStore.readAttachmentBase64(it) }
-                    if (b64 != null) {
-                        showInfoNotice("Đã tham chiếu lại ảnh gần nhất trong cuộc trò chuyện này.")
-                    }
-                    b64
-                } else {
-                    null
-                }
+            // Web composers use their own thread context. Their uploads require an explicit attachment or retry.
+            val store = conversationStore
+            val attStore = attachmentStore
+            val allowsLocalImageRecall = caps.imageInput == ImageInputSupport.SUPPORTED
+            val reference = if (attachedImageB64 == null && allowsLocalImageRecall && store != null && attStore != null) {
+                attStore.resolveFollowUpAttachment(messageText, activeConvId, store, destination.attachmentDestination)
+            } else {
+                null
             }
+            val referredImage = reference?.let { attStore?.readAttachmentBase64(it) }
+            if (referredImage != null) showInfoNotice("Đã tham chiếu lại ảnh gần nhất trong cuộc trò chuyện này.")
 
             // The phone knows which app is in front of the owner; the
             // server does not unless this message says so. Built once per
             // turn and used by whichever transport answers.
-            val context = conversationContext(effectiveImageB64)
-
-            val streamed = streamReply(messageText, slowNotice, outgoing.id, context)
+            val turn = ChatTurn(
+                destination, messageText, conversationContext(attachedImageB64 ?: referredImage),
+                requestId = turnToken, messageId = outgoing.id,
+                attachmentId = savedAttachmentId ?: reference?.id?.takeIf { referredImage != null },
+            )
+            val streamed = streamReply(turn, slowNotice, outgoing.id, sendStartedNanos)
 
             // Falling back rather than reporting a failure: a proxy that
             // will not carry a WebSocket is a deployment property, not
@@ -1256,7 +1290,7 @@ class ChatViewModel(
             // continues and the only visible difference is that the reply
             // arrives whole instead of growing.
             if (!streamed) {
-                sendOverRest(outgoing.id, messageText, slowNotice, context)
+                sendOverRest(outgoing.id, turn, slowNotice, sendStartedNanos)
             }
         }
     }
@@ -1338,15 +1372,15 @@ class ChatViewModel(
      * server the loop is about to need would fail later and less
      * clearly.
      */
-    private suspend fun wantsDeviceAction(text: String, outgoingId: String): Boolean? {
+    private suspend fun wantsDeviceAction(text: String, outgoingId: String, destination: ChatDestination): Boolean? {
 
-        if (settings.current.isStandalone) return false
+        if (destination.settings.isStandalone) return false
         if (!BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION || !AuraAccessibilityService.isEnabled()) return false
 
         // When using ChatGPT Web Phone Egress Tunnel, tool actions are executed inline during conversation streaming
-        if (settings.current.chatgptSessionToken.isNotBlank()) return false
+        if (destination.settings.allowChatGptWebFallback && destination.settings.chatgptSessionToken.isNotBlank()) return false
 
-        return when (val result = repository.send(text, IntentRouter.PROBE_CONTEXT)) {
+        return when (val result = repository.send(ChatTurn(destination, text, IntentRouter.PROBE_CONTEXT))) {
             is AuraResult.Ok -> IntentRouter.isAction(result.value.reply)
             is AuraResult.Failed -> {
                 if (result.error is AuraError.RateLimited || result.error is AuraError.Unauthorized) {
@@ -1401,31 +1435,62 @@ class ChatViewModel(
      * user two answers.
      */
     private suspend fun streamReply(
-        message: String,
+        turn: ChatTurn,
         slowNotice: Job,
         outgoingId: String,
-        context: JsonObject = JsonObject(emptyMap()),
+        sendStartedNanos: Long,
     ): Boolean {
 
         val messageId = UUID.randomUUID().toString()
         val turnToken = activeTurnToken
-        val startMs = System.nanoTime()
         var reply = ""
         var reacted = false
         var completedCleanly = false
-        var failure: AuraError? = null
+        var failure: StreamEvent.Failed? = null
         val speechSegmenter = com.aura.companion.voice.SpeechSegmenter()
         var streamedSentenceCount = 0
         val speechTurnKey = turnToken ?: messageId
 
-        repository.stream(message, context).collect { event ->
+        val sentVia = turn.destination.capabilities
+        var timingMode = sentVia.modeId
+        var uploadMeasured = false
+        var firstContentMeasured = false
+        val hasImage = turn.image != null
+        fun measure(stage: TurnLatencyStage): Long {
+            val elapsed = System.nanoTime() - sendStartedNanos
+            TurnLatencyMetrics.local.record(timingMode, stage, elapsed)
+            return elapsed / 1_000_000L
+        }
+        fun uploadReady() {
+            if (!uploadMeasured) {
+                measure(TurnLatencyStage.IMAGE_READY)
+                uploadMeasured = true
+            }
+            _state.update { it.copy(turnPhase = TurnPhase.WAITING_FIRST_CONTENT) }
+        }
+        if (hasImage) {
+            _state.update { it.copy(turnPhase = TurnPhase.UPLOADING_IMAGE) }
+        }
+        repository.stream(turn).collect { event ->
             if (turnToken != null && activeTurnToken != turnToken) return@collect
 
             when (event) {
 
                 is StreamEvent.Started -> {
                     slowNotice.cancel()
-                    _state.update { it.copy(turnPhase = TurnPhase.WAITING_FIRST_CONTENT) }
+                    if (hasImage && sentVia.requiresServer) {
+                        uploadReady()
+                    } else if (!hasImage) {
+                        _state.update { it.copy(turnPhase = TurnPhase.WAITING_FIRST_CONTENT) }
+                    }
+                }
+
+                StreamEvent.AttachmentReady -> uploadReady()
+
+                is StreamEvent.ProviderChanged -> {
+                    timingMode = event.modeId
+                    val target = ModeCapabilities.resolve(turn.destination.settings.copy(intelligenceMode = event.modeId))
+                    _state.update { it.copy(turnDestinationLabel = target.dataDestinationLabel) }
                 }
 
                 is StreamEvent.Reaction -> {
@@ -1478,7 +1543,10 @@ class ChatViewModel(
                                 streamedSentenceCount++
                             }
                         }
-                        val ttftMs = if (first) ((System.nanoTime() - startMs) / 1_000_000L).coerceAtLeast(1L) else null
+                        val ttftMs = if (firstContentMeasured) null else {
+                            firstContentMeasured = true
+                            measure(TurnLatencyStage.FIRST_CONTENT)
+                        }
                         _state.update { current ->
                             current.copy(
                                 turnPhase = TurnPhase.STREAMING,
@@ -1514,6 +1582,8 @@ class ChatViewModel(
 
                 is StreamEvent.Complete -> {
                     completedCleanly = true
+                    if (!firstContentMeasured && !event.text.isNullOrBlank()) measure(TurnLatencyStage.FIRST_CONTENT)
+                    measure(TurnLatencyStage.COMPLETED)
                     val isVerified = event.verifier?.let { v ->
                         val dec = (v["decision"] as? JsonPrimitive)?.content
                         dec == "pass" || dec == "repair"
@@ -1571,29 +1641,30 @@ class ChatViewModel(
                 }
 
                 is StreamEvent.Failed -> {
-                    failure = event.error
+                    failure = event
                 }
             }
         }
 
         slowNotice.cancel()
+        if (turnToken != activeTurnToken) return true
 
         // Nothing arrived and no reaction was processed: let the caller try the REST path only for server-backed cloud mode.
         if (!completedCleanly && reply.isEmpty() && !reacted) {
-            if (failure is AuraError.RateLimited || (settings.current.isStandalone && failure != null)) {
-                _state.update { current ->
-                    current.copy(
-                        messages = current.messages.map {
-                            if (it.id == outgoingId) it.copy(failed = true) else it
-                        },
-                        isSending = false,
-                        error = failure,
-                    )
-                }
-                scheduleErrorAutoDismiss()
-                return true
+            if (sentVia.requiresServer && failure?.canRetryAsRest == true) return false
+            val error = failure?.error ?: AuraError.Provider(sentVia.modeId, ProviderIssue.INTERRUPTED)
+            _state.update { current ->
+                current.copy(
+                    messages = current.messages.map { if (it.id == outgoingId) it.copy(failed = true) else it },
+                    isSending = false,
+                    turnPhase = TurnPhase.FAILED,
+                    error = error,
+                )
             }
-            return false
+            if (error is AuraError.RateLimited || (error as? AuraError.Provider)?.issue == ProviderIssue.RATE_LIMIT) {
+                scheduleErrorAutoDismiss()
+            }
+            return true
         }
 
         // Text arrived, so this turn is streaming's to finish. Settle the
@@ -1605,7 +1676,7 @@ class ChatViewModel(
         // Any failure after the first chunk is reported, not retried.
         // Re-asking would put the same question to the model twice and show
         // the user two answers to it.
-        val error = failure
+        val error = failure?.error
         val interrupted = !completedCleanly && (error != null || reply.isNotEmpty())
 
         _state.update { current ->
@@ -1634,15 +1705,21 @@ class ChatViewModel(
 
     private suspend fun sendOverRest(
         outgoingId: String,
-        text: String,
+        turn: ChatTurn,
         slowNotice: Job,
-        context: JsonObject = JsonObject(emptyMap()),
+        sendStartedNanos: Long,
     ) {
-
-        when (val result = repository.send(text, context)) {
+        val token = activeTurnToken
+        val result = repository.send(turn)
+        if (token != activeTurnToken) return
+        when (result) {
 
             is AuraResult.Ok -> {
                 slowNotice.cancel()
+                val elapsed = System.nanoTime() - sendStartedNanos
+                val mode = turn.destination.capabilities.modeId
+                if (result.value.reply.isNotBlank()) TurnLatencyMetrics.local.record(mode, TurnLatencyStage.FIRST_CONTENT, elapsed)
+                TurnLatencyMetrics.local.record(mode, TurnLatencyStage.COMPLETED, elapsed)
                 if (_state.value.isTtsEnabled && result.value.reply.isNotBlank()) {
                     voiceManager?.speak(result.value.reply)
                 }
@@ -1654,6 +1731,7 @@ class ChatViewModel(
                             author = ChatMessage.Author.AURA,
                         ),
                         isSending = false,
+                        turnPhase = TurnPhase.COMPLETED,
                         connection = ConnectionState.Connected(
                             (current.connection as? ConnectionState.Connected)
                                 ?.provider ?: "aura"
@@ -1675,6 +1753,7 @@ class ChatViewModel(
                             }
                         },
                         isSending = false,
+                        turnPhase = TurnPhase.FAILED,
                         error = result.error,
                         connection = ConnectionState.Unavailable(
                             result.error.userMessage
@@ -1692,19 +1771,33 @@ class ChatViewModel(
      * Retry a message that failed, without making the user retype it.
      */
     fun retry(messageId: String) {
-
+        if (_state.value.isSending) return
         val failed = _state.value.messages.firstOrNull {
-            it.id == messageId && it.failed
+            it.id == messageId && it.failed && it.author == ChatMessage.Author.USER
         } ?: return
+        if (restoreDraftForRetry(failed)) send(retrying = failed)
+    }
 
+    private fun restoreDraftForRetry(message: ChatMessage): Boolean {
+        val id = message.attachmentId
+        val record = id?.let { conversationStore?.getAttachment(it) }?.takeIf {
+            it.conversationId == _state.value.activeConversationId && it.messageId == message.id &&
+                it.status != com.aura.companion.data.chat.LocalAttachmentRecord.STATUS_DELETED
+        }
+        val base64 = record?.let { attachmentStore?.readAttachmentBase64(it) }
+        if (base64 == null && (id != null || message.imageBitmap != null)) {
+            _state.update { it.copy(error = AuraError.Unavailable("Ảnh đính kèm không còn trên máy. Vui lòng chọn lại ảnh trước khi gửi.")) }
+            return false
+        }
         _state.update { current ->
             current.copy(
-                messages = current.messages.filterNot { it.id == messageId },
-                draft = failed.text,
+                draft = message.text,
+                attachedImageBase64 = base64,
+                attachedImageBitmap = message.imageBitmap,
+                error = null,
             )
         }
-
-        send()
+        return true
     }
 
     /**
@@ -1735,14 +1828,13 @@ class ChatViewModel(
         val idx = list.indexOfFirst { it.id == messageId && it.author == ChatMessage.Author.AURA }
         if (idx <= 0) return
         val precedingUser = list.subList(0, idx).lastOrNull { it.author == ChatMessage.Author.USER } ?: return
+        if (!restoreDraftForRetry(precedingUser)) return
         _state.update {
             it.copy(
                 messages = list.filterNot { m -> m.id == messageId },
-                draft = precedingUser.text,
-                error = null,
             )
         }
-        send()
+        send(retrying = precedingUser.takeIf { it.attachmentId != null })
     }
 
     /**
@@ -1758,24 +1850,10 @@ class ChatViewModel(
         val list = _state.value.messages
         val idx = list.indexOfFirst { it.id == messageId && it.author == ChatMessage.Author.USER }
         if (idx < 0) return
-
-        val prefix = list.subList(0, idx)
-        val store = conversationStore
-        val activeConvId = _state.value.activeConversationId
-        if (store != null && activeConvId.isNotBlank()) {
-            store.invalidateWorkingSummary(activeConvId)
-            store.write(prefix.map { it.stored() })
+        val edited = list[idx].copy(text = cleaned)
+        if (restoreDraftForRetry(edited)) {
+            send(retrying = edited.takeIf { it.attachmentId != null }, branchPrefix = list.subList(0, idx))
         }
-        kept = prefix
-        _state.update {
-            it.copy(
-                messages = prefix,
-                draft = cleaned,
-                activeLocalAction = null,
-                error = null,
-            )
-        }
-        send()
     }
 
     /**
@@ -1789,24 +1867,10 @@ class ChatViewModel(
         if (idx <= 0) return
         val userIdx = list.subList(0, idx).indexOfLast { it.author == ChatMessage.Author.USER }
         if (userIdx < 0) return
-        val userPrompt = list[userIdx].text
-        val prefixBeforeUser = list.subList(0, userIdx)
-        val store = conversationStore
-        val activeConvId = _state.value.activeConversationId
-        if (store != null && activeConvId.isNotBlank()) {
-            store.invalidateWorkingSummary(activeConvId)
-            store.write(prefixBeforeUser.map { it.stored() })
+        val original = list[userIdx]
+        if (restoreDraftForRetry(original)) {
+            send(retrying = original.takeIf { it.attachmentId != null }, branchPrefix = list.subList(0, userIdx))
         }
-        kept = prefixBeforeUser
-        _state.update {
-            it.copy(
-                messages = prefixBeforeUser,
-                draft = userPrompt,
-                activeLocalAction = null,
-                error = null,
-            )
-        }
-        send()
     }
 
     /**

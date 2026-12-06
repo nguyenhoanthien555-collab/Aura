@@ -12,6 +12,7 @@ import com.aura.companion.data.settings.AuraSettings
 enum class TurnPhase {
     IDLE,
     PREPARING,
+    UPLOADING_IMAGE,
     WAITING_FIRST_CONTENT,
     STREAMING,
     COMPLETED,
@@ -34,6 +35,7 @@ data class ChatUiState(
     val connection: ConnectionState = ConnectionState.Unknown,
     val isSending: Boolean = false,
     val turnPhase: TurnPhase = TurnPhase.IDLE,
+    val turnDestinationLabel: String? = null,
     val isAgentRunning: Boolean = false,
     val agentStatusText: String = "",
     val isInitialScanning: Boolean = false,

@@ -39,6 +39,8 @@ interface DeviceSettings : SettingsProvider {
 
     fun setAllowCloudFallback(enabled: Boolean)
 
+    fun setAllowChatGptWebFallback(enabled: Boolean)
+
     fun setChatgptSessionToken(token: String)
 
     fun setDirectOpenAiApiKey(apiKey: String)

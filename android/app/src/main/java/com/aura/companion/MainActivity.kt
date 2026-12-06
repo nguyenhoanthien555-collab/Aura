@@ -215,6 +215,8 @@ class MainActivity : ComponentActivity() {
                             state = hubState,
                             onRefresh = hubViewModel::refresh,
                             onBack = back,
+                            onSelectAutonomyLevel = hubViewModel::setAutonomyLevel,
+                            onToggleKillSwitch = { active -> hubViewModel.setKillSwitchActive(active) },
                         )
                     }
 

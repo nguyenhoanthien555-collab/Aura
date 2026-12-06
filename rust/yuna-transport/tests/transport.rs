@@ -291,6 +291,37 @@ async fn websocket_replays_android_visible_frames_from_fastapi() {
 }
 
 #[tokio::test]
+async fn android_context_identifiers_are_preserved() {
+    let ids = json!({
+        "request_id": "turn-1", "conversation_id": "conversation-1", "client_msg_id": "message-1"
+    });
+    let input = json!({"message": "Chào Yuna", "context": ids});
+    let app = Transport::new(config(), Arc::new(FixtureProvider)).router();
+    let response = rest(app, input.to_string(), Some("Bearer fixture-token")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    for key in ["request_id", "conversation_id"] {
+        assert_eq!(body[key], ids[key]);
+    }
+
+    let server = Server::start(Transport::new(config(), Arc::new(FixtureProvider))).await;
+    let mut ws = server.socket().await;
+    send(&mut ws, input.to_string()).await;
+    let started = frame(&mut ws).await;
+    let _ = frame(&mut ws).await;
+    let _ = frame(&mut ws).await;
+    let complete = frame(&mut ws).await;
+    assert_eq!(started["type"], "started");
+    assert_eq!(complete["type"], "complete");
+    for key in ["request_id", "conversation_id", "client_msg_id"] {
+        assert_eq!(started[key], ids[key]);
+        assert_eq!(complete[key], ids[key]);
+    }
+    closes(&mut ws).await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn websocket_accepts_legacy_query_auth_and_rejects_wrong_headers() {
     let server = Server::start(Transport::new(
         config(),

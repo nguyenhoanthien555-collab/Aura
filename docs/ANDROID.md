@@ -82,12 +82,12 @@ The server generates a `session_id` on the first reply. The app echoes it on eve
 
 ### Build variants (`standard` vs `automation`)
 
-The Android app defines two `distribution` product flavors so you can ship a Google Play Protect / Play Store–clean build without breaking power-user accessibility workflows:
+The Android app defines two `distribution` flavors with different accessibility capabilities.
 
-- **`standard`** (Play Protect / Play Store Internal & Public Ready):
+- **`standard`** for distribution and everyday use.
   - Removes `ScreenObservationService` and `AuraAccessibilityService` from the merged manifest (`app/src/standard/AndroidManifest.xml`), sets `BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION = false`.
   - Omits `SEND_SMS`, `READ_SMS`, `MANAGE_EXTERNAL_STORAGE`, and `USE_EXACT_ALARM`; uses system Messages composer (`Intent.ACTION_SENDTO`) for SMS drafts and Storage Access Framework (`OpenDocument`) for local `.gguf` import.
-- **`automation`** (Personal device automation build):
+- **`automation`** for personal-device automation.
   - Keeps `ScreenObservationService` and `AuraAccessibilityService` enabled (`BuildConfig.ENABLE_ACCESSIBILITY_AUTOMATION = true`) while still omitting high-risk `SEND_SMS`/`READ_SMS`/`MANAGE_EXTERNAL_STORAGE` permissions.
 
 ```bash
@@ -106,7 +106,7 @@ adb install -r app/build/outputs/apk/standard/release/app-standard-release.apk
 
 ### Release APK & AAB
 
-`release` builds enable R8 shrinking/obfuscation (`isMinifyEnabled = true`, `isShrinkResources = true`), enforce HTTPS-only network policy (`cleartextTrafficPermitted="false"` except loopback), and sign automatically when `android/keystore.properties` (or Gradle/env properties) is present. See "Signing & Play Protect distribution" below.
+`release` builds enable R8 shrinking, enforce HTTPS except on loopback, and sign when the configured release key is available. See [Signing and distribution](#signing-and-distribution).
 
 ## Running the app
 
@@ -240,31 +240,25 @@ Tests cover (§21):
 
 > Instrumentation tests (Robolectric/AndroidJUnitRunner) for `SettingsStore` (Keystore), `ScreenObservationService` (accessibility), and `NotificationWorker` (WorkManager) are **not yet written** and are marked UNTESTED in the final report.
 
-## Signing & Play Protect distribution
+## Signing and distribution
 
-Release builds require a consistent keystore. **Keystores (`*.jks`, `*.keystore`) and `android/keystore.properties` are gitignored and must NEVER be committed.**
+Release builds use the existing release key. Store its location, alias, and passwords in the gitignored `android/keystore.properties` using `android/keystore.properties.example`, or supply them through the existing CI signing variables. Keep the keystore and password files out of Git.
 
-1. Generate a keystore (once, keep a secure offline backup):
-   ```bash
-   keytool -genkeypair -v -keystore android/yuna-release.jks -alias yuna-release \
-     -keyalg RSA -keysize 2048 -validity 10000
-   ```
-2. Copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) and fill in your passwords:
-   ```properties
-   AURA_KEYSTORE_PATH=yuna-release.jks
-   AURA_KEYSTORE_PASSWORD=***
-   AURA_KEY_ALIAS=yuna-release
-   AURA_KEY_PASSWORD=***
-   ```
-   (Alternatively pass the same four keys in CI environment variables or Gradle properties.)
-3. Build signed release artifacts:
-   ```bash
-   cd android
-   ./gradlew :app:assembleStandardRelease :app:bundleStandardRelease
-   ```
-   - `app/build/outputs/apk/standard/release/app-standard-release.apk` — Play Protect–clean signed APK.
-   - `app/build/outputs/bundle/standard/release/app-standard-release.aab` — upload directly to **Google Play Console → Internal Testing** (Play App Signing eliminates sideload warnings and Android 13+ Restricted Settings blocks even for private personal use).
-   - If installing directly onto your own phone without Play Console, prefer `adb install` of the signed `standardRelease` (or `automationRelease`) APK with the same release key rather than downloading APKs via Chrome/File Manager.
+The default `com.aura.companion` package updates existing installs signed with the same key. Run the following from `android` to build the signed APKs.
+
+```bash
+./gradlew :app:assembleStandardRelease :app:assembleAutomationRelease
+```
+
+Yuna's verified package in Android Developer Console is `com.hoanthien.yuna.companion`. Use the existing key and opt in to this app ID when preparing artifacts for that registration. Android installs it as a separate app with its own local data. [Android Developer Console package registration](https://developer.android.com/developer-verification/guides/android-developer-console#register-your-package-names)
+
+```bash
+./gradlew -Paura.registeredPackage=true :app:assembleStandardRelease :app:bundleStandardRelease
+```
+
+The `standardRelease` APK and AAB are in `app/build/outputs/apk/standard/release/` and `app/build/outputs/bundle/standardRelease/`. A subsequent build for either package replaces artifacts at those paths. Use `-Paura.versionCode=<code>` to select a greater code for an update. Check the package ID and public certificate with `aapt dump badging` and `apksigner verify --print-certs` before distributing a signed APK.
+
+Both flavors target Android 16 (API 36). The native libraries are built for 16 KB pages. They are extracted on install so GGML can discover the bundled CPU backends. Check the APK or AAB with `python scripts/check_android_native_alignment.py PATH` from the repo root, and run `zipalign -c -P 16 4 PATH.apk` on APKs. Play Console separately reviews the AAB and requires its own app listing and signing configuration. [Google Play target API requirements](https://support.google.com/googleplay/android-developer/answer/11926878?hl=en) · [Android 16 KB guidance](https://developer.android.com/guide/practices/page-sizes)
 
 ## Troubleshooting
 
@@ -275,6 +269,7 @@ Release builds require a consistent keystore. **Keystores (`*.jks`, `*.keystore`
 | `503 screen_disabled` | Server has `server.screen.enabled=false` in config.yaml |
 | `502 Bad Gateway` / `504 Gateway Timeout` | Free-tier container still starting (cold start). Wait ~30s and retry. |
 | Send button spins forever | Fixed in `ChatViewModel.streamReply` — settles after collection even without a terminal frame. |
+| Android disconnects its speech service before listening | Yuna reconnects once and tries the on-device recognizer if the phone offers it. If both attempts fail, check Android's speech service and Vietnamese language availability. |
 | Accessibility service not receiving events | Permission not granted, or service disabled in Settings → Accessibility → Aura Companion |
 | Notifications never arrive | WorkManager needs ~15 min for first poll; check `server.companion.enabled=true` in config.yaml. Settings → Notifications shows which of the three gates is shut. |
 | `422` when saving an API key | The field still holds the mask (`••••••••ABCD`). Type the real key, or leave it untouched to keep the current one. |
@@ -299,10 +294,7 @@ If you change the server contract, update the Android DTOs and run the Android u
   that poll. So turning phone notifications off does not merely mute
   proactive messages, it mostly stops the engine being asked. Settings →
   Proactive states this rather than showing one switch.
-- **No voice on Android.** There is no `TextToSpeech` or
-  `SpeechRecognizer` anywhere in the app. `voice.tts.enabled` and
-  `voice.stt.enabled` run where Aura is deployed, and Settings → Voice
-  says so instead of offering phone-side controls that would do nothing.
+- Android voice uses the phone's SpeechRecognizer for Vietnamese dictation and can use device TTS for playback. Available recognition languages depend on the device service. Background wake uses the bundled offline Vietnamese model.
 - **The hub is a control surface, not a mirror.** A change is sent to the
   server and the hub re-reads the result; it does not assume the write
   landed. A device-local toggle (theme, notifications) changes nothing on

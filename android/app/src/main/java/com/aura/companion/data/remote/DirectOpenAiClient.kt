@@ -1,5 +1,7 @@
 package com.aura.companion.data.remote
 
+import com.aura.companion.data.AuraError
+import com.aura.companion.data.ProviderIssue
 import com.aura.companion.data.chat.Author
 import com.aura.companion.data.chat.ContextMemoryRef
 import com.aura.companion.data.chat.PersonaOverride
@@ -7,10 +9,8 @@ import com.aura.companion.data.chat.PersonaPreferences
 import com.aura.companion.data.chat.SharedContextBuilder
 import com.aura.companion.data.chat.SharedContextSpec
 import com.aura.companion.data.chat.StoredMessage
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -22,13 +22,18 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import okhttp3.Response
+import okhttp3.ResponseBody
+import java.io.EOFException
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
  * Direct standalone OpenAI Chat Completions streaming client (zero Render/PC server).
@@ -41,6 +46,9 @@ object DirectOpenAiClient {
 
     const val DEFAULT_BASE_URL = "https://api.openai.com/v1/chat/completions"
     const val DEFAULT_MODEL = "gpt-5-nano"
+    private const val MODE = "direct_openai"
+    private const val MAX_RESPONSE_BYTES = 256 * 1024L
+    private const val MAX_REPLY_CHARS = 128 * 1024
 
     data class ModelOption(
         val id: String,
@@ -66,7 +74,8 @@ object DirectOpenAiClient {
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
             .build()
     }
 
@@ -176,29 +185,20 @@ object DirectOpenAiClient {
         }
     }
 
-    internal fun formatHttpError(code: Int, rawBody: String, model: String): String {
-        val apiMessage = runCatching {
-            json.parseToJsonElement(rawBody).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-        }.getOrNull().orEmpty()
-        val apiCode = runCatching {
-            json.parseToJsonElement(rawBody).jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.contentOrNull
-        }.getOrNull().orEmpty()
-        val lower = "$apiCode $apiMessage $rawBody".lowercase(Locale.US)
-
-        return when {
-            code == 401 ->
-                "OpenAI API Key không hợp lệ hoặc đã bị thu hồi (401). Hãy kiểm tra lại key trong AI & Mô hình."
-            code == 429 && (lower.contains("insufficient_quota") || lower.contains("no credits") || lower.contains("billing")) ->
-                "Tài khoản OpenAI API đã hết credit (429). Hãy nạp credit tại platform.openai.com/settings/organization/billing hoặc đổi API key khác trong AI & Mô hình."
-            code == 429 ->
-                "OpenAI API đang giới hạn tốc độ (429). Chờ vài giây rồi thử lại."
-            code == 404 ->
-                "Model '$model' không khả dụng với API key này (404). Hãy đổi sang gpt-5-nano hoặc gpt-4o-mini."
-            apiMessage.isNotBlank() ->
-                "OpenAI API lỗi ($code): $apiMessage"
-            else ->
-                "OpenAI API trả về lỗi HTTP $code."
+    internal fun classifyHttpError(code: Int, rawBody: String, retryAfter: String? = null): AuraError.Provider {
+        val error = runCatching { json.parseToJsonElement(rawBody).jsonObject["error"]?.jsonObject }.getOrNull()
+        val quotaExceeded = listOf("code", "type").any { field ->
+            (error?.get(field) as? JsonPrimitive)?.contentOrNull in setOf("insufficient_quota", "billing_hard_limit_reached")
         }
+        val issue = when {
+            code == 401 || code == 403 -> ProviderIssue.CREDENTIAL
+            (code == 429 || code == 400) && quotaExceeded -> ProviderIssue.QUOTA
+            code == 429 -> ProviderIssue.RATE_LIMIT
+            code == 404 -> ProviderIssue.MODEL
+            else -> ProviderIssue.UNAVAILABLE
+        }
+        val seconds = retryAfter?.trim()?.toLongOrNull()?.takeIf { it > 0 && issue == ProviderIssue.RATE_LIMIT }
+        return AuraError.Provider(MODE, issue, httpStatus = code, retryAfterSeconds = seconds)
     }
 
     fun maskApiKey(key: String): String {
@@ -221,13 +221,12 @@ object DirectOpenAiClient {
         memories: List<ContextMemoryRef> = emptyList(),
         imageBase64: String? = null,
         imageMimeType: String = "image/jpeg",
+        onRequestAccepted: () -> Unit = {},
         onChunk: (String) -> Unit,
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException("Chưa nhập OpenAI API Key. Vào AI & Mô hình → OpenAI API Key để dán key.")
-            )
+            return Result.failure(failure(ProviderIssue.CREDENTIAL))
         }
         val resolvedModel = model.trim().ifBlank { DEFAULT_MODEL }
         val payload = buildPayload(
@@ -250,77 +249,95 @@ object DirectOpenAiClient {
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        val call = httpClient.newCall(request)
-        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) call.cancel()
-        }
-
-        try {
-            runCatching {
-                call.execute().use { response ->
-                    val body = response.body
-                    if (!response.isSuccessful) {
-                        val errText = body?.string().orEmpty()
-                        throw IllegalStateException(formatHttpError(response.code, errText, resolvedModel))
-                    }
-                    if (body == null) {
-                        throw IllegalStateException("OpenAI API trả về phản hồi rỗng.")
-                    }
-
-                    val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
-                    if (!contentType.contains("text/event-stream")) {
-                        val raw = body.string()
-                        val parsed = json.parseToJsonElement(raw).jsonObject
-                        val text = parsed["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                            ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
-                            .orEmpty()
-                            .trim()
-                        if (text.isBlank()) throw IllegalStateException("OpenAI API không trả về nội dung.")
-                        if (isActive) onChunk(text)
-                        return@use text
-                    }
-
-                    val full = StringBuilder()
-                    var sawDone = false
-                    BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
-                        while (isActive) {
-                            val line = reader.readLine() ?: break
-                            if (!line.startsWith("data:")) continue
-                            val data = line.removePrefix("data:").trim()
-                            if (data.isEmpty()) continue
-                            if (data == "[DONE]") {
-                                sawDone = true
-                                break
-                            }
-                            val delta = runCatching {
-                                val obj = json.parseToJsonElement(data).jsonObject
-                                val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                                if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull != null) {
-                                    sawDone = true
-                                }
-                                choice?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
-                            }.getOrNull()
-                            if (!delta.isNullOrEmpty() && isActive) {
-                                full.append(delta)
-                                onChunk(delta)
-                            }
-                        }
-                    }
-                    val resultText = full.toString().trim()
-                    if (!isActive) {
-                        throw kotlinx.coroutines.CancellationException("OpenAI stream cancelled")
-                    }
-                    if (resultText.isBlank()) {
-                        throw IllegalStateException("OpenAI API không trả về nội dung.")
-                    }
-                    if (!sawDone) {
-                        throw IllegalStateException("Luồng phản hồi bị ngắt giữa chừng trước khi hoàn tất.")
-                    }
-                    resultText
+        return suspendCancellableCoroutine { continuation ->
+            val call = httpClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resume(Result.failure(e))
                 }
-            }
-        } finally {
-            cancelHandle?.dispose()
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use {
+                            Result.success(readResponse(
+                                response = it,
+                                onRequestAccepted = { if (continuation.isActive) onRequestAccepted() },
+                                onChunk = { if (continuation.isActive) onChunk(it) },
+                            ))
+                        }
+                    } catch (cancelled: CancellationException) {
+                        continuation.cancel(cancelled)
+                        return
+                    } catch (error: IOException) {
+                        Result.failure(error)
+                    } catch (_: IllegalArgumentException) {
+                        Result.failure(failure(ProviderIssue.PROTOCOL))
+                    } catch (_: IllegalStateException) {
+                        Result.failure(failure(ProviderIssue.PROTOCOL))
+                    }
+                    if (continuation.isActive) continuation.resume(result)
+                }
+            })
         }
     }
+
+    private fun readResponse(response: Response, onRequestAccepted: () -> Unit, onChunk: (String) -> Unit): String {
+        val body = response.body
+        if (!response.isSuccessful) {
+            val detail = body?.let { runCatching { readBody(it) }.getOrNull() }.orEmpty()
+            throw ProviderTurnException(classifyHttpError(response.code, detail, response.header("Retry-After")))
+        }
+        if (body == null) throw failure(ProviderIssue.PROTOCOL)
+        onRequestAccepted()
+
+        if (!response.header("Content-Type").orEmpty().startsWith("text/event-stream", ignoreCase = true)) {
+            val parsed = json.parseToJsonElement(readBody(body)).jsonObject
+            val reply = parsed["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            if (reply.isBlank()) throw failure(ProviderIssue.PROTOCOL)
+            onChunk(reply)
+            return reply
+        }
+
+        val source = body.source()
+        val full = StringBuilder()
+        try {
+            while (!source.exhausted()) {
+                val line = source.readUtf8LineStrict(MAX_RESPONSE_BYTES)
+                if (!line.startsWith("data:")) continue
+                val data = line.removePrefix("data:").trim()
+                if (data == "[DONE]") return completeReply(full)
+                if (data.isEmpty()) continue
+                val payload = json.parseToJsonElement(data).jsonObject
+                if (payload.containsKey("error")) throw failure(ProviderIssue.UNAVAILABLE)
+                val choice = payload["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
+                val delta = choice["delta"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                if (!delta.isNullOrEmpty()) {
+                    if (full.length + delta.length > MAX_REPLY_CHARS) throw failure(ProviderIssue.PROTOCOL)
+                    full.append(delta)
+                    onChunk(delta)
+                }
+                when (choice["finish_reason"]?.jsonPrimitive?.contentOrNull) {
+                    "stop", "length" -> return completeReply(full)
+                    "content_filter" -> throw failure(ProviderIssue.INTERRUPTED)
+                }
+            }
+        } catch (_: EOFException) {
+            throw failure(ProviderIssue.INTERRUPTED)
+        }
+        throw failure(ProviderIssue.INTERRUPTED)
+    }
+
+    private fun completeReply(full: StringBuilder): String = full.toString().trim().ifBlank {
+        throw failure(ProviderIssue.PROTOCOL)
+    }
+
+    private fun readBody(body: ResponseBody): String {
+        val source = body.source()
+        if (source.request(MAX_RESPONSE_BYTES + 1)) throw failure(ProviderIssue.PROTOCOL)
+        return source.readUtf8()
+    }
+
+    private fun failure(issue: ProviderIssue) = ProviderTurnException(AuraError.Provider(MODE, issue))
 }

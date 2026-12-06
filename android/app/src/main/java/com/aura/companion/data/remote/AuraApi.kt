@@ -259,4 +259,21 @@ interface AuraApi {
 
     @GET("api/system/telemetry")
     suspend fun getTelemetry(): Response<TelemetryDto>
+
+    // ------------------------------------------------------------------
+    // YUNA v2.2 Rust Mind & Autonomy (rust/yuna-transport/src/mind_routes.rs)
+    // ------------------------------------------------------------------
+
+    @GET("api/brain/mind-state")
+    suspend fun mindState(): Response<MindStateDto>
+
+    @POST("api/autonomy/level")
+    suspend fun setAutonomyLevel(
+        @Body request: AutonomyLevelRequestDto,
+    ): Response<AutonomyLevelResponseDto>
+
+    @POST("api/autonomy/kill")
+    suspend fun setKillSwitch(
+        @Body request: KillSwitchRequestDto,
+    ): Response<KillSwitchResponseDto>
 }

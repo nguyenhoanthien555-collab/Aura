@@ -14,11 +14,14 @@ disabled server answers 503 rather than silently accepting data it will
 never look at.
 """
 
+import asyncio
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.logger import logger
 from server.auth import verify_token
@@ -27,6 +30,58 @@ from server.runtime import get_runtime
 
 
 router = APIRouter(prefix="/api", tags=["screen"])
+
+
+def _screenshot_too_large() -> HTTPException:
+    return HTTPException(
+        status_code=413,
+        detail={"error": "screenshot_too_large", "max_bytes": settings.max_upload_bytes},
+    )
+
+
+class ScreenshotUploadLimit:
+    # Room for the multipart boundary and the accompanying device metadata.
+    MULTIPART_OVERHEAD = 64 * 1024
+    TIMEOUT_SECONDS = 60
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"].rstrip("/") != "/api/screen/upload"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        limit = settings.max_upload_bytes + self.MULTIPART_OVERHEAD
+        length = dict(scope.get("headers", ())).get(b"content-length", b"")
+        significant = length.lstrip(b"0") or b"0"
+        max_length = str(limit).encode("ascii")
+        if length.isdigit() and (len(significant), significant) > (len(max_length), max_length):
+            error = _screenshot_too_large()
+            await JSONResponse({"detail": error.detail}, error.status_code)(scope, receive, send)
+            return
+
+        deadline = asyncio.get_running_loop().time() + self.TIMEOUT_SECONDS
+        consumed = 0
+
+        async def receive_bounded() -> Message:
+            nonlocal consumed
+            try:
+                async with asyncio.timeout_at(deadline):
+                    message = await receive()
+            except TimeoutError:
+                raise HTTPException(408, {"error": "screenshot_upload_timeout"}) from None
+            if message["type"] == "http.request":
+                consumed += len(message.get("body", b""))
+                if consumed > limit:
+                    raise _screenshot_too_large()
+            return message
+
+        await self.app(scope, receive_bounded, send)
 
 
 class ScreenContextRequest(BaseModel):
@@ -245,20 +300,12 @@ async def upload_screenshot(
 
     _require_screen(runtime)
 
-    # Checked before the body is read, so a rejected type costs no
-    # bandwidth beyond the headers.
     image_format = _image_format(screenshot.content_type)
-
-    image_data = await screenshot.read()
-
+    if screenshot.size is not None and screenshot.size > settings.max_upload_bytes:
+        raise _screenshot_too_large()
+    image_data = await screenshot.read(settings.max_upload_bytes + 1)
     if len(image_data) > settings.max_upload_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail={
-                "error": "screenshot_too_large",
-                "max_bytes": settings.max_upload_bytes,
-            },
-        )
+        raise _screenshot_too_large()
 
     if not image_data:
         raise HTTPException(

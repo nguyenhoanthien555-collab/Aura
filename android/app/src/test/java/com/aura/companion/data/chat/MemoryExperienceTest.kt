@@ -44,7 +44,7 @@ class MemoryExperienceTest {
         val repo = AuraRepository(
             settings = settings,
             session = store,
-            directGeminiWebChat = { prompt, _ ->
+            directGeminiWebChat = { prompt, _, _ ->
                 capturedPrompts += prompt
                 Result.success("Em ghi nhận rồi ạ.")
             },
@@ -146,7 +146,7 @@ class MemoryExperienceTest {
         val repo = AuraRepository(
             settings = settings,
             session = store,
-            directGeminiWebChat = { prompt, _ ->
+            directGeminiWebChat = { prompt, _, _ ->
                 prompts += prompt
                 Result.success("Anh muốn hỏi dự án Yuna Android hay Rust yuna-transport ạ?")
             },
@@ -187,7 +187,7 @@ class MemoryExperienceTest {
         val repo = AuraRepository(
             settings = settings,
             session = store,
-            directGeminiWebChat = { prompt, _ ->
+            directGeminiWebChat = { prompt, _, _ ->
                 prompts += prompt
                 Result.success("Chào anh!")
             },

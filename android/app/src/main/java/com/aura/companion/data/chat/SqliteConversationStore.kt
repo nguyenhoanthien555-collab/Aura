@@ -314,6 +314,47 @@ class SqliteConversationStore(
         }.getOrDefault(emptyList())
     }
 
+    override fun appendMessage(
+        conversationId: String,
+        branchId: String,
+        message: StoredMessage,
+        requiredMessageId: String?,
+    ): Boolean = synchronized(lock) {
+        runCatching {
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                val conversation = queryConversationLocked(db, conversationId) ?: return false
+                if (conversation.activeBranchId != branchId) return false
+                if (db.rawQuery("SELECT 1 FROM messages WHERE id = ?", arrayOf(message.id)).use { it.moveToFirst() }) {
+                    return false
+                }
+                if (requiredMessageId != null && !db.rawQuery(
+                        "SELECT 1 FROM messages WHERE id = ? AND conversation_id = ? AND branch_id = ?",
+                        arrayOf(requiredMessageId, conversationId, branchId),
+                    ).use { it.moveToFirst() }
+                ) return false
+                val position = db.rawQuery(
+                    "SELECT COALESCE(MAX(order_index), -1) + 1 FROM messages WHERE conversation_id = ? AND branch_id = ?",
+                    arrayOf(conversationId, branchId),
+                ).use { it.moveToFirst(); it.getInt(0) }
+                insertMessageLocked(db, conversationId, branchId, message, position)
+                val update = ContentValues().apply {
+                    put("updated_at", maxOf(conversation.updatedAt, message.timestamp))
+                    if (conversation.title == ConversationSummary.DEFAULT_TITLE && message.author == Author.USER) {
+                        put("title", ConversationSummary.autoTitleFrom(message.text))
+                    }
+                }
+                db.update("conversations", update, "id = ?", arrayOf(conversationId))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            refreshFlowsLocked(db)
+            true
+        }.getOrDefault(false)
+    }
+
     override fun renameConversation(conversationId: String, newTitle: String) {
         val cleaned = newTitle.trim().take(80)
         if (cleaned.isBlank()) return
@@ -745,6 +786,7 @@ class SqliteConversationStore(
                     put("size_bytes", record.sizeBytes)
                     put("status", record.status)
                     put("created_at", record.createdAt)
+                    put("destination_key", record.destinationKey)
                 }
                 helper.writableDatabase.insertWithOnConflict("attachments", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
@@ -754,7 +796,7 @@ class SqliteConversationStore(
     override fun getAttachment(attachmentId: String): LocalAttachmentRecord? = synchronized(lock) {
         runCatching {
             helper.readableDatabase.rawQuery(
-                "SELECT id, conversation_id, message_id, local_path, thumbnail_path, mime_type, width, height, size_bytes, status, created_at FROM attachments WHERE id = ?",
+                "SELECT id, conversation_id, message_id, local_path, thumbnail_path, mime_type, width, height, size_bytes, status, created_at, destination_key FROM attachments WHERE id = ?",
                 arrayOf(attachmentId),
             ).use { cur ->
                 if (!cur.moveToFirst()) return null
@@ -770,6 +812,7 @@ class SqliteConversationStore(
                     sizeBytes = cur.getLong(8),
                     status = cur.getString(9),
                     createdAt = cur.getLong(10),
+                    destinationKey = cur.getString(11),
                 )
             }
         }.getOrNull()
@@ -779,7 +822,7 @@ class SqliteConversationStore(
         runCatching {
             val out = mutableListOf<LocalAttachmentRecord>()
             helper.readableDatabase.rawQuery(
-                "SELECT id, conversation_id, message_id, local_path, thumbnail_path, mime_type, width, height, size_bytes, status, created_at FROM attachments WHERE conversation_id = ? ORDER BY created_at ASC",
+                "SELECT id, conversation_id, message_id, local_path, thumbnail_path, mime_type, width, height, size_bytes, status, created_at, destination_key FROM attachments WHERE conversation_id = ? ORDER BY created_at ASC",
                 arrayOf(conversationId),
             ).use { cur ->
                 while (cur.moveToNext()) {
@@ -795,6 +838,7 @@ class SqliteConversationStore(
                         sizeBytes = cur.getLong(8),
                         status = cur.getString(9),
                         createdAt = cur.getLong(10),
+                        destinationKey = cur.getString(11),
                     )
                 }
             }
@@ -1106,6 +1150,7 @@ class SqliteConversationStore(
                     size_bytes INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'local',
                     created_at INTEGER NOT NULL,
+                    destination_key TEXT,
                     FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 )
                 """.trimIndent()
@@ -1113,15 +1158,14 @@ class SqliteConversationStore(
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // Additive migrations only; never drop user history tables.
-            onCreate(db)
+            if (oldVersion < 2) db.execSQL("ALTER TABLE attachments ADD COLUMN destination_key TEXT")
         }
     }
 
     companion object {
         private const val TAG = "SqliteConversationStore"
         private const val DB_NAME = "yuna_conversations.db"
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
         private const val META_ACTIVE_CONVERSATION = "active_conversation_id"
         private const val META_LEGACY_MIGRATED = "legacy_migrated_v1"
     }

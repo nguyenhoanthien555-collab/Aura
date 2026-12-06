@@ -84,7 +84,13 @@
 -keep class com.aura.companion.data.remote.ChatGPTWebViewBridge$AuraBridgeInterface { *; }
 -keep class com.aura.companion.data.remote.GeminiWebViewBridge$GeminiBridgeInterface { *; }
 
-# Native Vosk/JNA entrypoints are reached through reflection and JNI.
+# Native Rust JNI entrypoints (libyuna_mobile.so) & Vosk/JNA entrypoints.
+-keepclasseswithmembers class com.aura.companion.voice.VoiceNativeBridge {
+    native <methods>;
+}
+-keepclasseswithmembers class com.aura.companion.sync.CanonicalJson {
+    native <methods>;
+}
 -keep class org.vosk.** { *; }
 -keep class com.sun.jna.** { *; }
 

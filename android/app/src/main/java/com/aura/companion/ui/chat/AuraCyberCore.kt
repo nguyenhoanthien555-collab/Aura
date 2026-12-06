@@ -53,7 +53,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aura.companion.data.local.PhoneTelemetry
+import com.aura.companion.data.chat.ModeCapabilities
+import com.aura.companion.data.local.TurnLatencyMetrics
 import com.aura.companion.data.remote.HostTelemetryDto
+import com.aura.companion.data.settings.AuraSettings
 import com.aura.companion.ui.theme.AuraIcons
 import com.aura.companion.ui.theme.auraGlassBlur
 
@@ -377,6 +380,7 @@ fun DualDeviceTelemetrySheet(
     onRefresh: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var latency by remember { mutableStateOf(TurnLatencyMetrics.local.snapshot()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -431,7 +435,10 @@ fun DualDeviceTelemetrySheet(
                 }
 
                 Button(
-                    onClick = onRefresh,
+                    onClick = {
+                        latency = TurnLatencyMetrics.local.snapshot()
+                        onRefresh()
+                    },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -466,6 +473,23 @@ fun DualDeviceTelemetrySheet(
                 connection = state.connection,
                 pingMs = state.pingMs,
             )
+
+            if (latency.isNotEmpty()) {
+                Text("Độ trễ trong phiên này", style = MaterialTheme.typography.titleSmall)
+                for ((mode, samples) in latency.groupBy { it.mode }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(ModeCapabilities.resolve(AuraSettings(intelligenceMode = mode)).displayName,
+                            style = MaterialTheme.typography.labelLarge)
+                        for (sample in samples) {
+                            Text(
+                                "${sample.stage.label} · p50 ${sample.p50Ms} ms · p95 ${sample.p95Ms} ms · ${sample.count} lượt",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

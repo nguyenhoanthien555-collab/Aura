@@ -103,6 +103,36 @@ sealed interface AuraError {
         override val userMessage = detail
     }
 
+    data class Provider(
+        val modeId: String,
+        val issue: ProviderIssue,
+        val httpStatus: Int? = null,
+        val retryAfterSeconds: Long? = null,
+    ) : AuraError {
+        private val name = when (modeId) {
+            "direct_openai" -> "OpenAI API"
+            "direct_web" -> "ChatGPT Web"
+            "direct_gemini_web" -> "Gemini Web"
+            else -> "Chế độ AI đã chọn"
+        }
+
+        override val userMessage: String = when (issue) {
+            ProviderIssue.CREDENTIAL -> "OpenAI API Key thiếu hoặc không hợp lệ. Hãy kiểm tra key trong AI & Mô hình."
+            ProviderIssue.LOGIN -> "Hãy mở $name để kiểm tra hoặc đăng nhập lại."
+            ProviderIssue.QUOTA -> "$name đã hết hạn mức (429). Hãy kiểm tra hạn mức hoặc chọn chế độ AI khác."
+            ProviderIssue.RATE_LIMIT -> retryAfterSeconds?.let { "$name đang giới hạn tốc độ. Thử lại sau $it giây." }
+                ?: "$name đang giới hạn tốc độ. Hãy đợi một lúc rồi thử lại."
+            ProviderIssue.UPLOAD -> "$name gặp lỗi khi tải ảnh. Hãy kiểm tra kết nối rồi thử lại."
+            ProviderIssue.UPLOAD_TIMEOUT -> "$name chưa xác nhận tải ảnh xong. Hãy thử lại."
+            ProviderIssue.CONNECTION -> "Đã mất kết nối với $name. Hãy kiểm tra mạng rồi thử lại."
+            ProviderIssue.TIMEOUT -> "Đã hết thời gian chờ $name trả lời. Hãy thử lại."
+            ProviderIssue.INTERRUPTED -> "Phản hồi từ $name bị gián đoạn trước khi hoàn tất."
+            ProviderIssue.MODEL -> "Mô hình đã chọn chưa khả dụng trên $name. Hãy kiểm tra cài đặt mô hình."
+            ProviderIssue.PROTOCOL -> "YUNA không đọc được phản hồi từ $name. Hãy thử lại."
+            ProviderIssue.UNAVAILABLE -> "$name chưa sẵn sàng${httpStatus?.let { " (HTTP $it)" }.orEmpty()}. Hãy thử lại."
+        }
+    }
+
     /**
      * The route is not on this server.
      *
@@ -155,6 +185,10 @@ sealed interface AuraError {
     data class Unknown(val detail: String = "") : AuraError {
         override val userMessage = "Something went wrong reaching Yuna."
     }
+}
+
+enum class ProviderIssue {
+    CREDENTIAL, LOGIN, QUOTA, RATE_LIMIT, UPLOAD, UPLOAD_TIMEOUT, CONNECTION, TIMEOUT, INTERRUPTED, MODEL, PROTOCOL, UNAVAILABLE,
 }
 
 /**

@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import com.aura.companion.data.AuraError
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.AuraResult
+import com.aura.companion.data.ProviderIssue
 import com.aura.companion.data.chat.Author
 import com.aura.companion.data.chat.StoredMessage
 import com.aura.companion.data.settings.AuraSettings
@@ -22,14 +23,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,6 +73,46 @@ class DirectWebModeTest {
         assertTrue(direct.isStandalone)
         assertTrue(direct.isConfigured)
         assertFalse(direct.isOnDevice)
+    }
+
+    @Test
+    fun `both Web modes pass the image and MIME separately from the prompt for send and stream`() = runBlocking {
+        val image = "aW1hZ2UtZGF0YQ==" to "image/png"
+        val context = JsonObject(mapOf("image" to JsonPrimitive(image.first), "image_mime" to JsonPrimitive(image.second)))
+        for (mode in listOf("direct_web", "direct_gemini_web")) {
+            val expectedWeb = if (mode == "direct_web") "chatgpt" else "gemini"
+            val repo = AuraRepository(
+                settings = FakeSettings(intelligenceMode = mode),
+                directWebChat = { prompt, _, attachment, chunk ->
+                    assertEquals("chatgpt", expectedWeb)
+                    assertEquals(image, attachment)
+                    assertFalse(prompt.contains(image.first))
+                    chunk("Tớ thấy ảnh.")
+                    Result.success("Tớ thấy ảnh.")
+                },
+                directGeminiWebChat = { prompt, attachment, chunk ->
+                    assertEquals("gemini", expectedWeb)
+                    assertEquals(image, attachment)
+                    assertFalse(prompt.contains(image.first))
+                    chunk("Tớ thấy ảnh.")
+                    Result.success("Tớ thấy ảnh.")
+                },
+            )
+
+            assertTrue(repo.send("Xem ảnh", context) is AuraResult.Ok)
+            val events = repo.stream("Xem ảnh", context).toList()
+            assertEquals("Tớ thấy ảnh.", events.filterIsInstance<StreamEvent.Chunk>().single().text)
+            assertTrue(events.last() is StreamEvent.Complete)
+        }
+    }
+
+    @Test
+    fun `image upload requires the provider HTTPS origin`() {
+        assertTrue(WebImageUpload.isProviderPage("https://chatgpt.com/c/test", "https://chatgpt.com"))
+        assertTrue(WebImageUpload.isProviderPage("https://gemini.google.com:443/app", "https://gemini.google.com"))
+        for (other in listOf("http://chatgpt.com/", "https://chatgpt.com:8443/", "https://chatgpt.com.example.org/", "https://example.org/chatgpt.com", null)) {
+            assertFalse(WebImageUpload.isProviderPage(other, "https://chatgpt.com"))
+        }
     }
 
     @Test
@@ -145,20 +195,21 @@ class DirectWebModeTest {
     }
 
     @Test
-    fun `direct_openai automatically falls back to Direct ChatGPT Web on 429 insufficient_quota`() = runBlocking {
+    fun `opted-in text turn can fall back to ChatGPT Web on typed insufficient_quota`() = runBlocking {
         val settings = FakeSettings(
             serverUrl = "",
             authToken = "",
             intelligenceMode = "direct_openai",
             directOpenAiApiKey = "sk-test-empty-credits-9999",
             directOpenAiModel = "gpt-5-nano",
+            allowChatGptWebFallback = true,
         )
         val repo = AuraRepository(
             settings = settings,
             directOpenAiChat = { _, _, _, _, _ ->
-                Result.failure(IllegalStateException("OpenAI API hết credit / quá hạn mức (HTTP 429 · insufficient_quota)."))
+                Result.failure(ProviderTurnException(AuraError.Provider("direct_openai", ProviderIssue.QUOTA)))
             },
-            directWebChat = { prompt, _, onChunk ->
+            directWebChat = { prompt, _, _, onChunk ->
                 assertTrue(prompt.contains("Xin chào Yuna"))
                 onChunk("Chào anh, ")
                 onChunk("Yuna đang dùng fallback ChatGPT Web!")
@@ -169,10 +220,11 @@ class DirectWebModeTest {
         val events = repo.stream("Xin chào Yuna").toList()
         val complete = events.last() as StreamEvent.Complete
         assertEquals("chatgpt_web_fallback", complete.provider)
-        assertEquals("Chào anh, Yuna đang dùng fallback ChatGPT Web!", complete.text)
+        assertTrue(complete.text.orEmpty().contains("ChatGPT Web"))
+        assertEquals(StreamEvent.ProviderChanged("direct_web"), events.filterIsInstance<StreamEvent.ProviderChanged>().single())
 
         val singleReply = repo.send("Xin chào Yuna") as AuraResult.Ok
-        assertEquals("Chào anh, Yuna đang dùng fallback ChatGPT Web!", singleReply.value.reply)
+        assertEquals(complete.text, singleReply.value.reply)
     }
 
     @Test
@@ -180,7 +232,7 @@ class DirectWebModeTest {
         val settings = FakeSettings(serverUrl = "", authToken = "", intelligenceMode = "direct_web")
         val okRepo = AuraRepository(
             settings = settings,
-            directWebChat = { prompt, _, onChunk ->
+            directWebChat = { prompt, _, _, onChunk ->
                 assertTrue(prompt.contains("Xin chào"))
                 onChunk("Chào anh, ")
                 onChunk("em là Yuna!")
@@ -196,13 +248,12 @@ class DirectWebModeTest {
 
         val loginRequiredRepo = AuraRepository(
             settings = settings,
-            directWebChat = { _, _, _ ->
+            directWebChat = { _, _, _, _ ->
                 Result.failure(IllegalStateException("NEEDS_WEB_LOGIN:Vui lòng mở ChatGPT Web để đăng nhập."))
             },
         )
         val failResult = loginRequiredRepo.send("Xin chào") as AuraResult.Failed
-        assertTrue(failResult.error is AuraError.Unavailable)
-        assertEquals("Vui lòng mở ChatGPT Web để đăng nhập.", failResult.error.userMessage)
+        assertEquals(AuraError.Provider("direct_web", ProviderIssue.LOGIN), failResult.error)
     }
 
     @Test
@@ -210,7 +261,7 @@ class DirectWebModeTest {
         val settings = FakeSettings(serverUrl = "", authToken = "", intelligenceMode = "direct_web")
         val repo = AuraRepository(
             settings = settings,
-            directWebChat = { _, _, onChunk ->
+            directWebChat = { _, _, _, onChunk ->
                 onChunk("Trả lời trực tiếp không cần Render.")
                 Result.success("Trả lời trực tiếp không cần Render.")
             },
@@ -288,17 +339,66 @@ class DirectWebModeTest {
     }
 
     @Test
-    fun `DirectOpenAiClient formats 429 quota and 401 auth errors cleanly and masks keys`() {
-        val quotaMsg = DirectOpenAiClient.formatHttpError(
+    fun `DirectOpenAiClient classifies quota from a structured error code and masks keys`() {
+        val quota = DirectOpenAiClient.classifyHttpError(
             429,
             """{"error":{"message":"You have no credits remaining.","code":"insufficient_quota"}}""",
-            "gpt-5-nano",
         )
-        assertTrue(quotaMsg.contains("hết credit"))
-        val authMsg = DirectOpenAiClient.formatHttpError(401, "{}", "gpt-5-nano")
-        assertTrue(authMsg.contains("không hợp lệ"))
+        assertEquals(ProviderIssue.QUOTA, quota.issue)
+        val rateLimit = DirectOpenAiClient.classifyHttpError(429, """{"error":{"message":"billing service unavailable"}}""", "12")
+        assertEquals(ProviderIssue.RATE_LIMIT, rateLimit.issue)
+        assertEquals(12L, rateLimit.retryAfterSeconds)
+        assertEquals(ProviderIssue.CREDENTIAL, DirectOpenAiClient.classifyHttpError(401, "{}").issue)
         assertEquals("sk-proj-…0yIA", DirectOpenAiClient.maskApiKey("sk-proj-1234567890yIA"))
         assertEquals("Chưa nhập", DirectOpenAiClient.maskApiKey(""))
+    }
+
+    @Test
+    fun `Web fallback requires explicit permission and a text turn with exhausted quota`() = runBlocking {
+        val settings = FakeSettings(intelligenceMode = "direct_openai", directOpenAiApiKey = "sk-test")
+        var issue = ProviderIssue.QUOTA
+        val repo = AuraRepository(settings, directOpenAiChat = { _, _, _, _, _ ->
+            Result.failure(ProviderTurnException(AuraError.Provider("direct_openai", issue)))
+        }, directWebChat = { _, _, _, _ -> error("This turn must stay on the API") })
+
+        assertEquals(ProviderIssue.QUOTA, ((repo.send("Xin chào") as AuraResult.Failed).error as AuraError.Provider).issue)
+        settings.setAllowChatGptWebFallback(true)
+        val image = JsonObject(mapOf("image" to JsonPrimitive("AQID")))
+        assertEquals(ProviderIssue.QUOTA, ((repo.stream("Xem ảnh", image).toList().last() as StreamEvent.Failed).error as AuraError.Provider).issue)
+        issue = ProviderIssue.RATE_LIMIT
+        assertEquals(ProviderIssue.RATE_LIMIT, ((repo.stream("Xin chào").toList().last() as StreamEvent.Failed).error as AuraError.Provider).issue)
+    }
+
+    @Test
+    fun `OpenAI SSE EOF without terminal leaves a partial reply interrupted`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().addHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Một phần\"}}]}\n\n"))
+            val chunks = mutableListOf<String>()
+            val result = DirectOpenAiClient.streamChat("sk-test", "gpt-5-nano", "Xin chào", emptyList(), server.url("/").toString()) {
+                chunks += it
+            }
+            assertEquals(listOf("Một phần"), chunks)
+            assertEquals(ProviderIssue.INTERRUPTED, (result.exceptionOrNull() as ProviderTurnException).error.issue)
+        }
+    }
+
+    @Test
+    fun `cancelling an OpenAI request cancels the OkHttp call before headers`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val pendingCall = kotlinx.coroutines.CompletableDeferred<Call>()
+            val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+                override fun callStart(call: Call) { pendingCall.complete(call) }
+            }).build()
+            val run = launch {
+                DirectOpenAiClient.streamChat("sk-test", "gpt-5-nano", "Xin chào", emptyList(), server.url("/").toString(), client) {}
+                error("The cancelled call returned a reply")
+            }
+            check(withContext(Dispatchers.IO) { server.takeRequest(3, TimeUnit.SECONDS) } != null)
+            withTimeout(2_000) { run.cancelAndJoin() }
+            assertTrue(pendingCall.await().isCanceled())
+        }
     }
 
     @Test
@@ -390,7 +490,7 @@ class DirectWebModeTest {
 
         val repo = AuraRepository(
             settings = settings,
-            directGeminiWebChat = { prompt, onChunk ->
+            directGeminiWebChat = { prompt, _, onChunk ->
                 assertTrue(prompt.contains("Tóm tắt tài liệu dài"))
                 onChunk("Đây là bản tóm tắt ")
                 onChunk("từ Gemini Web 1M!")

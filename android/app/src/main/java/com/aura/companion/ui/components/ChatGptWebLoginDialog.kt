@@ -3,7 +3,6 @@ package com.aura.companion.ui.components
 import android.annotation.SuppressLint
 import android.graphics.Rect
 import android.os.Message
-import android.util.Log
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
@@ -270,10 +269,6 @@ fun ChatGptWebLoginDialog(
                                 )
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                        Log.d(
-                                            "ChatGptWebLoginDialog",
-                                            "JS [${consoleMessage?.messageLevel()}] ${consoleMessage?.message()} (${consoleMessage?.sourceId()}:${consoleMessage?.lineNumber()})",
-                                        )
                                         return true
                                     }
 

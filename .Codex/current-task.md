@@ -1,4 +1,60 @@
-# Current Task: Yuna PRISMA v3.0 Crystal Editorial UI/UX Redesign — COMPLETE, VERIFIED LIVE & PUSHED (2026-12-05 01:15)
+# Current Task — YUNA v2.2 (100% Rust-First & Shared `GLM-4-9B-0414-abliterated`) — COMPLETE & VERIFIED (2026-12-06 16:45)
+
+- **Master Plan Executed**: [YUNA v2.2 Free-Will Master Plan](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md) (Slices `S0 → S6` across Wave 1, Wave 2, and Wave 3).
+- **Commits Landed on Branch `feature/phase-17-omni-voice-world-model`**:
+  - `379c890`: Wave 1 + Wave 2 Rust Core, Mind/Neuro/Studio Routes (`51` files).
+  - `2223d54`: PRISMA v3.0 **Web Studio** (`web-studio/`, `25` files).
+  - `48f94d6` + `2b1c780`: Tauri v2 **Desktop Stage** (`desktop-stage/`, `31` files + avatar polish).
+  - `7f2c925`: Canonical VRoid model wiring (`16` files — deleted `desktop-stage/src/proceduralAvatar.ts` and SVG character bust in `web-studio`, wired `D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm` via `GET /api/avatar/yuna.vrm`, Tauri `load_default_vrm`, Vite `/yuna.vrm`, and Three.js `@pixiv/three-vrm` WebGL scenes across both `desktop-stage` and `web-studio`).
+  - `android/` synced in-place (`MindDto`, `HubViewModel`, `AuraSection`, `LiveDuplexCallActivity`, `VoiceNativeBridge` / `AuraVoiceManager` VAD recovery hooks; pre-existing Android 16 / 0.1.1 owner changes untouched and left uncommitted as requested).
+- **Verified Runtime & Test Gates (after final edits)**:
+  - Rust workspace (`10` crates): `cargo test --locked --offline --workspace` -> `0` failed; `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` -> `0` warnings; `yuna-transport` release binary built cleanly.
+  - Desktop Stage Rust (`desktop-stage/src-tauri`): `cargo test --offline` -> `4` passed (`0` failed); `pnpm run build` -> `exit 0`.
+  - Web Studio (`web-studio/`): `pnpm test` -> `4` passed (`vitest`); `pnpm run build` -> `dist/` built cleanly; live release HTTP E2E (`/studio`, `/api/brain/mind-state`, `/api/autonomy/level`, `/api/autonomy/kill`, `/api/world/neuro/status`) -> `200` OK across all endpoints.
+  - Python regression (`tests/test_memory_integration.py`, `tests/test_persona.py`, `tests/test_provider_resolution.py`): `90` passed (`NO_PROXY=127.0.0.1,localhost`).
+  - Android Gradle (`:app:testStandardDebugUnitTest`, `:app:testAutomationDebugUnitTest`): `BUILD SUCCESSFUL` (`655` tests/flavor verified in Wave 3).
+  - Visual Audit Screenshots: [studio_mind.png](../web-studio/screenshots/studio_mind.png), [studio_autonomy.png](../web-studio/screenshots/studio_autonomy.png), [studio_memory.png](../web-studio/screenshots/studio_memory.png), [studio_neuro.png](../web-studio/screenshots/studio_neuro.png), [stage_overlay.png](../desktop-stage/screenshots/stage_overlay.png).
+- **Open Optional / Hardware Items**:
+  - Dedicated `--features cloud-providers` release build requires cached/online `hyper-tls v0.6.0` (skipped in strict `--offline` mode; default local release binary built cleanly).
+  - Live desktop Tauri window launch (`cargo tauri dev`), physical Win32 `RegisterHotKey` press, physical microphone/VieNeu-TTS/Steam game integration remain optional runtime acceptance checks when running live desktop sessions.
+
+---
+
+# Previous Task — Kế hoạch YUNA v2.2 (100% Rust-First) & `GLM-4-9B-0414-abliterated` cho Gemini 4 Hydrogen (2026-12-06)
+
+- **Bản kế hoạch chuẩn thực thi**: [Kế hoạch YUNA v2.2 Rust-First & Shared GLM-4](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md) (chỉ tài liệu, chưa sửa code runtime hay tải model).
+- **Quy tắc ngôn ngữ (Bắt buộc)**: Mọi thành phần mới có thể viết bằng Rust **phải viết 100% bằng Rust** trong workspace `Cargo.toml` (`edition = "2024"`, 10 workspace crates + `rust/mobile-rs` + Tauri v2 Desktop Host), giữ **0 Clippy warnings** (`-D warnings`). Chỉ giữ TypeScript/WebGL mỏng cho canvas render (`web-studio/`, `desktop-stage/`), Kotlin Compose cho UI Android, và patch tối giản `D:\YUNA-VTuber\vtuber\conversation.py`.
+- **Model Local đã chốt**: **`GLM-4-9B-0414-abliterated` (`Q4_K_M`)** (`mradermacher/GLM-4-9B-0414-abliterated-i1-GGUF`, ~6.17 GB; dự phòng stream `i1-IQ4_XS`, ~5.31 GB) chạy trên `C:\llama-cuda\llama-server.exe` (`build 10615`, CUDA) tại `http://127.0.0.1:8088/v1` với `--alias glm-4-9b-0414-abliterated` do binary Rust `yuna-transport` quản lý, dùng chung cho `D:\YUNA` và `D:\YUNA-VTuber`.
+- **Hành động kế tiếp cho Gemini 4 Hydrogen**: Đọc Mục 3 (8 Bẫy Chết Người) và Mục 4 (Bảng Rust-First `S0 → S6`) trong `docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md`, rồi bắt đầu tuần tự từ **Slice S0 (`S0.1` → `S0.4`)**, chạy đủ `cargo test` + `cargo clippy` + Gate Check sau mỗi sub-step.
+
+---
+
+# Previous Task — Android Developer Console và nâng cấp Aura (2026-12-06)
+
+- Android Developer Console hiển thị `com.hoanthien.yuna.companion` đã đăng ký dưới tài khoản phân phối có giới hạn. Khóa đã xác minh có SHA-256 trùng chứng chỉ ký APK/AAB release. Bản mặc định dùng `com.aura.companion` để cập nhật các cài đặt cũ. Bản gói đăng ký cài riêng và có dữ liệu cục bộ riêng.
+- Hoàn tất API 36, AGP 8.10.1 và Gradle 8.11.1. APK và AAB 0.1.1 ở `android/app/build/outputs/registered/` và `android/app/build/outputs/legacy/`. Cả 37 thư viện native mỗi bản qua kiểm tra ELF 16 KB. APK qua `zipalign` và chữ ký v2/v3, AAB qua kiểm tra cấu trúc, chữ ký và `PAGE_ALIGNMENT_16K`.
+- Qua 644 kiểm thử JVM mỗi flavor, 102 kiểm thử Python và 16 kiểm thử Rust transport. Orca Android 16 với trang 16 KB qua 12 kiểm thử WebView, SQLite, shortcut, llama.cpp và Vosk. APK ký của gói đăng ký cài và khởi động được trên cùng cấu hình Orca, với bốn shortcut trỏ đúng tên gói.
+- Đã sửa hồi phục nhận diện khi dịch vụ ngắt trước lúc nhận giọng nói và ghi lịch sử thoại theo hội thoại, nhánh và tin nhắn gốc. Ca thoại đầu cuối trên OPPO và lần chạy CI GitHub vẫn chờ nghiệm thu.
+
+## Trạng thái các giai đoạn đã triển khai
+
+- P0 — Trên OPPO CPH2251 Android 13, Gemini Web đọc đúng mã trong ảnh PNG. Bản Automation Release cuối đọc được phản hồi ChatGPT Web hoàn tất từ luồng của trình soạn tin. ADB ngắt trước bước đối chiếu mã hiển thị trên OPPO. Máy ảo `Yuna_API35` gắn với Orca qua `9/9` kiểm thử WebView và SQLite, gồm ca so khớp toàn bộ câu trả lời ChatGPT khi trang chưa dựng vùng phản hồi.
+- P1 — Đã triển khai lỗi có kiểu, hủy OkHttp, fallback có lựa chọn, bỏ API key cấu hình lúc build, giới hạn log và upload. `642/642` unit test qua cho mỗi flavor và `71/71` pytest qua cho chat/Android. Hai APK release đã build và xác minh chữ ký v2/v3. Workflow Android còn chờ lần chạy trên GitHub.
+- P2 — Đã cố định đích và hội thoại theo lượt, truyền ID qua REST/WS trên FastAPI và Rust, dùng đúng ảnh khi thử lại, sửa nhánh và tạo lại. Kiểm thử migration SQLite v1 lên v2 qua trên Android API 35. Hỗ trợ nhiều ảnh đi sau nghiệm thu một ảnh.
+- P3 — Đã đưa số đo theo giai đoạn chat và thoại vào bảng chẩn đoán. `16/16` kiểm thử Rust transport và `31/31` kiểm thử Python native wheel qua. Ca gọi trên OPPO dừng ở Android SpeechRecognizer mã 11 trước khi có văn bản hoặc phát âm thanh. Chưa có mẫu độ trễ thoại. Benchmark loopback 40 lượt mỗi tuyến có trong kế hoạch.
+
+---
+
+# Previous Task — Gửi ảnh qua Gemini Web và ChatGPT Web, kế hoạch nâng cấp Yuna (2026-12-05)
+
+- Đã sửa `ModeCapabilities`, `AuraRepository` và hai WebView bridge để gửi ảnh từ composer. WebView đợi đính kèm sẵn sàng trước khi gửi. Thử lại dùng đúng ảnh đã lưu.
+- Đã kiểm chứng `636/636` Android unit test trên mỗi flavor `standard` và `automation`, `5/5` test WebView trên máy ảo API 35 với trang mô phỏng và `22/22` pytest cho provider và sync Android. APK Standard Debug đã build và cài trên máy ảo thử nghiệm.
+- [Kế hoạch nâng cấp hệ thống](../docs/YUNA_SYSTEM_UPGRADE_PLAN_2026-12-05.md) gồm nghiệm thu ảnh thật, độ tin cậy và CI, hợp đồng đa phương thức, hiệu năng và Rust.
+- Nghiệm thu đầu cuối trên phiên đăng nhập thật của Gemini và ChatGPT còn mở. Máy ảo đã dùng dữ liệu kiểm thử riêng và cô lập mạng.
+
+---
+
+# Previous Task: Yuna PRISMA v3.0 Crystal Editorial UI/UX Redesign — COMPLETE, VERIFIED LIVE & PUSHED (2026-12-05 01:15)
 
 Redesigned Yuna's Android UI/UX (especially Control Hub, Bottom Navigation Dock, Chat, Memory, Alarms, Live Call, Theme/Surfaces, Launcher Icon) and aligned Desktop Web Console (`aura_web_ui.html`, `web/companion.js`) to the owner's PRISMA v3.0 Crystal Editorial design language (`E:\Rhythm game (no name yet)\prisma`):
 

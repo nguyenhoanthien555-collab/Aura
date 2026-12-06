@@ -1,8 +1,11 @@
 package com.aura.companion.data.remote
 
 import com.aura.companion.data.AuraError
+import com.aura.companion.data.ProviderIssue
+import com.aura.companion.data.settings.AuraSettings
 import com.aura.companion.data.settings.SettingsProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -24,6 +27,7 @@ import okhttp3.WebSocketListener
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -73,9 +77,10 @@ class AuraStreamClient(
         message: String,
         sessionId: String?,
         context: JsonObject = JsonObject(emptyMap()),
+        destination: AuraSettings = settings.current,
     ): Flow<StreamEvent> = callbackFlow {
 
-        val url = streamUrl(sessionId)
+        val url = streamUrl(sessionId, destination.serverUrl)
 
         if (url == null) {
             trySend(StreamEvent.Failed(AuraError.NotConfigured))
@@ -83,31 +88,34 @@ class AuraStreamClient(
             return@callbackFlow
         }
 
-        val webSocketRef = AtomicReference<WebSocket?>(null)
-        val terminal = java.util.concurrent.atomic.AtomicBoolean(false)
+        val terminal = AtomicBoolean(false)
+        val submitted = AtomicBoolean(false)
+        val egressBusy = AtomicBoolean(false)
+        val egressJob = AtomicReference<Job?>(null)
+        val hasEgress = destination.allowChatGptWebFallback && destination.chatgptSessionToken.isNotBlank() &&
+            !context.containsKey("image")
 
-        val socket = client().newWebSocket(
+        val socket = client(destination).newWebSocket(
             Request.Builder().url(url).build(),
             object : WebSocketListener() {
 
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    webSocketRef.set(webSocket)
+                    if (terminal.get()) return
                     activeWebSocket.set(webSocket)
                     // The server reads exactly one frame, then replies.
                     // `context` rides along when the caller has one - the
-                    val hasEgress = settings.current.chatgptSessionToken.isNotBlank()
                     val augmentedContext = JsonObject(
                         context + mapOf(
                             "has_chatgpt_egress" to JsonPrimitive(hasEgress),
                             "client" to JsonPrimitive("android"),
                         ) + (if (hasEgress) mapOf("preferred_provider" to JsonPrimitive("chatgpt_web")) else emptyMap())
                     )
-                    webSocket.send(
+                    submitted.set(webSocket.send(
                         ApiFactory.json.encodeToString(
                             StreamRequestDto.serializer(),
                             StreamRequestDto(message = message, context = augmentedContext),
                         )
-                    )
+                    ))
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -118,17 +126,16 @@ class AuraStreamClient(
                     if (parsedJson != null && (parsedJson["type"] as? JsonPrimitive)?.content == "chatgpt_egress_request") {
                         val prompt = (parsedJson["prompt"] as? JsonPrimitive)?.content.orEmpty()
                         val model = (parsedJson["model"] as? JsonPrimitive)?.content ?: "auto"
-                        val thinkingEffort = (parsedJson["thinking_effort"] as? JsonPrimitive)?.content ?: "low"
-                        val sessionToken = settings.current.chatgptSessionToken
-                        if (sessionToken.isBlank()) {
+                        val sessionToken = destination.chatgptSessionToken
+                        if (!hasEgress || !egressBusy.compareAndSet(false, true)) {
                             val errFrame = JsonObject(mapOf(
                                 "type" to JsonPrimitive("chatgpt_egress_error"),
-                                "error" to JsonPrimitive("ChatGPT Web Session Token chưa được cấu hình trên điện thoại")
+                                "error" to JsonPrimitive("ChatGPT Web không được chọn cho lượt này")
                             ))
                             webSocket.send(errFrame.toString())
                         } else {
-                            launch(Dispatchers.IO) {
-                                android.util.Log.i("AuraStreamClient", "Received chatgpt_egress_request (prompt len=${prompt.length}, model=$model)")
+                            val relay = launch(Dispatchers.IO) {
+                                trySend(StreamEvent.ProviderChanged("direct_web"))
                                 var chunkIndex = 0
 
                                 // Periodic progress keepalive to prevent server timeout during long generations
@@ -143,8 +150,10 @@ class AuraStreamClient(
                                 }
 
                                 val finalRes = try {
-                                    // Prioritize WebView Bridge (solves Cloudflare Turnstile & OpenAI Sentinel naturally)
-                                    val webViewRes = ChatGPTWebViewBridge.streamConversation(prompt, sessionToken, model) { chunk ->
+                                    ChatGPTWebViewBridge.streamConversation(
+                                        prompt, sessionToken, model,
+                                        conversationId = (context["conversation_id"] as? JsonPrimitive)?.content,
+                                    ) { chunk ->
                                         trySend(StreamEvent.Chunk(text = chunk, index = chunkIndex++))
                                         val frame = JsonObject(mapOf(
                                             "type" to JsonPrimitive("chatgpt_egress_chunk"),
@@ -153,43 +162,27 @@ class AuraStreamClient(
                                         webSocket.send(frame.toString())
                                     }
 
-                                    android.util.Log.i("AuraStreamClient", "ChatGPTWebViewBridge result: success=${webViewRes.isSuccess}")
-                                    if (webViewRes.isSuccess) {
-                                        webViewRes
-                                    } else if (chunkIndex == 0) {
-                                        android.util.Log.w("AuraStreamClient", "WebView bridge failed with 0 chunks, falling back to direct OkHttp client", webViewRes.exceptionOrNull())
-                                        // Fallback to direct OkHttp client only if 0 chunks were emitted
-                                        ChatGPTWebClient.streamConversation(prompt, sessionToken, model, thinkingEffort) { chunk ->
-                                            trySend(StreamEvent.Chunk(text = chunk, index = chunkIndex++))
-                                            val frame = JsonObject(mapOf(
-                                                "type" to JsonPrimitive("chatgpt_egress_chunk"),
-                                                "chunk" to JsonPrimitive(chunk)
-                                            ))
-                                            webSocket.send(frame.toString())
-                                        }
-                                    } else {
-                                        webViewRes
-                                    }
                                 } finally {
                                     progressJob.cancel()
+                                    egressBusy.set(false)
                                 }
 
                                 finalRes.onSuccess { fullText ->
-                                    android.util.Log.i("AuraStreamClient", "Phone egress completed successfully with ${fullText.length} chars")
                                     val doneFrame = JsonObject(mapOf(
                                         "type" to JsonPrimitive("chatgpt_egress_done"),
                                         "text" to JsonPrimitive(fullText)
                                     ))
                                     webSocket.send(doneFrame.toString())
-                                }.onFailure { error ->
-                                    android.util.Log.e("AuraStreamClient", "Phone egress failed: ${error.message}", error)
+                                }.onFailure {
                                     val errFrame = JsonObject(mapOf(
                                         "type" to JsonPrimitive("chatgpt_egress_error"),
-                                        "error" to JsonPrimitive(error.localizedMessage ?: "Egress stream error")
+                                        "error" to JsonPrimitive("ChatGPT Web không hoàn tất lượt gửi")
                                     ))
                                     webSocket.send(errFrame.toString())
                                 }
                             }
+                            egressJob.set(relay)
+                            if (terminal.get()) egressJob.getAndSet(null)?.cancel()
                         }
                         return
                     }
@@ -218,8 +211,12 @@ class AuraStreamClient(
                     t: Throwable,
                     response: Response?,
                 ) {
-                    activeWebSocket.set(null)
-                    if (!terminal.getAndSet(true)) trySend(StreamEvent.Failed(errorFor(t, response)))
+                    activeWebSocket.compareAndSet(webSocket, null)
+                    if (!terminal.getAndSet(true)) {
+                        val error = errorFor(t, response)
+                        val canRetry = !submitted.get() && error !in setOf(AuraError.Unauthorized, AuraError.Forbidden, AuraError.RateLimited)
+                        trySend(StreamEvent.Failed(error, canRetryAsRest = canRetry))
+                    }
                     close()
                 }
 
@@ -230,17 +227,24 @@ class AuraStreamClient(
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     // WebSocket fully closed - now safe to terminate the flow
-                    activeWebSocket.set(null)
+                    activeWebSocket.compareAndSet(webSocket, null)
+                    if (!terminal.getAndSet(true)) {
+                        trySend(StreamEvent.Failed(
+                            AuraError.Provider("cloud", ProviderIssue.INTERRUPTED),
+                            canRetryAsRest = !submitted.get(),
+                        ))
+                    }
                     close()
                 }
             },
         )
 
         awaitClose {
-            activeWebSocket.set(null)
-            webSocketRef.get()?.close(NORMAL_CLOSURE, null)
+            terminal.set(true)
+            egressJob.getAndSet(null)?.cancel()
+            activeWebSocket.compareAndSet(socket, null)
+            socket.close(NORMAL_CLOSURE, null)
             socket.cancel()
-            ChatGPTWebClient.cancelCurrentCall()
         }
     }
 
@@ -257,8 +261,8 @@ class AuraStreamClient(
      * OkHttp fails the socket when a ping goes unanswered, which detects a
      * genuinely dead connection without penalising a slow one.
      */
-    private fun client() =
-        ApiFactory.client(settings).newBuilder()
+    private fun client(destination: AuraSettings) =
+        ApiFactory.chatClient(destination).newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(PING_SECONDS, TimeUnit.SECONDS)
             .build()
@@ -271,8 +275,8 @@ class AuraStreamClient(
      * typed for REST works for streaming with no second setting to get
      * wrong.
      */
-    private fun streamUrl(sessionId: String?) =
-        settings.current.serverUrl
+    private fun streamUrl(sessionId: String?, serverUrl: String) =
+        serverUrl
             .takeIf { it.isNotBlank() }
             ?.toHttpUrlOrNull()
             ?.newBuilder()
@@ -308,8 +312,10 @@ class AuraStreamClient(
             )
 
             "complete" -> StreamEvent.Complete(
-                sessionId = str("session_id").orEmpty(),
-                messageId = str("message_id").orEmpty(),
+                sessionId = str("session_id")?.takeIf { it.isNotBlank() }
+                    ?: return StreamEvent.Failed(AuraError.Incompatible("missing session on complete")),
+                messageId = str("message_id")?.takeIf { it.isNotBlank() }
+                    ?: return StreamEvent.Failed(AuraError.Incompatible("missing message on complete")),
                 totalChunks = (frame["total_chunks"] as? JsonPrimitive)?.intOrNull ?: 0,
                 elapsedSeconds = num("elapsed_seconds") ?: 0.0,
                 firstChunkSeconds = num("first_chunk_seconds"),
@@ -317,6 +323,8 @@ class AuraStreamClient(
                 verifier = frame["verifier"] as? JsonObject,
                 provider = str("provider"),
             )
+
+            "interrupted" -> StreamEvent.Failed(AuraError.Provider("cloud", ProviderIssue.INTERRUPTED))
 
             "tool_consent_request" -> StreamEvent.ToolConsentRequest(
                 requestId = str("request_id").orEmpty(),
@@ -396,6 +404,10 @@ class AuraStreamClient(
  */
 sealed interface StreamEvent {
 
+    data object AttachmentReady : StreamEvent
+
+    data class ProviderChanged(val modeId: String) : StreamEvent
+
     /** The server accepted the message and is generating. */
     data class Started(
         val sessionId: String,
@@ -439,5 +451,5 @@ sealed interface StreamEvent {
     ) : StreamEvent
 
     /** Terminal failure. Nothing further will arrive. */
-    data class Failed(val error: AuraError) : StreamEvent
+    data class Failed(val error: AuraError, val canRetryAsRest: Boolean = false) : StreamEvent
 }

@@ -90,7 +90,7 @@ class StreamingAndVoiceExperienceTest {
         val repo = AuraRepository(
             settings = settings,
             session = store,
-            directGeminiWebChat = { prompt, onChunk ->
+            directGeminiWebChat = { prompt, _, onChunk ->
                 seenPrompts += prompt
                 if (seenPrompts.size == 1) {
                     onChunk("Đoạn mở đầu đã được trả về ")

@@ -55,6 +55,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.Color
 import com.aura.companion.R
+import com.aura.companion.data.AuraError
+import com.aura.companion.data.ProviderIssue
 import com.aura.companion.ui.components.YunaCrystalCrest
 import com.aura.companion.ui.theme.AuraIcons
 import com.aura.companion.ui.theme.auraBackgroundBrush
@@ -116,6 +118,7 @@ fun ChatScreen(
         val modeName = state.capabilities.displayName
         val phaseSuffix = when (state.turnPhase) {
             TurnPhase.PREPARING -> "Đang chuẩn bị..."
+            TurnPhase.UPLOADING_IMAGE -> "Đang tải ảnh..."
             TurnPhase.WAITING_FIRST_CONTENT -> "Đang chờ phản hồi..."
             TurnPhase.STREAMING -> "Đang trả lời..."
             else -> when (val c = state.connection) {
@@ -133,7 +136,7 @@ fun ChatScreen(
 
     val statusColor = when {
         state.connection is ConnectionState.Unavailable -> MaterialTheme.colorScheme.error
-        state.turnPhase == TurnPhase.STREAMING || state.turnPhase == TurnPhase.WAITING_FIRST_CONTENT ->
+        state.turnPhase in setOf(TurnPhase.UPLOADING_IMAGE, TurnPhase.STREAMING, TurnPhase.WAITING_FIRST_CONTENT) ->
             MaterialTheme.colorScheme.primary
         state.connection is ConnectionState.Connected || state.connection is ConnectionState.OnDevice ->
             MaterialTheme.colorScheme.tertiary
@@ -423,13 +426,10 @@ fun ChatScreen(
                     val needsModeSwitch = error.userMessage.contains("chưa hỗ trợ gửi ảnh", ignoreCase = true) ||
                         error.userMessage.contains("chưa hỗ trợ đính kèm ảnh", ignoreCase = true) ||
                         error.userMessage.contains("chỉ hỗ trợ văn bản", ignoreCase = true)
-                    val needsOpenAiKey = !needsModeSwitch && error.userMessage.contains("OpenAI API", ignoreCase = true)
-                    val needsGeminiLogin = !needsModeSwitch && !needsOpenAiKey && error.userMessage.contains("Gemini Web", ignoreCase = true)
-                    val needsWebLogin = !needsModeSwitch && !needsOpenAiKey && !needsGeminiLogin && (
-                        error.userMessage.contains("ChatGPT Web", ignoreCase = true) ||
-                            error.userMessage.contains("assistant response in DOM", ignoreCase = true) ||
-                            error.userMessage.contains("DOM Bridge", ignoreCase = true)
-                    )
+                    val provider = error as? AuraError.Provider
+                    val needsOpenAiKey = provider?.issue == ProviderIssue.CREDENTIAL
+                    val needsGeminiLogin = provider?.issue == ProviderIssue.LOGIN && provider.modeId == "direct_gemini_web"
+                    val needsWebLogin = provider?.issue == ProviderIssue.LOGIN && provider.modeId == "direct_web"
                     ErrorBanner(
                         message = error.userMessage,
                         onDismiss = viewModel::dismissError,
@@ -661,6 +661,10 @@ fun ChatScreen(
                 attachedImageBitmap = state.attachedImageBitmap,
                 supportsImageInput = state.capabilities.supportsImageInput,
                 activeModeName = state.capabilities.displayName,
+                destinationLabel = if (state.isSending) state.turnDestinationLabel else state.capabilities.dataDestinationLabel,
+                fallbackDestinationLabel = state.capabilities.fallbackDestinationLabel.takeIf {
+                    !state.isSending && state.attachedImageBase64 == null
+                },
                 onDraftChanged = viewModel::onDraftChanged,
                 onSend = viewModel::send,
                 onStartVoice = viewModel::startVoiceInput,

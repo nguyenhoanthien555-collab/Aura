@@ -90,6 +90,34 @@ pub(crate) fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+fn context_id(context: &Map<String, Value>, key: &str) -> Option<String> {
+    context
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.chars().count() <= MAX_ID_CHARS)
+        .map(str::to_owned)
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct ClientTurnIds {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_msg_id: Option<String>,
+}
+
+impl ClientTurnIds {
+    pub fn from_context(context: &Map<String, Value>) -> Self {
+        Self {
+            request_id: context_id(context, "request_id"),
+            conversation_id: context_id(context, "conversation_id"),
+            client_msg_id: context_id(context, "client_msg_id"),
+        }
+    }
+}
+
 impl ChatInput {
     pub fn rest(self) -> Result<Turn, InvalidTurn> {
         let session_id = supplied_id(self.session_id.clone())?.unwrap_or_else(new_id);
@@ -152,15 +180,18 @@ impl ChatInput {
                 }
             }
         }
-        let request_id = supplied_id(self.request_id)?.unwrap_or_else(|| {
-            if trim_message {
-                message_id.clone()
-            } else {
-                new_id()
-            }
-        });
-        let conversation_id =
-            supplied_id(self.conversation_id)?.unwrap_or_else(|| session_id.clone());
+        let request_id = supplied_id(self.request_id)?
+            .or_else(|| context_id(&self.context, "request_id"))
+            .unwrap_or_else(|| {
+                if trim_message {
+                    message_id.clone()
+                } else {
+                    new_id()
+                }
+            });
+        let conversation_id = supplied_id(self.conversation_id)?
+            .or_else(|| context_id(&self.context, "conversation_id"))
+            .unwrap_or_else(|| session_id.clone());
         let persona_version = self
             .persona_version
             .filter(|version| !version.is_empty())
@@ -185,6 +216,8 @@ pub(crate) struct Frame<'a> {
     pub message_id: &'a str,
     #[serde(flatten)]
     pub event: Event<'a>,
+    #[serde(flatten)]
+    client_ids: ClientTurnIds,
 }
 
 #[derive(Serialize)]
@@ -222,7 +255,13 @@ impl<'a> Frame<'a> {
             session_id,
             message_id,
             event,
+            client_ids: ClientTurnIds::default(),
         }
+    }
+
+    pub fn with_client_ids(mut self, ids: ClientTurnIds) -> Self {
+        self.client_ids = ids;
+        self
     }
 
     pub fn invalid(session_id: &'a str, message_id: &'a str, code: &'static str) -> Self {

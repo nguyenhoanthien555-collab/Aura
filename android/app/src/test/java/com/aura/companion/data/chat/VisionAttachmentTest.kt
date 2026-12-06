@@ -3,14 +3,19 @@ package com.aura.companion.data.chat
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
+import androidx.lifecycle.viewModelScope
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.settings.FakeSettings
 import com.aura.companion.ui.chat.ChatViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -24,9 +29,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VisionAttachmentTest {
+
+    private val viewModels = mutableListOf<ChatViewModel>()
 
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -37,7 +45,8 @@ class VisionAttachmentTest {
     }
 
     @After
-    fun tearDown() {
+    fun tearDown() = runBlocking {
+        viewModels.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
         Dispatchers.resetMain()
     }
 
@@ -97,6 +106,7 @@ class VisionAttachmentTest {
             isOnline = { true },
             attachmentStore = attStore,
         )
+        viewModels += vm
         assertEquals(1, vm.state.value.messages.size)
         assertTrue(vm.state.value.messages.first().attachmentMissing)
 
@@ -112,22 +122,107 @@ class VisionAttachmentTest {
         val convStore = InMemoryConversationStore()
         val convId = convStore.currentConversation().id
 
-        val older = attStore.saveJpegBytes(convId, "m1", byteArrayOf(1, 2, 3), store = convStore)
+        val destination = "direct_openai"
+        val older = attStore.saveJpegBytes(convId, "m1", byteArrayOf(1, 2, 3), store = convStore, destinationKey = destination)
         Thread.sleep(15)
-        val newer = attStore.saveJpegBytes(convId, "m2", byteArrayOf(4, 5, 6), store = convStore)
+        val newer = attStore.saveJpegBytes(convId, "m2", byteArrayOf(4, 5, 6), store = convStore, destinationKey = destination)
+        val first = StoredMessage("m1", "Ảnh đầu", Author.USER, 1L)
+        convStore.write(listOf(first, StoredMessage("m2", "Ảnh sau", Author.USER, 2L)))
 
         // Explicit follow-up references latest image
         assertTrue(AttachmentStore.isFollowUpImageReference("Nút đó ở đâu trong ảnh trên vậy em?"))
-        val resolved = attStore.resolveFollowUpAttachment("Nút đó ở đâu trong ảnh trên vậy em?", convId, convStore)
+        val resolved = attStore.resolveFollowUpAttachment("Nút đó ở đâu trong ảnh trên vậy em?", convId, convStore, destination)
         assertNotNull(resolved)
         assertEquals(newer.id, resolved!!.id)
 
         // Unrelated text does NOT re-send old images
         assertFalse(AttachmentStore.isFollowUpImageReference("Hôm nay Sài Gòn có mưa không em?"))
-        assertNull(attStore.resolveFollowUpAttachment("Hôm nay Sài Gòn có mưa không em?", convId, convStore))
+        assertNull(attStore.resolveFollowUpAttachment("Hôm nay Sài Gòn có mưa không em?", convId, convStore, destination))
+        assertNull(attStore.resolveFollowUpAttachment("Nút nào ở trong ảnh trên?", convId, convStore, "cloud:http://another/"))
+
+        convStore.write(listOf(first))
+        assertEquals(older.id, attStore.resolveFollowUpAttachment("Nút nào ở trong ảnh trên?", convId, convStore, destination)?.id)
 
         // Older record still exists but newer won
         assertTrue(attStore.existsOnDisk(older))
+    }
+
+    @Test
+    fun `retry of an image-only Web turn reuses the same attachment and outgoing message`() = runBlocking {
+        val settings = FakeSettings(intelligenceMode = "direct_gemini_web")
+        val conversation = InMemoryConversationStore()
+        val attachments = AttachmentStore(tempFolder.newFolder("web_retry"))
+        val base64 = AttachmentStore.encodeBase64Bytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 5, 6, 7))
+        val attempts = AtomicInteger()
+        val repo = AuraRepository(settings, session = conversation, directGeminiWebChat = { prompt, image, _ ->
+            assertTrue(prompt.contains("Phân tích và cho tôi biết về hình ảnh này."))
+            assertEquals(base64 to "image/jpeg", image)
+            if (attempts.incrementAndGet() == 1) Result.failure(IllegalStateException("Upload failed"))
+            else Result.success("Tớ đã xem ảnh.")
+        })
+        val vm = ChatViewModel(repo, settings, transcript = conversation, isOnline = { true }, attachmentStore = attachments)
+        viewModels += vm
+        vm.attachImage(stubImageBitmap(), base64)
+        vm.send()
+
+        val first = withTimeout(3_000) { vm.state.first { it.messages.any { message -> message.failed } } }
+        val failed = first.messages.single()
+        assertNotNull(failed.attachmentId)
+
+        vm.retry(failed.id)
+        val end = withTimeout(3_000) { vm.state.first { !it.isSending && it.messages.size == 2 } }
+        assertEquals(failed.id, end.messages.first().id)
+        assertFalse(end.messages.first().failed)
+        assertEquals(failed.attachmentId, end.messages.first().attachmentId)
+        assertEquals(2, attempts.get())
+        assertEquals(1, conversation.listAttachments(conversation.currentConversation().id).size)
+    }
+
+    @Test
+    fun `a text reference does not upload an older local image to a Web mode`() = runBlocking {
+        val settings = FakeSettings(intelligenceMode = "direct_web")
+        val conversation = InMemoryConversationStore()
+        val attachments = AttachmentStore(tempFolder.newFolder("web_text_reference"))
+        attachments.saveJpegBytes(conversation.currentConversation().id, "older-image", byteArrayOf(1, 2, 3), store = conversation)
+        val repo = AuraRepository(settings, session = conversation, directWebChat = { _, _, image, _ ->
+            assertNull(image)
+            Result.success("Tớ chưa thấy ảnh mới.")
+        })
+        val vm = ChatViewModel(repo, settings, transcript = conversation, isOnline = { true }, attachmentStore = attachments)
+        viewModels += vm
+        vm.onDraftChanged("Nút đó ở đâu trong ảnh trên?")
+        vm.send()
+
+        withTimeout(3_000) { vm.state.first { state -> state.messages.any { it.text == "Tớ chưa thấy ảnh mới." } } }
+        assertEquals(1, conversation.listAttachments(conversation.currentConversation().id).size)
+    }
+
+    @Test
+    fun `edit and regenerate reuse the original image without adding another file`() = runBlocking {
+        val settings = FakeSettings(intelligenceMode = "direct_web")
+        val conversation = InMemoryConversationStore()
+        val attachments = AttachmentStore(tempFolder.newFolder("web_regenerate"))
+        val base64 = AttachmentStore.encodeBase64Bytes(byteArrayOf(1, 2, 3))
+        val answers = AtomicInteger()
+        val repo = AuraRepository(settings, session = conversation, directWebChat = { _, _, image, _ ->
+            assertEquals(base64 to "image/jpeg", image)
+            Result.success("Phản hồi ảnh ${answers.incrementAndGet()}")
+        })
+        val vm = ChatViewModel(repo, settings, transcript = conversation, isOnline = { true }, attachmentStore = attachments)
+        viewModels += vm
+        vm.attachImage(stubImageBitmap(), base64)
+        vm.onDraftChanged("Đọc ảnh")
+        vm.send()
+        val initial = withTimeout(3_000) { vm.state.first { it.messages.any { msg -> msg.text == "Phản hồi ảnh 1" } } }
+        val user = initial.messages.first()
+        vm.editAndBranchMessage(user.id, "Đọc dòng cuối của ảnh")
+        val edited = withTimeout(3_000) { vm.state.first { it.messages.any { msg -> msg.text == "Phản hồi ảnh 2" } } }
+        vm.regenerateAssistantMessage(edited.messages.last().id)
+        val regenerated = withTimeout(3_000) { vm.state.first { it.messages.any { msg -> msg.text == "Phản hồi ảnh 3" } } }
+
+        assertEquals(user.attachmentId, regenerated.messages.first().attachmentId)
+        assertEquals("Đọc dòng cuối của ảnh", regenerated.messages.first().text)
+        assertEquals(1, conversation.listAttachments(conversation.currentConversation().id).size)
     }
 
     @Test
@@ -163,6 +258,7 @@ class VisionAttachmentTest {
                 isOnline = { true },
                 attachmentStore = attStore,
             )
+            viewModels += vm
 
             // Turn 1: attach image and send
             val b64 = AttachmentStore.encodeBase64Bytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 9, 8, 7))

@@ -8,7 +8,7 @@
         android:shortcutLongLabel="@string/shortcut_chat_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="com.aura.companion"
+            android:targetPackage="__APPLICATION_ID__"
             android:targetClass="com.aura.companion.MainActivity">
             <extra
                 android:name="initial_route"
@@ -24,7 +24,7 @@
         android:shortcutLongLabel="@string/shortcut_voice_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="com.aura.companion"
+            android:targetPackage="__APPLICATION_ID__"
             android:targetClass="com.aura.companion.MainActivity">
             <extra
                 android:name="start_voice"
@@ -40,7 +40,7 @@
         android:shortcutLongLabel="@string/shortcut_alarm_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="com.aura.companion"
+            android:targetPackage="__APPLICATION_ID__"
             android:targetClass="com.aura.companion.MainActivity">
             <extra
                 android:name="initial_route"
@@ -56,7 +56,7 @@
         android:shortcutLongLabel="@string/shortcut_memory_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="com.aura.companion"
+            android:targetPackage="__APPLICATION_ID__"
             android:targetClass="com.aura.companion.MainActivity">
             <extra
                 android:name="initial_route"

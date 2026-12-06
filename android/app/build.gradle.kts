@@ -1,4 +1,7 @@
 import java.util.Properties
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
 
 plugins {
     alias(libs.plugins.android.application)
@@ -14,36 +17,34 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-val localProperties = Properties().apply {
-    val file = rootProject.file("local.properties")
-    if (file.isFile) {
-        file.inputStream().use { load(it) }
-    }
-}
-
 fun signingProp(name: String): String? =
     keystoreProperties.getProperty(name)?.takeIf { it.isNotBlank() }
         ?: (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
         ?: System.getenv(name)?.takeIf { it.isNotBlank() }
 
-fun escapedBuildConfigString(raw: String): String =
-    "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+val registeredPackage = providers.gradleProperty("aura.registeredPackage")
+    .map { it.toBooleanStrict() }
+    .getOrElse(false)
+val appPackage = if (registeredPackage) "com.hoanthien.yuna.companion" else "com.aura.companion"
+val appVersionCode = providers.gradleProperty("aura.versionCode")
+    .map { value ->
+        value.toIntOrNull()?.takeIf { it in 1..2_100_000_000 }
+            ?: error("aura.versionCode must be an integer between 1 and 2100000000")
+    }
+    .getOrElse(2)
 
 android {
     namespace = "com.aura.companion"
-    compileSdk = 35
+    compileSdk = 36
 
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.aura.companion"
+        applicationId = appPackage
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
-
-        val defaultOpenAiKey = localProperties.getProperty("yuna.openai.default_key")?.trim().orEmpty()
-        buildConfigField("String", "DEFAULT_OPENAI_API_KEY", escapedBuildConfigString(defaultOpenAiKey))
+        targetSdk = 36
+        versionCode = appVersionCode
+        versionName = "0.1.1"
 
         testInstrumentationRunner = "com.aura.companion.GateAAndroidJUnitRunner"
 
@@ -150,6 +151,7 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
         jniLibs {
+            // GGML discovers its CPU backends under applicationInfo.nativeLibraryDir.
             useLegacyPackaging = true
         }
     }
@@ -159,6 +161,37 @@ android {
             isReturnDefaultValues = true
         }
     }
+}
+
+@CacheableTask
+abstract class GenerateLauncherShortcuts : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val template: RegularFileProperty
+
+    @get:Input
+    abstract val targetPackage: Property<String>
+
+    @get:OutputDirectory
+    abstract val resources: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        // Android's shortcut parser requires a literal package in the compiled XML.
+        val file = resources.file("xml/shortcuts.xml").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(template.get().asFile.readText().replace("__APPLICATION_ID__", targetPackage.get()))
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val name = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val launcherShortcuts = tasks.register<GenerateLauncherShortcuts>("generate${name}LauncherShortcuts") {
+        template.set(layout.projectDirectory.file("src/main/shortcuts.xml"))
+        targetPackage.set(variant.applicationId)
+        resources.set(layout.buildDirectory.dir("generated/launcher-shortcuts/${variant.name}"))
+    }
+    variant.sources.res?.addGeneratedSourceDirectory(launcherShortcuts, GenerateLauncherShortcuts::resources)
 }
 
 /*

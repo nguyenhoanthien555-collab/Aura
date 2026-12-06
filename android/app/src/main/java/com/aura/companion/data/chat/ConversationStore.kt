@@ -35,6 +35,14 @@ interface ConversationStore : Transcript, SessionStore {
 
     fun readMessages(conversationId: String): List<StoredMessage>
 
+    /** Appends to the captured branch if it is still current and the optional parent exists. */
+    fun appendMessage(
+        conversationId: String,
+        branchId: String,
+        message: StoredMessage,
+        requiredMessageId: String? = null,
+    ): Boolean
+
     fun renameConversation(conversationId: String, newTitle: String)
 
     fun setPinned(conversationId: String, pinned: Boolean)

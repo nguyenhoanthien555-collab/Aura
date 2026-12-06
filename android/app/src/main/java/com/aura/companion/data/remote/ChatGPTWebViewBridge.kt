@@ -21,6 +21,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import com.aura.companion.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -49,7 +51,9 @@ import java.util.UUID
 object ChatGPTWebViewBridge {
 
     private const val TAG = "ChatGPTWebViewBridge"
-    private const val CHATGPT_URL = "https://chatgpt.com/"
+    private const val CHATGPT_ORIGIN = "https://chatgpt.com"
+    private const val CHATGPT_URL = "$CHATGPT_ORIGIN/"
+    private val conversationPath = Regex("/c/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", RegexOption.IGNORE_CASE)
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; CPH2251) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.6613.88 Mobile Safari/537.36"
 
@@ -152,15 +156,17 @@ object ChatGPTWebViewBridge {
     }
 
     interface StreamCallbacks {
+        fun onUploadAccepted()
         fun onChunk(chunk: String)
         fun onDone(fullText: String)
         fun onError(error: String)
     }
 
-    private var activeCallbacks: StreamCallbacks? = null
+    @Volatile private var activeCallbacks: StreamCallbacks? = null
     @Volatile private var activeTurnId: String? = null
     @Volatile private var activeDeferred: CompletableDeferred<Result<String>>? = null
     private val turnMutex = Mutex()
+    private var localConversationId: String? = null
 
     /**
      * Immediately invalidates any in-flight ChatGPT Web turn so late JS callbacks
@@ -180,13 +186,23 @@ object ChatGPTWebViewBridge {
             val escaped = JsonPrimitive(prevTurn).toString()
             mainHandler.post {
                 webView?.evaluateJavascript(
-                    "window.__auraIntervals && window.__auraIntervals[$escaped] && " +
-                        "(clearInterval(window.__auraIntervals[$escaped]), delete window.__auraIntervals[$escaped]);",
+                    clearTurnScript(escaped),
                     null,
                 )
             }
         }
     }
+
+    private fun clearTurnScript(turnId: String): String = """
+        if (window.__auraIntervals?.[$turnId]) {
+            clearInterval(window.__auraIntervals[$turnId]);
+            delete window.__auraIntervals[$turnId];
+        }
+        if (window.__yunaReplyObserver?.turnId === $turnId) {
+            window.__yunaReplyObserver.cancel?.();
+            window.__yunaReplyObserver = null;
+        }
+    """.trimIndent()
 
     /**
      * Initializes the WebView on the main thread and loads https://chatgpt.com.
@@ -227,9 +243,10 @@ object ChatGPTWebViewBridge {
     /** Refreshes the WebView after the user signs in or verifies in [ChatGptWebLoginDialog]. */
     fun reloadPage() {
         mainHandler.post {
+            val view = webView ?: return@post
             isPageLoaded = false
             CookieManager.getInstance().flush()
-            webView?.loadUrl(CHATGPT_URL)
+            view.loadUrl(CHATGPT_URL)
         }
     }
 
@@ -314,7 +331,7 @@ object ChatGPTWebViewBridge {
 
     private fun setupWebView(wv: WebView) {
         try {
-            WebView.setWebContentsDebuggingEnabled(true)
+            WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         } catch (_: Exception) {}
 
         configureChatGptWebSettings(
@@ -335,11 +352,7 @@ object ChatGPTWebViewBridge {
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                val level = consoleMessage?.messageLevel() ?: ConsoleMessage.MessageLevel.LOG
-                val msg = consoleMessage?.message() ?: ""
-                val line = consoleMessage?.lineNumber() ?: 0
-                val src = consoleMessage?.sourceId() ?: ""
-                Log.d(TAG, "JS [$level] $msg ($src:$line)")
+                if (BuildConfig.DEBUG) Log.d(TAG, "WebView console level=${consoleMessage?.messageLevel()}")
                 return true
             }
         }
@@ -347,7 +360,7 @@ object ChatGPTWebViewBridge {
         wv.webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 Log.e(TAG, "ChatGPT Web renderer exited (crashed=${detail?.didCrash()})")
-                activeCallbacks?.onError("ChatGPT Web renderer exited")
+                activeCallbacks?.onError("WEB_INTERRUPTED:ChatGPT Web renderer exited")
                 activeCallbacks = null
                 activeTurnId = null
                 isPageLoaded = false
@@ -359,8 +372,7 @@ object ChatGPTWebViewBridge {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                Log.i(TAG, "onPageFinished: $url")
-                if (url?.contains("chatgpt.com") == true) {
+                if (WebImageUpload.isProviderPage(url, CHATGPT_ORIGIN)) {
                     isPageLoaded = true
                     view?.evaluateJavascript(ENSURE_VIEWPORT_HEIGHT_JS, null)
                 }
@@ -373,7 +385,8 @@ object ChatGPTWebViewBridge {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
-                    Log.w(TAG, "Main frame error: ${error?.description} (${request.url})")
+                    Log.w(TAG, "Main frame error code=${error?.errorCode}")
+                    activeCallbacks?.onError("WEB_NETWORK:Không kết nối được ChatGPT Web.")
                 }
             }
 
@@ -384,7 +397,7 @@ object ChatGPTWebViewBridge {
             ) {
                 super.onReceivedHttpError(view, request, errorResponse)
                 if (request?.isForMainFrame == true) {
-                    Log.w(TAG, "Main frame HTTP error: ${errorResponse?.statusCode} (${request.url})")
+                    Log.w(TAG, "Main frame HTTP error code=${errorResponse?.statusCode}")
                 }
             }
         }
@@ -431,6 +444,11 @@ object ChatGPTWebViewBridge {
      */
     private class AuraBridgeInterface {
         @JavascriptInterface
+        fun attachmentReady(turnId: String) {
+            if (turnId == activeTurnId) activeCallbacks?.onUploadAccepted()
+        }
+
+        @JavascriptInterface
         fun sendChunk(turnId: String, chunk: String) {
             if (activeTurnId == turnId) activeCallbacks?.onChunk(chunk)
         }
@@ -444,35 +462,47 @@ object ChatGPTWebViewBridge {
         }
 
         @JavascriptInterface
+        fun sendObservedReply(turnId: String, fullText: String) {
+            if (activeTurnId != turnId) return
+            Log.i(TAG, "Read the completed reply from the composer response stream")
+            sendDone(turnId, fullText)
+        }
+
+        @JavascriptInterface
         fun sendError(turnId: String, error: String) {
             if (activeTurnId != turnId) return
-            Log.e(TAG, "Bridge received error: $error")
             activeCallbacks?.onError(error)
+        }
+
+        @JavascriptInterface
+        fun reportMissingReply(turnId: String, assistantNodes: Int, newPrompt: Boolean, draftPresent: Boolean) {
+            if (activeTurnId != turnId) return
+            Log.w(TAG, "Reply observer timed out (assistantNodes=$assistantNodes, newPrompt=$newPrompt, draftPresent=$draftPresent)")
         }
     }
 
     /**
-     * Executes conversation turn by interacting with ChatGPT Web DOM.
-     * Operates natively in Chromium, bypassing Cloudflare Turnstile & Sentinel PoW.
+     * Executes a turn through the signed-in ChatGPT Web composer.
      */
     suspend fun streamConversation(
         prompt: String,
         sessionToken: String,
         model: String = "auto",
-        onChunk: (String) -> Unit
+        image: Pair<String, String>? = null,
+        onAttachmentReady: () -> Unit = {},
+        conversationId: String? = null,
+        onChunk: (String) -> Unit,
     ): Result<String> = turnMutex.withLock {
-        withContext(Dispatchers.IO) {
-        val deferredResult = CompletableDeferred<Result<String>>()
-        activeDeferred = deferredResult
-        val turnId = UUID.randomUUID().toString()
-        val escapedTurnId = JsonPrimitive(turnId).toString()
-        Log.i(TAG, "streamConversation called (prompt length: ${prompt.length})")
-
-        // Step 1: Ensure WebView exists and reset guest /uc/ threads back to clean homepage
-        val prepReady = CompletableDeferred<Boolean>()
-        mainHandler.post {
+        withContext(Dispatchers.Main.immediate) {
+            val deferredResult = CompletableDeferred<Result<String>>()
+            val turnId = UUID.randomUUID().toString()
+            val escapedTurnId = JsonPrimitive(turnId).toString()
+            activeDeferred = deferredResult
+            activeTurnId = turnId
+            var succeeded = false
             try {
                 val trimmedToken = sessionToken.trim()
+                val accountChanged = trimmedToken.isNotBlank() && trimmedToken != currentSessionToken
                 if (webView == null && applicationContext != null) {
                     val wv = WebView(applicationContext!!)
                     setupWebView(wv)
@@ -487,67 +517,50 @@ object ChatGPTWebViewBridge {
                     syncCookies(trimmedToken)
                 }
                 reattachToHostIfAvailable()
-                val wv = webView
-                if (wv == null) {
-                    Log.e(TAG, "WebView is null during streamConversation")
-                    deferredResult.complete(Result.failure(IllegalStateException("NEEDS_WEB_LOGIN:Chạm 'Mở ChatGPT Web' để khởi tạo phiên trực tiếp.")))
-                    prepReady.complete(false)
-                    return@post
-                }
+                val wv = webView ?: return@withContext Result.failure(
+                    IllegalStateException("NEEDS_WEB_LOGIN:Chạm 'Mở ChatGPT Web' để khởi tạo phiên trực tiếp.")
+                )
                 runCatching {
                     wv.onResume()
                     wv.resumeTimers()
                 }
                 val currentUrl = wv.url.orEmpty()
-                if (currentUrl.isBlank() || currentUrl.contains("/uc/") || !currentUrl.contains("chatgpt.com")) {
-                    Log.i(TAG, "Resetting bridge WebView to clean homepage (from url=$currentUrl)")
+                val conversationChanged = conversationId != null && conversationId != localConversationId
+                localConversationId = conversationId
+                if (currentUrl.contains("/uc/") || !WebImageUpload.isProviderPage(currentUrl, CHATGPT_ORIGIN) ||
+                    (accountChanged && isPageLoaded) || (conversationChanged && currentUrl != CHATGPT_URL)
+                ) {
                     isPageLoaded = false
                     wv.loadUrl(CHATGPT_URL)
                 }
-                prepReady.complete(true)
-            } catch (e: Exception) {
-                Log.e(TAG, "Exception preparing WebView in streamConversation", e)
-                deferredResult.complete(Result.failure(e))
-                prepReady.complete(false)
-            }
-        }
-
-        if (!prepReady.await()) {
-            return@withContext deferredResult.await()
-        }
-
-        // Step 2: Wait for homepage hydration before injecting JS so mid-navigation reloads never drop the script
-        var readyWaits = 0
-        while (!isPageLoaded && readyWaits < 60) {
-            delay(250L)
-            readyWaits++
-        }
-
-        // Step 3: Register callbacks and inject DOM streaming script
-        mainHandler.post {
-            try {
-                val targetWebView = webView
-                if (targetWebView == null) {
-                    deferredResult.complete(Result.failure(IllegalStateException("NEEDS_WEB_LOGIN:Chạm 'Mở ChatGPT Web' để khởi tạo phiên trực tiếp.")))
-                    return@post
+                var readyWaits = 0
+                while (!isPageLoaded && readyWaits < 60 && !deferredResult.isCompleted) {
+                    delay(250L)
+                    readyWaits++
+                }
+                if (deferredResult.isCompleted) return@withContext deferredResult.await()
+                val targetWebView = webView ?: return@withContext Result.failure(
+                    IllegalStateException("NEEDS_WEB_LOGIN:Chạm 'Mở ChatGPT Web' để khởi tạo phiên trực tiếp.")
+                )
+                if (image != null && !WebImageUpload.isProviderPage(targetWebView.url, CHATGPT_ORIGIN)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("NEEDS_WEB_LOGIN:Hãy mở ChatGPT Web để kiểm tra phiên đăng nhập trước khi gửi ảnh.")
+                    )
                 }
 
-                activeTurnId = turnId
                 activeCallbacks = object : StreamCallbacks {
+                    override fun onUploadAccepted() = onAttachmentReady()
+
                     override fun onChunk(chunk: String) {
                         onChunk(chunk)
                     }
 
                     override fun onDone(fullText: String) {
-                        if (!deferredResult.isCompleted) {
-                            deferredResult.complete(Result.success(fullText))
-                        }
+                        if (activeTurnId == turnId) activeDeferred?.complete(Result.success(fullText))
                     }
 
                     override fun onError(error: String) {
-                        if (!deferredResult.isCompleted) {
-                            deferredResult.complete(Result.failure(IllegalStateException(error)))
-                        }
+                        if (activeTurnId == turnId) activeDeferred?.complete(Result.failure(IllegalStateException(error)))
                     }
                 }
 
@@ -555,64 +568,99 @@ object ChatGPTWebViewBridge {
                     .replace("\u2028", "\\u2028")
                     .replace("\u2029", "\\u2029")
 
-                val jsCode = buildStreamConversationScript(escapedTurnId, escapedPrompt)
-                Log.i(TAG, "Dispatching stream JS on url=${targetWebView.url}")
-                targetWebView.evaluateJavascript(jsCode) { ret ->
-                    Log.i(TAG, "evaluateJavascript returned: $ret")
+                val jsCode = buildStreamConversationScript(escapedTurnId, escapedPrompt, image)
+                targetWebView.evaluateJavascript(jsCode, null)
+                val timeoutMs = 90_000L + if (image == null) 0L else WebImageUpload.TIMEOUT_MS
+                var outcome = withTimeoutOrNull(timeoutMs) { deferredResult.await() }
+                    ?: Result.failure(IllegalStateException("WEB_TIMEOUT:Hết thời gian chờ phản hồi từ ChatGPT Web."))
+                val threadPath = outcome.exceptionOrNull()?.message.orEmpty().substringAfter("WEB_READ_AGAIN:", "")
+                if (conversationPath.matches(threadPath) && activeTurnId == turnId &&
+                    WebImageUpload.isProviderPage(targetWebView.url, CHATGPT_ORIGIN)
+                ) {
+                    // The provider accepted the turn. Reopen its thread for observation only.
+                    Log.i(TAG, "Reopening submitted turn to read the reply")
+                    val recovered = CompletableDeferred<Result<String>>()
+                    activeDeferred = recovered
+                    val threadUrl = "$CHATGPT_ORIGIN$threadPath"
+                    isPageLoaded = false
+                    targetWebView.loadUrl(threadUrl)
+                    outcome = withTimeoutOrNull(25_000L) {
+                        while (!recovered.isCompleted && (!isPageLoaded ||
+                                targetWebView.url.orEmpty().substringBefore('?').substringBefore('#') != threadUrl)
+                        ) {
+                            delay(250L)
+                        }
+                        if (!recovered.isCompleted && activeTurnId == turnId) {
+                            val observer = buildStreamConversationScript(escapedTurnId, escapedPrompt, readExistingReply = true)
+                            targetWebView.evaluateJavascript(observer, null)
+                        }
+                        recovered.await()
+                    } ?: Result.failure(IllegalStateException("WEB_PROTOCOL:YUNA không đọc được phản hồi trong hội thoại đã gửi."))
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Exception in streamConversation", e)
-                deferredResult.complete(Result.failure(e))
-            }
-        }
-
-        var succeeded = false
-        try {
-            val outcome = withTimeoutOrNull(90_000L) { deferredResult.await() }
-                ?: Result.failure(IllegalStateException("Hết thời gian chờ phản hồi từ ChatGPT Web. Vui lòng thử lại hoặc mở ChatGPT Web để kiểm tra."))
-            succeeded = outcome.isSuccess
-            outcome
-        } finally {
-            mainHandler.post {
-                val wv = webView
-                wv?.evaluateJavascript(
-                    "window.__auraIntervals && window.__auraIntervals[$escapedTurnId] && " +
-                        "(clearInterval(window.__auraIntervals[$escapedTurnId]), delete window.__auraIntervals[$escapedTurnId]);",
-                    null,
-                )
+                succeeded = outcome.isSuccess
+                outcome
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "Web turn failed (${error.javaClass.simpleName})")
+                Result.failure(error)
+            } finally {
+                deferredResult.cancel()
+                val activeView = webView
+                activeView?.evaluateJavascript(clearTurnScript(escapedTurnId), null)
                 if (activeTurnId == turnId) {
                     activeTurnId = null
                     activeCallbacks = null
+                    activeDeferred?.cancel()
                     activeDeferred = null
                 }
-                // Pre-reset guest /uc/ threads (or recover after timeout/error) so the next turn is immediately ready
-                val finalUrl = wv?.url.orEmpty()
-                if (wv != null && (finalUrl.contains("/uc/") || !succeeded)) {
-                    Log.i(TAG, "Pre-resetting WebView for next turn (succeeded=$succeeded, url=$finalUrl)")
+                if (activeView != null && (activeView.url.orEmpty().contains("/uc/") || !succeeded)) {
                     isPageLoaded = false
-                    wv.loadUrl(CHATGPT_URL)
+                    activeView.loadUrl(CHATGPT_URL)
                 }
             }
         }
-        }
     }
 
-    internal fun buildStreamConversationScript(escapedTurnId: String, escapedPrompt: String): String = """
+    internal fun buildStreamConversationScript(
+        escapedTurnId: String,
+        escapedPrompt: String,
+        image: Pair<String, String>? = null,
+        readExistingReply: Boolean = false,
+    ): String = """
         (function() {
             try {
+                ${WebImageUpload.script(image, CHATGPT_ORIGIN, "ChatGPT Web", "AuraBridge", escapedTurnId, "#thread-bottom-container")}
+                const readExistingReply = $readExistingReply;
+                if (readExistingReply && window.location.origin !== "$CHATGPT_ORIGIN") {
+                    window.AuraBridge.sendError($escapedTurnId, "WEB_LOGIN:Hãy đăng nhập lại vào ChatGPT Web.");
+                    return "wrong-origin";
+                }
                 window.__auraIntervals = window.__auraIntervals || {};
+                function scheduleTurn(callback, delayMs) {
+                    window.__auraIntervals[$escapedTurnId] = setTimeout(callback, delayMs);
+                }
                 const turnStartTs = Date.now();
                 window.__yunaLastHttpErr = null;
+                ${if (image != null && !readExistingReply) ChatGptWebReplyObserver.script(escapedTurnId) else ""}
                 if (!window.__yunaFetchHooked && typeof window.fetch === 'function') {
                     window.__yunaFetchHooked = true;
                     const origFetch = window.fetch.bind(window);
                     window.fetch = function(input, init) {
-                        const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-                        const isConv = /\/backend-(api|anon)\/(f\/)?conversation/.test(url);
+                        const url = typeof input === 'string' || input instanceof URL ? String(input) : input?.url;
+                        const method = String(init?.method || input?.method || 'GET').toUpperCase();
+                        let isConv = false;
+                        try {
+                            const target = new URL(url, window.location.href);
+                            isConv = method === 'POST' && target.origin === "$CHATGPT_ORIGIN" &&
+                                /^\/backend-(api|anon)\/(f\/)?conversation$/.test(target.pathname);
+                        } catch (error) {}
+                        const observer = isConv ? window.__yunaReplyObserver : null;
                         return origFetch(input, init).then(function(res) {
                             if (isConv && res && res.status >= 400) {
                                 window.__yunaLastHttpErr = { status: res.status, ts: Date.now() };
                             }
+                            if (res?.ok && observer && observer === window.__yunaReplyObserver) observer.read(res);
                             return res;
                         });
                     };
@@ -711,17 +759,15 @@ object ChatGPTWebViewBridge {
                     return Boolean(node && node.closest && node.closest('form, dialog, [role="dialog"], nav, header, footer, aside'));
                 }
 
-                function findSemanticAssistantNodes() {
-                    const byRole = document.querySelectorAll('[data-message-author-role="assistant"], [data-message-role="assistant"]');
-                    if (byRole.length > 0) return Array.from(byRole);
-                    const byTurn = document.querySelectorAll('article[data-turn="assistant"] .markdown, [data-testid*="conversation-turn"] .markdown');
-                    if (byTurn.length > 0) return Array.from(byTurn);
-                    const byAttr = document.querySelectorAll('[data-turn="assistant"], [data-author="assistant"]');
-                    if (byAttr.length > 0) return Array.from(byAttr);
-                    const byMarkdown = Array.from(document.querySelectorAll('.markdown.prose, main .markdown'))
+                function findAssistantNodes() {
+                    const messageRoles = '[data-message-author-role="assistant"], [data-message-role="assistant"]';
+                    const byRole = Array.from(document.querySelectorAll(messageRoles)).filter(n => !isInsideExcludedChrome(n));
+                    if (byRole.length > 0) return byRole;
+                    const byTurn = Array.from(document.querySelectorAll('[data-turn="assistant"], [data-author="assistant"]'))
                         .filter(n => !isInsideExcludedChrome(n));
-                    if (byMarkdown.length > 0) return byMarkdown;
-                    return [];
+                    if (byTurn.length > 0) return byTurn;
+                    return Array.from(document.querySelectorAll('main .markdown, [role="main"] .markdown'))
+                        .filter(n => !isInsideExcludedChrome(n) && !n.closest('[data-turn="user"], [data-message-author-role="user"]'));
                 }
 
                 function isThinkingPlaceholder(txt) {
@@ -783,11 +829,11 @@ object ChatGPTWebViewBridge {
                     const matches = [];
                     for (const el of allEls) {
                         if (isInsideExcludedChrome(el)) continue;
-                        const txt = (el.textContent || '');
+                        const txt = (el.textContent || '').replace(/\s+/g, ' ');
                         if (txt.length >= anchorText.length && txt.length < 12000 && txt.includes(anchorText)) {
                             let childHas = false;
                             for (const ch of el.children) {
-                                if ((ch.textContent || '').includes(anchorText)) {
+                                if ((ch.textContent || '').replace(/\s+/g, ' ').includes(anchorText)) {
                                     childHas = true;
                                     break;
                                 }
@@ -820,8 +866,35 @@ object ChatGPTWebViewBridge {
                     return null;
                 }
 
-                function findAssistantNodes() {
-                    return findSemanticAssistantNodes();
+                function assistantMessageId(node) {
+                    const message = node.closest('[data-message-id]') || node.querySelector('[data-message-id]');
+                    return message && message.getAttribute('data-message-id');
+                }
+
+                function findReplyToLatestUserTurn(promptAnchor) {
+                    const userTurns = Array.from(document.querySelectorAll(
+                        '[data-message-author-role="user"], [data-message-role="user"], [data-turn="user"]'
+                    )).filter(node => !isInsideExcludedChrome(node));
+                    const userTurn = userTurns[userTurns.length - 1];
+                    if (userTurn) {
+                        const text = (userTurn.innerText || userTurn.textContent || '').replace(/\s+/g, ' ');
+                        if (!promptAnchor || !text.includes(promptAnchor)) return null;
+                        const replies = findAssistantNodes().filter(node =>
+                            Boolean(userTurn.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
+                        const reply = replies[replies.length - 1];
+                        if (reply) return reply;
+                    }
+                    return findPromptAnchoredAssistantNode(promptAnchor, 0);
+                }
+
+                function scrollToLatestReply(promptAnchor) {
+                    const matches = findPromptAnchorMatches(promptAnchor);
+                    const latest = matches[matches.length - 1];
+                    if (!latest) return;
+                    for (let node = latest.parentElement; node; node = node.parentElement) {
+                        const canScroll = node === document.scrollingElement || /^(auto|scroll)$/.test(getComputedStyle(node).overflowY);
+                        if (canScroll && node.scrollHeight > node.clientHeight) node.scrollTop = node.scrollHeight;
+                    }
                 }
 
                 function checkAndSend() {
@@ -829,7 +902,7 @@ object ChatGPTWebViewBridge {
                         document.querySelector('#challenge-running, #challenge-stage, [name="cf-turnstile-response"]')
                     );
                     const el = findComposer();
-                    if (!el) {
+                    if (!el && !readExistingReply) {
                         attempts++;
                         if (hasChallenge && attempts > 8) {
                             window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Trang yêu cầu xác minh hoặc đăng nhập. Hãy mở ChatGPT Web để hoàn tất.");
@@ -839,19 +912,23 @@ object ChatGPTWebViewBridge {
                             window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:Chưa sẵn sàng khung chat ChatGPT Web. Hãy mở ChatGPT Web để đăng nhập.");
                             return;
                         }
-                        setTimeout(checkAndSend, 250);
+                        scheduleTurn(checkAndSend, 250);
                         return;
                     }
 
                     // Dismiss informational popups only (never bypass auth or challenges)
-                    try {
-                        document.querySelectorAll("button[aria-label='Close']").forEach(b => b.click());
-                    } catch (e) {}
+                    if (!readExistingReply) {
+                        try {
+                            document.querySelectorAll("button[aria-label='Close']").forEach(b => b.click());
+                        } catch (e) {}
+                    }
 
                     const rawPrompt = $escapedPrompt;
                     const promptLines = rawPrompt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-                    const promptAnchor = (promptLines.length > 0 ? promptLines[promptLines.length - 1] : rawPrompt.trim()).slice(0, 64);
-                    const priorAssistantCount = findAssistantNodes().length;
+                    const promptAnchor = (promptLines[promptLines.length - 1] || '').replace(/\s+/g, ' ').slice(-64);
+                    const priorAssistants = new Map(findAssistantNodes().map(node => [node, extractCleanAssistantText(node)]));
+                    const priorAssistantIds = new Set(Array.from(priorAssistants.keys(), assistantMessageId).filter(Boolean));
+                    const priorAssistantTexts = new Set(priorAssistants.values());
                     const priorAnchorMatches = findPromptAnchorMatches(promptAnchor).length;
 
                     function getComposerText(composerEl) {
@@ -998,22 +1075,30 @@ object ChatGPTWebViewBridge {
                     }
 
                     const startUrl = window.location.href;
-                    insertPromptIntoComposer(el, rawPrompt);
+                    if (!readExistingReply) insertPromptIntoComposer(el, rawPrompt);
 
-                    function hasUnsentPrompt() {
-                        const liveEl = findComposer() || el;
-                        if (findStopButton()) return false;
-                        if (findAssistantNodes().length > priorAssistantCount) return false;
-                        if (window.location.href !== startUrl) return false;
-                        return getComposerText(liveEl).length >= Math.min(12, rawPrompt.trim().length);
+                    function findNewAssistantNode(nodes) {
+                        // Sending may replace the welcome or thinking node without increasing the node count.
+                        for (let i = nodes.length - 1; i >= 0; i--) {
+                            const node = nodes[i];
+                            const id = assistantMessageId(node);
+                            if (id) {
+                                if (!priorAssistantIds.has(id)) return node;
+                                continue;
+                            }
+                            const text = extractCleanAssistantText(node);
+                            if (text && text !== priorAssistants.get(node) && !priorAssistantTexts.has(text)) return node;
+                        }
+                        return null;
                     }
 
-                    function summarizeScopeButtons(composerEl) {
-                        const scope = findComposerScope(composerEl) || document;
-                        return Array.from(scope.querySelectorAll('button')).slice(-8).map(b =>
-                            (b.id || b.getAttribute('data-testid') || b.getAttribute('aria-label') || (b.innerText || '').trim() || b.type || 'btn').slice(0, 20) +
-                            (b.disabled ? ':dis' : '')
-                        ).join(',');
+                    function hasUnsentPrompt() {
+                        if (!window.__auraIntervals[$escapedTurnId]) return false;
+                        const liveEl = findComposer() || el;
+                        if (findStopButton()) return false;
+                        if (findNewAssistantNode(findAssistantNodes())) return false;
+                        if (window.location.href !== startUrl) return false;
+                        return getComposerText(liveEl).length >= Math.min(12, rawPrompt.trim().length);
                     }
 
                     let sendWait = 0;
@@ -1023,7 +1108,7 @@ object ChatGPTWebViewBridge {
                         if (!sendBtn) {
                             sendWait++;
                             if (sendWait <= 15) {
-                                setTimeout(triggerSend, 100);
+                                scheduleTurn(triggerSend, 100);
                                 return;
                             }
                             dispatchEnterKey(liveComposer);
@@ -1056,6 +1141,10 @@ object ChatGPTWebViewBridge {
                             }, 220);
                         }, 2100);
 
+                        watchReply();
+                    }
+
+                    function watchReply() {
                         let lastLen = 0;
                         let idleTicks = 0;
                         let fullText = "";
@@ -1072,7 +1161,7 @@ object ChatGPTWebViewBridge {
                                 } else if (httpErr.status === 403) {
                                     window.AuraBridge.sendError($escapedTurnId, "NEEDS_WEB_LOGIN:ChatGPT yêu cầu xác minh (HTTP 403). Hãy mở ChatGPT Web để kiểm tra phiên.");
                                 } else if (httpErr.status === 429) {
-                                    window.AuraBridge.sendError($escapedTurnId, "ChatGPT Web tạm thời giới hạn tốc độ (HTTP 429). Vui lòng đợi 30 giây rồi thử lại.");
+                                    window.AuraBridge.sendError($escapedTurnId, "WEB_RATE_LIMIT:ChatGPT Web tạm thời giới hạn tốc độ (HTTP 429).");
                                 } else {
                                     window.AuraBridge.sendError($escapedTurnId, "ChatGPT Web trả về lỗi HTTP " + httpErr.status + ". Vui lòng thử lại hoặc mở ChatGPT Web.");
                                 }
@@ -1080,10 +1169,10 @@ object ChatGPTWebViewBridge {
                             }
 
                             const currentAssistants = findAssistantNodes();
-                            let target = currentAssistants.length > priorAssistantCount
-                                ? currentAssistants[currentAssistants.length - 1]
-                                : null;
-                            if (!target) {
+                            let target = readExistingReply
+                                ? findReplyToLatestUserTurn(promptAnchor)
+                                : findNewAssistantNode(currentAssistants);
+                            if (!target && !readExistingReply) {
                                 target = findPromptAnchoredAssistantNode(promptAnchor, priorAnchorMatches);
                             }
                             const stopBtn = findStopButton();
@@ -1092,15 +1181,22 @@ object ChatGPTWebViewBridge {
 
                             if (!target) {
                                 waitAssistantTicks++;
+                                if (waitAssistantTicks === 25 || waitAssistantTicks === 100) {
+                                    scrollToLatestReply(promptAnchor);
+                                }
                                 const maxWaitTicks = sawStop ? 750 : 450;
                                 if (waitAssistantTicks > maxWaitTicks) {
+                                    const draftPresent = !readExistingReply && hasUnsentPrompt();
+                                    const newPrompt = findPromptAnchorMatches(promptAnchor).length > priorAnchorMatches;
+                                    window.AuraBridge.reportMissingReply($escapedTurnId, currentAssistants.length, newPrompt, draftPresent);
                                     clearInterval(intervalId);
                                     delete window.__auraIntervals[$escapedTurnId];
-                                    const stillUnsent = hasUnsentPrompt();
-                                    const diag = stillUnsent
-                                        ? "ChatGPT Web chưa gửi được tin nhắn (btns=" + summarizeScopeButtons(findComposer() || el) + "). Mở ChatGPT Web để kiểm tra."
-                                        : "Timeout waiting for assistant response in DOM";
-                                    window.AuraBridge.sendError($escapedTurnId, diag);
+                                    const threadPath = window.location.pathname;
+                                    const canReadAgain = !readExistingReply && newPrompt && !draftPresent && /^\/c\/[0-9a-f-]{36}$/i.test(threadPath);
+                                    const error = canReadAgain
+                                        ? 'WEB_READ_AGAIN:' + threadPath
+                                        : 'WEB_PROTOCOL:YUNA không tìm thấy phản hồi của lượt vừa gửi trên ChatGPT Web.';
+                                    window.AuraBridge.sendError($escapedTurnId, error);
                                 }
                                 return;
                             }
@@ -1113,7 +1209,7 @@ object ChatGPTWebViewBridge {
                                     if (waitAssistantTicks > maxWaitTicks) {
                                         clearInterval(intervalId);
                                         delete window.__auraIntervals[$escapedTurnId];
-                                        window.AuraBridge.sendError($escapedTurnId, "Hết thời gian chờ ChatGPT hoàn tất suy nghĩ. Vui lòng thử lại hoặc mở ChatGPT Web để chọn model nhanh hơn.");
+                                    window.AuraBridge.sendError($escapedTurnId, "WEB_TIMEOUT:Hết thời gian chờ ChatGPT hoàn tất suy nghĩ.");
                                     }
                                     return;
                                 }
@@ -1150,7 +1246,13 @@ object ChatGPTWebViewBridge {
                         window.__auraIntervals[$escapedTurnId] = intervalId;
                     }
 
-                    setTimeout(triggerSend, 180);
+                    if (readExistingReply) {
+                        watchReply();
+                    } else if (uploadImageThenSend) {
+                        uploadImageThenSend(el, rawPrompt, getComposerText, watchReply);
+                    } else {
+                        scheduleTurn(triggerSend, 180);
+                    }
                 }
 
                 checkAndSend();

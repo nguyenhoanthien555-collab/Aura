@@ -121,6 +121,7 @@ data class LocalAttachmentRecord(
     val sizeBytes: Long = 0L,
     val status: String = STATUS_LOCAL,
     val createdAt: Long = System.currentTimeMillis(),
+    val destinationKey: String? = null,
 ) {
     companion object {
         const val STATUS_LOCAL = "local"

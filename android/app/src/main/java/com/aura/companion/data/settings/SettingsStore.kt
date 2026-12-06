@@ -126,18 +126,6 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
                 editor.putString(KEY_TOKEN, DEFAULT_AUTH_TOKEN)
                 editor.putString(KEY_INTELLIGENCE_MODE, "cloud")
             }
-            if (currentVersion < 10) {
-                val seededKey = com.aura.companion.BuildConfig.DEFAULT_OPENAI_API_KEY.trim()
-                if (seededKey.isNotBlank()) {
-                    if (prefs.getString(KEY_DIRECT_OPENAI_API_KEY, "").isNullOrBlank()) {
-                        editor.putString(KEY_DIRECT_OPENAI_API_KEY, seededKey)
-                    }
-                    if (prefs.getString(KEY_DIRECT_OPENAI_MODEL, "").isNullOrBlank()) {
-                        editor.putString(KEY_DIRECT_OPENAI_MODEL, DEFAULT_DIRECT_OPENAI_MODEL)
-                    }
-                    editor.putString(KEY_INTELLIGENCE_MODE, "direct_openai")
-                }
-            }
             editor.putInt(KEY_VERSION, CURRENT_VERSION)
             editor.apply()
         }
@@ -156,9 +144,9 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         dynamicColour = prefs.getBoolean(KEY_DYNAMIC, false),
         intelligenceMode = prefs.getString(KEY_INTELLIGENCE_MODE, "cloud") ?: "cloud",
         allowCloudFallback = prefs.getBoolean(KEY_ALLOW_CLOUD_FALLBACK, false),
+        allowChatGptWebFallback = prefs.getBoolean(KEY_ALLOW_CHATGPT_WEB_FALLBACK, false),
         chatgptSessionToken = prefs.getString(KEY_CHATGPT_SESSION_TOKEN, "").takeIf { !it.isNullOrBlank() } ?: DEFAULT_CHATGPT_SESSION_TOKEN,
-        directOpenAiApiKey = prefs.getString(KEY_DIRECT_OPENAI_API_KEY, "")
-            ?: com.aura.companion.BuildConfig.DEFAULT_OPENAI_API_KEY.trim(),
+        directOpenAiApiKey = prefs.getString(KEY_DIRECT_OPENAI_API_KEY, "").orEmpty(),
         directOpenAiModel = prefs.getString(KEY_DIRECT_OPENAI_MODEL, DEFAULT_DIRECT_OPENAI_MODEL)
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_DIRECT_OPENAI_MODEL,
         persona = com.aura.companion.data.chat.PersonaPreferences(
@@ -289,6 +277,11 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         _settings.value = read()
     }
 
+    override fun setAllowChatGptWebFallback(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ALLOW_CHATGPT_WEB_FALLBACK, enabled).apply()
+        _settings.value = read()
+    }
+
     override fun setDirectOpenAiApiKey(apiKey: String) {
         prefs.edit().putString(KEY_DIRECT_OPENAI_API_KEY, apiKey.trim()).apply()
         _settings.value = read()
@@ -327,6 +320,7 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
             .putString(KEY_URL, "")
             .remove(KEY_TOKEN)
             .remove(KEY_CHATGPT_SESSION_TOKEN)
+            .remove(KEY_ALLOW_CHATGPT_WEB_FALLBACK)
             .putString(KEY_DIRECT_OPENAI_API_KEY, "")
             .apply()
         _settings.value = read()
@@ -355,6 +349,7 @@ class SettingsStore(context: Context) : DeviceSettings, com.aura.companion.sync.
         private const val KEY_DYNAMIC_REVEAL = "dynamic_colour_reveal_v2"
         private const val KEY_INTELLIGENCE_MODE = "intelligence_mode"
         private const val KEY_ALLOW_CLOUD_FALLBACK = "allow_cloud_fallback"
+        private const val KEY_ALLOW_CHATGPT_WEB_FALLBACK = "allow_chatgpt_web_fallback"
         private const val KEY_CHATGPT_SESSION_TOKEN = "chatgpt_session_token"
         private const val KEY_DIRECT_OPENAI_API_KEY = "direct_openai_api_key"
         private const val KEY_DIRECT_OPENAI_MODEL = "direct_openai_model"
@@ -447,6 +442,7 @@ data class AuraSettings(
     val directOpenAiModel: String = SettingsStore.DEFAULT_DIRECT_OPENAI_MODEL,
     val persona: com.aura.companion.data.chat.PersonaPreferences = com.aura.companion.data.chat.PersonaPreferences(),
     val voiceSpeechRate: Float = 1.0f,
+    val allowChatGptWebFallback: Boolean = false,
 ) {
     val isOnDevice: Boolean get() = intelligenceMode == "on_device"
 

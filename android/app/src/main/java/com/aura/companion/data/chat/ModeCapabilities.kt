@@ -3,6 +3,10 @@ package com.aura.companion.data.chat
 import com.aura.companion.data.settings.AuraSettings
 import java.util.Locale
 
+enum class ImageInputSupport(val canAttach: Boolean) {
+    SUPPORTED(true), WEB_SESSION(true), UNSUPPORTED_MODEL(false), UNSUPPORTED_ADAPTER(false),
+}
+
 /**
  * Verified per-mode capability snapshot (Plan §4.3 & §18.3 UX-01/UX-04).
  *
@@ -14,7 +18,7 @@ data class ModeCapabilities(
     val displayName: String,
     val shortSummary: String,
     val supportsStreaming: Boolean,
-    val supportsImageInput: Boolean,
+    val imageInput: ImageInputSupport,
     val supportsLocalMemory: Boolean,
     val supportsServerMemory: Boolean,
     val supportsLocalActions: Boolean,
@@ -27,8 +31,10 @@ data class ModeCapabilities(
     val historyBudgetCharsPerMessage: Int,
     val totalContextCharBudget: Int,
     val unsupportedImageReason: String? = null,
+    val fallbackDestinationLabel: String? = null,
 ) {
     val isStandalone: Boolean get() = !requiresServer
+    val supportsImageInput: Boolean get() = imageInput.canAttach
 
     companion object {
         private val VISION_OPENAI_PREFIXES = listOf("gpt-5", "gpt-4o", "gpt-4.1", "o4", "o3")
@@ -49,7 +55,7 @@ data class ModeCapabilities(
                 displayName = "Gemini Web",
                 shortSummary = "Dùng trực tiếp tài khoản Google trên trình duyệt tích hợp, không cần máy chủ riêng",
                 supportsStreaming = true,
-                supportsImageInput = false,
+                imageInput = ImageInputSupport.WEB_SESSION,
                 supportsLocalMemory = true,
                 supportsServerMemory = false,
                 supportsLocalActions = true,
@@ -61,7 +67,6 @@ data class ModeCapabilities(
                 historyBudgetMessages = 16,
                 historyBudgetCharsPerMessage = 1200,
                 totalContextCharBudget = 24_000,
-                unsupportedImageReason = "Gemini Web chưa hỗ trợ đính kèm ảnh từ khung chat. Hãy chuyển sang OpenAI API hoặc Server Core — tin nhắn và ảnh vẫn được giữ nguyên.",
             )
 
             "direct_web" -> ModeCapabilities(
@@ -69,7 +74,7 @@ data class ModeCapabilities(
                 displayName = "ChatGPT Web",
                 shortSummary = "Dùng trực tiếp tài khoản ChatGPT trên trình duyệt tích hợp, không cần máy chủ riêng",
                 supportsStreaming = true,
-                supportsImageInput = false,
+                imageInput = ImageInputSupport.WEB_SESSION,
                 supportsLocalMemory = true,
                 supportsServerMemory = false,
                 supportsLocalActions = true,
@@ -81,7 +86,6 @@ data class ModeCapabilities(
                 historyBudgetMessages = 8,
                 historyBudgetCharsPerMessage = 480,
                 totalContextCharBudget = 6_000,
-                unsupportedImageReason = "ChatGPT Web chưa hỗ trợ gửi ảnh qua cầu nối chat. Hãy chuyển sang OpenAI API hoặc Server Core — tin nhắn và ảnh vẫn được giữ nguyên.",
             )
 
             "direct_openai" -> {
@@ -92,7 +96,7 @@ data class ModeCapabilities(
                     displayName = "OpenAI API",
                     shortSummary = "Gọi trực tiếp api.openai.com bằng API key cá nhân ($model)",
                     supportsStreaming = true,
-                    supportsImageInput = visionSupported,
+                    imageInput = if (visionSupported) ImageInputSupport.SUPPORTED else ImageInputSupport.UNSUPPORTED_MODEL,
                     supportsLocalMemory = true,
                     supportsServerMemory = false,
                     supportsLocalActions = true,
@@ -104,6 +108,7 @@ data class ModeCapabilities(
                     historyBudgetMessages = 14,
                     historyBudgetCharsPerMessage = 1200,
                     totalContextCharBudget = 20_000,
+                    fallbackDestinationLabel = "ChatGPT Web".takeIf { settings.allowChatGptWebFallback },
                     unsupportedImageReason = if (visionSupported) {
                         null
                     } else {
@@ -121,7 +126,7 @@ data class ModeCapabilities(
                     "Chạy ngoại tuyến trên điện thoại (cần nạp tệp mô hình .gguf)"
                 },
                 supportsStreaming = true,
-                supportsImageInput = false,
+                imageInput = ImageInputSupport.UNSUPPORTED_ADAPTER,
                 supportsLocalMemory = true,
                 supportsServerMemory = false,
                 supportsLocalActions = true,
@@ -141,7 +146,7 @@ data class ModeCapabilities(
                 displayName = "Server Core",
                 shortSummary = "Kết nối tới máy chủ Yuna riêng (PC/Cloud) cho trí nhớ đồng bộ, thị giác và công cụ mở rộng",
                 supportsStreaming = true,
-                supportsImageInput = true,
+                imageInput = ImageInputSupport.SUPPORTED,
                 supportsLocalMemory = true,
                 supportsServerMemory = true,
                 supportsLocalActions = true,
@@ -153,6 +158,9 @@ data class ModeCapabilities(
                 historyBudgetMessages = 20,
                 historyBudgetCharsPerMessage = 1600,
                 totalContextCharBudget = 32_000,
+                fallbackDestinationLabel = "ChatGPT Web".takeIf {
+                    settings.allowChatGptWebFallback && settings.chatgptSessionToken.isNotBlank()
+                },
                 unsupportedImageReason = null,
             )
         }

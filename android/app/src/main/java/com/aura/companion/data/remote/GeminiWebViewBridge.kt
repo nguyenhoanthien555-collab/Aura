@@ -20,6 +20,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import com.aura.companion.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -43,7 +45,8 @@ import java.util.UUID
 object GeminiWebViewBridge {
 
     private const val TAG = "GeminiWebViewBridge"
-    private const val GEMINI_URL = "https://gemini.google.com/app"
+    private const val GEMINI_ORIGIN = "https://gemini.google.com"
+    private const val GEMINI_URL = "$GEMINI_ORIGIN/app"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
@@ -54,15 +57,17 @@ object GeminiWebViewBridge {
     private var hostContainerRef: WeakReference<FrameLayout>? = null
 
     interface StreamCallbacks {
+        fun onUploadAccepted()
         fun onChunk(chunk: String)
         fun onDone(fullText: String)
         fun onError(error: String)
     }
 
-    private var activeCallbacks: StreamCallbacks? = null
+    @Volatile private var activeCallbacks: StreamCallbacks? = null
     @Volatile private var activeTurnId: String? = null
     @Volatile private var activeDeferred: CompletableDeferred<Result<String>>? = null
     private val turnMutex = Mutex()
+    private var localConversationId: String? = null
 
     /**
      * Immediately invalidates any in-flight Gemini Web turn so late JS callbacks
@@ -202,9 +207,10 @@ object GeminiWebViewBridge {
     /** Refreshes the Gemini WebView after the user signs in via [GeminiWebLoginDialog]. */
     fun reloadPage() {
         mainHandler.post {
+            val view = webView ?: return@post
             isPageLoaded = false
             CookieManager.getInstance().flush()
-            webView?.loadUrl(GEMINI_URL)
+            view.loadUrl(GEMINI_URL)
         }
     }
 
@@ -223,7 +229,7 @@ object GeminiWebViewBridge {
 
     private fun setupWebView(wv: WebView) {
         try {
-            WebView.setWebContentsDebuggingEnabled(true)
+            WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         } catch (_: Exception) {}
 
         ChatGPTWebViewBridge.configureChatGptWebSettings(
@@ -243,11 +249,7 @@ object GeminiWebViewBridge {
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                val level = consoleMessage?.messageLevel() ?: ConsoleMessage.MessageLevel.LOG
-                val msg = consoleMessage?.message() ?: ""
-                val line = consoleMessage?.lineNumber() ?: 0
-                val src = consoleMessage?.sourceId() ?: ""
-                Log.d(TAG, "JS [$level] $msg ($src:$line)")
+                if (BuildConfig.DEBUG) Log.d(TAG, "WebView console level=${consoleMessage?.messageLevel()}")
                 return true
             }
         }
@@ -255,7 +257,7 @@ object GeminiWebViewBridge {
         wv.webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 Log.e(TAG, "Gemini Web renderer exited (crashed=${detail?.didCrash()})")
-                activeCallbacks?.onError("Gemini Web renderer exited")
+                activeCallbacks?.onError("WEB_INTERRUPTED:Gemini Web renderer exited")
                 activeCallbacks = null
                 activeTurnId = null
                 isPageLoaded = false
@@ -267,7 +269,6 @@ object GeminiWebViewBridge {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                Log.i(TAG, "onPageFinished: $url")
                 if (url?.contains("gemini.google.com") == true) {
                     isPageLoaded = true
                     view?.evaluateJavascript(ChatGPTWebViewBridge.ENSURE_VIEWPORT_HEIGHT_JS, null)
@@ -281,7 +282,8 @@ object GeminiWebViewBridge {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
-                    Log.w(TAG, "Main frame error: ${error?.description} (${request.url})")
+                    Log.w(TAG, "Main frame error code=${error?.errorCode}")
+                    activeCallbacks?.onError("WEB_NETWORK:Không kết nối được Gemini Web.")
                 }
             }
 
@@ -292,7 +294,7 @@ object GeminiWebViewBridge {
             ) {
                 super.onReceivedHttpError(view, request, errorResponse)
                 if (request?.isForMainFrame == true) {
-                    Log.w(TAG, "Main frame HTTP error: ${errorResponse?.statusCode} (${request.url})")
+                    Log.w(TAG, "Main frame HTTP error code=${errorResponse?.statusCode}")
                 }
             }
         }
@@ -319,6 +321,11 @@ object GeminiWebViewBridge {
 
     private class GeminiBridgeInterface {
         @JavascriptInterface
+        fun attachmentReady(turnId: String) {
+            if (turnId == activeTurnId) activeCallbacks?.onUploadAccepted()
+        }
+
+        @JavascriptInterface
         fun sendChunk(turnId: String, chunk: String) {
             if (activeTurnId == turnId) activeCallbacks?.onChunk(chunk)
         }
@@ -334,7 +341,6 @@ object GeminiWebViewBridge {
         @JavascriptInterface
         fun sendError(turnId: String, error: String) {
             if (activeTurnId != turnId) return
-            Log.e(TAG, "Gemini bridge received error: $error")
             activeCallbacks?.onError(error)
         }
     }
@@ -351,17 +357,18 @@ object GeminiWebViewBridge {
 
     suspend fun streamConversation(
         prompt: String,
+        image: Pair<String, String>? = null,
+        onAttachmentReady: () -> Unit = {},
+        conversationId: String? = null,
         onChunk: (String) -> Unit,
     ): Result<String> = turnMutex.withLock {
-        withContext(Dispatchers.IO) {
-        val deferredResult = CompletableDeferred<Result<String>>()
-        activeDeferred = deferredResult
-        val turnId = UUID.randomUUID().toString()
-        val escapedTurnId = JsonPrimitive(turnId).toString()
-        Log.i(TAG, "streamConversation called (prompt length: ${prompt.length})")
-
-        val prepReady = CompletableDeferred<Boolean>()
-        mainHandler.post {
+        withContext(Dispatchers.Main.immediate) {
+            val deferredResult = CompletableDeferred<Result<String>>()
+            val turnId = UUID.randomUUID().toString()
+            val escapedTurnId = JsonPrimitive(turnId).toString()
+            activeDeferred = deferredResult
+            activeTurnId = turnId
+            var succeeded = false
             try {
                 if (webView == null && applicationContext != null) {
                     val wv = WebView(applicationContext!!)
@@ -373,58 +380,38 @@ object GeminiWebViewBridge {
                     isInitialized = true
                 }
                 reattachToHostIfAvailable()
-                val wv = webView
-                if (wv == null) {
-                    deferredResult.complete(
-                        Result.failure(
-                            IllegalStateException("NEEDS_GEMINI_LOGIN:Chạm 'Mở Gemini Web' để đăng nhập Google và bật ngữ cảnh lớn 1M token.")
-                        )
-                    )
-                    prepReady.complete(false)
-                    return@post
-                }
+                val wv = webView ?: return@withContext Result.failure(
+                    IllegalStateException("NEEDS_GEMINI_LOGIN:Chạm 'Mở Gemini Web' để đăng nhập Google.")
+                )
                 runCatching {
                     wv.onResume()
                     wv.resumeTimers()
                 }
                 val currentUrl = wv.url.orEmpty()
-                if (currentUrl.isBlank() || !currentUrl.contains("gemini.google.com")) {
-                    Log.i(TAG, "Loading Gemini Web homepage (from url=$currentUrl)")
+                val conversationChanged = conversationId != null && conversationId != localConversationId
+                localConversationId = conversationId
+                if (!WebImageUpload.isProviderPage(currentUrl, GEMINI_ORIGIN) || (conversationChanged && currentUrl != GEMINI_URL)) {
                     isPageLoaded = false
                     wv.loadUrl(GEMINI_URL)
                 }
-                prepReady.complete(true)
-            } catch (e: Exception) {
-                Log.e(TAG, "Exception preparing Gemini WebView", e)
-                deferredResult.complete(Result.failure(e))
-                prepReady.complete(false)
-            }
-        }
-
-        if (!prepReady.await()) {
-            return@withContext deferredResult.await()
-        }
-
-        var readyWaits = 0
-        while (!isPageLoaded && readyWaits < 60) {
-            delay(250L)
-            readyWaits++
-        }
-
-        mainHandler.post {
-            try {
-                val targetWebView = webView
-                if (targetWebView == null) {
-                    deferredResult.complete(
-                        Result.failure(
-                            IllegalStateException("NEEDS_GEMINI_LOGIN:Chạm 'Mở Gemini Web' để khởi tạo phiên.")
-                        )
+                var readyWaits = 0
+                while (!isPageLoaded && readyWaits < 60 && !deferredResult.isCompleted) {
+                    delay(250L)
+                    readyWaits++
+                }
+                if (deferredResult.isCompleted) return@withContext deferredResult.await()
+                val targetWebView = webView ?: return@withContext Result.failure(
+                    IllegalStateException("NEEDS_GEMINI_LOGIN:Chạm 'Mở Gemini Web' để khởi tạo phiên.")
+                )
+                if (image != null && !WebImageUpload.isProviderPage(targetWebView.url, GEMINI_ORIGIN)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("NEEDS_GEMINI_LOGIN:Hãy mở Gemini Web để kiểm tra phiên đăng nhập trước khi gửi ảnh.")
                     )
-                    return@post
                 }
 
-                activeTurnId = turnId
                 activeCallbacks = object : StreamCallbacks {
+                    override fun onUploadAccepted() = onAttachmentReady()
+
                     override fun onChunk(chunk: String) {
                         onChunk(chunk)
                     }
@@ -446,29 +433,22 @@ object GeminiWebViewBridge {
                     .replace("\u2028", "\\u2028")
                     .replace("\u2029", "\\u2029")
 
-                val jsCode = buildStreamConversationScript(escapedTurnId, escapedPrompt)
-                Log.i(TAG, "Dispatching Gemini stream JS on url=${targetWebView.url}")
-                targetWebView.evaluateJavascript(jsCode) { ret ->
-                    Log.i(TAG, "Gemini evaluateJavascript returned: $ret")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Exception in Gemini streamConversation", e)
-                deferredResult.complete(Result.failure(e))
-            }
-        }
-
-        var succeeded = false
-        try {
-            val outcome = withTimeoutOrNull(95_000L) { deferredResult.await() }
-                ?: Result.failure(
-                    IllegalStateException("Hết thời gian chờ phản hồi từ Gemini Web. Vui lòng thử lại hoặc mở Gemini Web để kiểm tra đăng nhập.")
-                )
-            succeeded = outcome.isSuccess
-            outcome
-        } finally {
-            mainHandler.post {
-                val wv = webView
-                wv?.evaluateJavascript(
+                val jsCode = buildStreamConversationScript(escapedTurnId, escapedPrompt, image)
+                targetWebView.evaluateJavascript(jsCode, null)
+                val timeoutMs = 95_000L + if (image == null) 0L else WebImageUpload.TIMEOUT_MS
+                val outcome = withTimeoutOrNull(timeoutMs) { deferredResult.await() }
+                    ?: Result.failure(IllegalStateException("WEB_TIMEOUT:Hết thời gian chờ phản hồi từ Gemini Web."))
+                succeeded = outcome.isSuccess
+                outcome
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "Web turn failed (${error.javaClass.simpleName})")
+                Result.failure(error)
+            } finally {
+                deferredResult.cancel()
+                val activeView = webView
+                activeView?.evaluateJavascript(
                     "window.__auraGeminiIntervals && window.__auraGeminiIntervals[$escapedTurnId] && " +
                         "(clearInterval(window.__auraGeminiIntervals[$escapedTurnId]), delete window.__auraGeminiIntervals[$escapedTurnId]);",
                     null,
@@ -478,21 +458,26 @@ object GeminiWebViewBridge {
                     activeCallbacks = null
                     activeDeferred = null
                 }
-                val finalUrl = wv?.url.orEmpty()
-                if (wv != null && (!succeeded || !finalUrl.contains("gemini.google.com"))) {
-                    Log.i(TAG, "Recovering Gemini WebView after non-success/redirect (url=$finalUrl)")
+                if (activeView != null && (!succeeded || !WebImageUpload.isProviderPage(activeView.url, GEMINI_ORIGIN))) {
                     isPageLoaded = false
-                    wv.loadUrl(GEMINI_URL)
+                    activeView.loadUrl(GEMINI_URL)
                 }
             }
         }
-        }
     }
 
-    internal fun buildStreamConversationScript(escapedTurnId: String, escapedPrompt: String): String = """
+    internal fun buildStreamConversationScript(
+        escapedTurnId: String,
+        escapedPrompt: String,
+        image: Pair<String, String>? = null,
+    ): String = """
         (function() {
             try {
+                ${WebImageUpload.script(image, GEMINI_ORIGIN, "Gemini Web", "AuraGeminiBridge", escapedTurnId, "input-area-v2")}
                 window.__auraGeminiIntervals = window.__auraGeminiIntervals || {};
+                function scheduleTurn(callback, delayMs) {
+                    window.__auraGeminiIntervals[$escapedTurnId] = setTimeout(callback, delayMs);
+                }
                 const turnStartTs = Date.now();
                 window.__yunaGeminiHttpErr = null;
                 if (!window.__yunaGeminiFetchHooked && typeof window.fetch === 'function') {
@@ -831,7 +816,7 @@ object GeminiWebViewBridge {
                             window.AuraGeminiBridge.sendError($escapedTurnId, "NEEDS_GEMINI_LOGIN:Chưa sẵn sàng khung chat Gemini Web. Chạm 'Mở Gemini Web' để đăng nhập Google.");
                             return;
                         }
-                        setTimeout(checkAndSend, 250);
+                        scheduleTurn(checkAndSend, 250);
                         return;
                     }
 
@@ -845,6 +830,7 @@ object GeminiWebViewBridge {
                     insertPromptIntoComposer(el, rawPrompt);
 
                     function hasUnsentPrompt() {
+                        if (!window.__auraGeminiIntervals[$escapedTurnId]) return false;
                         const liveEl = findComposer() || el;
                         if (findStopButton()) return false;
                         if (findSemanticAssistantNodes().length > priorAssistantCount) return false;
@@ -866,7 +852,7 @@ object GeminiWebViewBridge {
                         if (!sendBtn) {
                             sendWait++;
                             if (sendWait <= 15) {
-                                setTimeout(triggerSend, 100);
+                                scheduleTurn(triggerSend, 100);
                                 return;
                             }
                             dispatchEnterKey(liveComposer);
@@ -894,6 +880,10 @@ object GeminiWebViewBridge {
                             }, 220);
                         }, 2100);
 
+                        watchReply();
+                    }
+
+                    function watchReply() {
                         let lastLen = 0;
                         let idleTicks = 0;
                         let fullText = "";
@@ -908,7 +898,7 @@ object GeminiWebViewBridge {
                                 if (httpErr.status === 401 || httpErr.status === 403) {
                                     window.AuraGeminiBridge.sendError($escapedTurnId, "NEEDS_GEMINI_LOGIN:Phiên Google Gemini cần đăng nhập lại (HTTP " + httpErr.status + "). Chạm 'Mở Gemini Web'.");
                                 } else if (httpErr.status === 429) {
-                                    window.AuraGeminiBridge.sendError($escapedTurnId, "Gemini Web tạm thời giới hạn tốc độ (HTTP 429). Vui lòng đợi 30 giây rồi thử lại.");
+                                    window.AuraGeminiBridge.sendError($escapedTurnId, "WEB_RATE_LIMIT:Gemini Web tạm thời giới hạn tốc độ (HTTP 429).");
                                 } else {
                                     window.AuraGeminiBridge.sendError($escapedTurnId, "Gemini Web trả về lỗi HTTP " + httpErr.status + ". Vui lòng thử lại hoặc mở Gemini Web.");
                                 }
@@ -948,7 +938,7 @@ object GeminiWebViewBridge {
                                     if (waitAssistantTicks > maxWaitTicks) {
                                         clearInterval(intervalId);
                                         delete window.__auraGeminiIntervals[$escapedTurnId];
-                                        window.AuraGeminiBridge.sendError($escapedTurnId, "Hết thời gian chờ Gemini Web trả lời. Mở Gemini Web để kiểm tra phiên đăng nhập.");
+                                        window.AuraGeminiBridge.sendError($escapedTurnId, "WEB_TIMEOUT:Hết thời gian chờ Gemini Web trả lời.");
                                     }
                                     return;
                                 }
@@ -981,7 +971,11 @@ object GeminiWebViewBridge {
                         window.__auraGeminiIntervals[$escapedTurnId] = intervalId;
                     }
 
-                    setTimeout(triggerSend, 180);
+                    if (uploadImageThenSend) {
+                        uploadImageThenSend(el, rawPrompt, getComposerText, watchReply);
+                    } else {
+                        scheduleTurn(triggerSend, 180);
+                    }
                 }
 
                 checkAndSend();

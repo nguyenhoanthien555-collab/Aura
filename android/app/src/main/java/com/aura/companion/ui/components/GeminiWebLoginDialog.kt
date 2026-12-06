@@ -3,7 +3,6 @@ package com.aura.companion.ui.components
 import android.annotation.SuppressLint
 import android.graphics.Rect
 import android.os.Message
-import android.util.Log
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
@@ -259,10 +258,6 @@ fun GeminiWebLoginDialog(
                                 )
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                        Log.d(
-                                            "GeminiWebLoginDialog",
-                                            "JS [${consoleMessage?.messageLevel()}] ${consoleMessage?.message()}",
-                                        )
                                         return true
                                     }
 

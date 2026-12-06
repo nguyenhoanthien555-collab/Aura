@@ -131,25 +131,28 @@ class InMemoryConversationStore(
 
     override fun write(messages: List<StoredMessage>) {
         synchronized(lock) {
-            val activeId = _activeConversationId.value
-            val prev = convs[activeId] ?: ConversationSummary(id = activeId, title = ConversationSummary.DEFAULT_TITLE)
-            val bounded = messages.toMutableList()
-            msgMap[activeId] = bounded
-            val firstUser = bounded.firstOrNull { it.author == Author.USER }?.text.orEmpty()
-            val resolvedTitle = if (prev.title == ConversationSummary.DEFAULT_TITLE && firstUser.isNotBlank()) {
-                ConversationSummary.autoTitleFrom(firstUser)
-            } else {
-                prev.title
-            }
-            val now = bounded.lastOrNull()?.timestamp ?: System.currentTimeMillis()
-            convs[activeId] = prev.copy(
-                title = resolvedTitle,
-                preview = bounded.lastOrNull()?.text.orEmpty().take(120),
-                updatedAt = maxOf(prev.updatedAt, now),
-                messageCount = bounded.size,
-            )
-            emitLocked()
+            val id = _activeConversationId.value
+            val conversation = convs[id] ?: ConversationSummary(id = id, title = ConversationSummary.DEFAULT_TITLE)
+            writeMessagesLocked(conversation, messages.toMutableList())
         }
+    }
+
+    private fun writeMessagesLocked(conversation: ConversationSummary, messages: MutableList<StoredMessage>) {
+        msgMap[conversation.id] = messages
+        val firstUser = messages.firstOrNull { it.author == Author.USER }?.text.orEmpty()
+        val title = if (conversation.title == ConversationSummary.DEFAULT_TITLE && firstUser.isNotBlank()) {
+            ConversationSummary.autoTitleFrom(firstUser)
+        } else {
+            conversation.title
+        }
+        val now = messages.lastOrNull()?.timestamp ?: System.currentTimeMillis()
+        convs[conversation.id] = conversation.copy(
+            title = title,
+            preview = messages.lastOrNull()?.text.orEmpty().take(120),
+            updatedAt = maxOf(conversation.updatedAt, now),
+            messageCount = messages.size,
+        )
+        emitLocked()
     }
 
     override fun clear() {
@@ -202,6 +205,23 @@ class InMemoryConversationStore(
 
     override fun readMessages(conversationId: String): List<StoredMessage> = synchronized(lock) {
         msgMap[conversationId]?.toList().orEmpty()
+    }
+
+    override fun appendMessage(
+        conversationId: String,
+        branchId: String,
+        message: StoredMessage,
+        requiredMessageId: String?,
+    ): Boolean = synchronized(lock) {
+        val conversation = convs[conversationId] ?: return false
+        val messages = msgMap[conversationId] ?: return false
+        if (conversation.activeBranchId != branchId ||
+            (requiredMessageId != null && messages.none { it.id == requiredMessageId }) ||
+            msgMap.values.any { entries -> entries.any { it.id == message.id } }
+        ) return false
+        messages.add(message)
+        writeMessagesLocked(conversation, messages)
+        true
     }
 
     override fun renameConversation(conversationId: String, newTitle: String) {

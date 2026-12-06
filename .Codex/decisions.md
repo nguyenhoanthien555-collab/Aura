@@ -1,5 +1,32 @@
 # Architectural decisions
 
+## 2026-12-06 16:45 — YUNA v2.2 Rust-First Free-Will Architecture & Shared GLM-4 Gateway
+
+- **Clean `Melvin56` vs corrupted `DevQuasar` GGUF**: Switched `GLM-4-9B-0414-abliterated` downloads strictly to `Melvin56/GLM-4-9B-0414-abliterated-GGUF` (`Q4_K_M` / `Q4_K_S`) after verifying DevQuasar's export degenerated on 2k-token VTuber prompts; enforce GBNF JSON-Schema envelopes (`glm4_envelope.rs` / `REPLY_SCHEMA`) because `llama-server` reports `Chat format: Generic`.
+- **Hybrid Bridge `/api/memory/graph` Coexistence**: Keep native Rust bi-temporal graph always accessible at `/api/memory/temporal-graph`, and mount `/api/memory/graph` natively only when `ChatBridge::handles_memory_graph()` is false so Axum never panics on overlapping bridge routes.
+- **Same-Tick Arbiter Cooldown Boundary**: In `InnerMindEngine::resolve_intent`, a `MindIntent::Speak` derived from a `claimed_impulse` already popped by `AttentionArbiter::evaluate_next` in the same tick bypasses re-checking `global_cooldown` against the dispatch timestamp `evaluate_next` just recorded milliseconds earlier.
+- **Standalone `desktop-stage/src-tauri` Cargo Package**: Declared an empty `[workspace]` table inside `desktop-stage/src-tauri/Cargo.toml` so Tauri v2 desktop dependencies stay decoupled from root `D:\YUNA\Cargo.toml` (`--locked --offline` workspace verification unaffected), and use a space-free `CARGO_TARGET_DIR` for GNU `windres` resource compilation on Windows.
+
+## 2026-12-05 — Android release identity and voice recovery
+
+- Keep `com.aura.companion` for existing installs and build the registered `com.hoanthien.yuna.companion` on request using `-Paura.registeredPackage=true`. Both use the same namespace and release key. Gradle generates literal target package names in the shortcut XML from each variant's application ID.
+- Build all native Android targets with 16 KiB ELF alignment on API 36. Keep native library extraction for GGML backend discovery and verify ELF headers in CI.
+- Scope voice transcripts to the captured conversation and branch, and append responses only when their user message is present. Retry the Android recognizer after a service disconnect before speech. An on-device request stays on-device.
+
+## 2026-12-05 — Chat turn destination and recovery
+
+- Capture the conversation, server or direct provider, session and fallback choice once. Bind terminal replies to that conversation. Retry WebSocket as REST only when the chat frame has yet to be sent.
+- Web fallback is an explicit setting for text. Each attachment keeps its destination key in the additive SQLite schema. Implicit recall requires that the original message is present in the active branch and the destination matches. Older attachments remain readable for deliberate retry.
+- Keep latency percentiles in process memory per mode and stage. Voice uses speech-recognition and playback callbacks. Rollout decisions use measured parity and device results.
+
+## 2026-12-05 — Android Web image attachments
+
+- `AuraRepository` receives the current image and MIME from the existing turn context. The direct Web adapters build a browser `File` on their own HTTPS origin and submit only after the composer confirms the attachment and the send button is ready.
+- ChatGPT Web can recover the completed public assistant text of an image turn from the same-origin response opened by its composer. The observer reads a bounded copy of the response and binds completion to the active turn. A confirmed submission can also reopen its conversation URL in read-only mode to recover the reply.
+- Upload and composer polling use the active turn's timer. Stopping the turn clears the timer. A failed turn can reuse its persisted attachment and message ID.
+- A local conversation switch opens a fresh Web composer. Web follow-ups use the provider thread context. Uploads from the local attachment store require an explicit attachment or retry.
+- OpenAI API fallback to ChatGPT Web remains limited to text turns. An image turn follows its selected destination.
+
 ## 2026-12-03 — Yuna Android Multi-Conversation SQLite Store, Mode Capability Matrix & Unified Context Contract (Plan v2 R1)
 
 - **Conversation vs Provider Session Separation**: Separate stable local `conversationId` from per-mode provider bindings `(conversationId, modeId) -> providerSessionId` inside `SqliteConversationStore` (`provider_bindings`), fixing the cross-mode overwrite where `Direct Web`/`Gemini Web` overwrote Server Core's `sessionId`.

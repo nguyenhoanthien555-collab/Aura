@@ -1,3 +1,33 @@
+## 2026-12-06 16:45 — YUNA v2.2 (100% Rust-First Free-Will + Shared GLM-4 + PRISMA Studio/Stage/Android) Complete
+
+- **Shared Local LLM Gateway (`:8088`)**: `yuna_llm` (`rust/yuna-transport/src/bin/yuna_llm.rs`) manages `llama-server.exe` serving `Melvin56/GLM-4-9B-0414-abliterated-GGUF` (`Q4_K_M` primary / `Q4_K_S` stream fallback, 41/41 GPU layers on RTX 4060) with `glm4_envelope.rs` GBNF tool-calling schema and `D:\YUNA-VTuber\vtuber\conversation.py` `REPLY_SCHEMA` alignment.
+- **Rust Autonomous Core (`D:\YUNA\Cargo.toml`, commits `379c890`)**:
+  - Continuous PAD + Drives (`yuna-brain::emotion_pad`), Attention Arbiter + Inner Mind (`yuna-autonomy`), L0–L4 Autonomy Dial + `< 5ms` Kill-Switch + Letta CoreBlock tools (`yuna-agent`), Bi-temporal Graph + CoreBlocks + Diary (`yuna-memory`), `neuro-sdk` WS protocol + 32x32 Screen Observer (`yuna-world`), Silero VAD + NLMS AEC + loopback + VieNeu streaming (`yuna-voice`), and Android JNI VAD recovery (`mobile-rs`).
+  - Live HTTP/SSE/WS endpoints in `yuna-transport` (`mind_routes.rs`, `neuro_routes.rs`) + `/studio` static SPA hosting alongside untouched `aura_web_ui.html` fallback and conditional `/api/memory/graph` ownership in hybrid bridge mode.
+- **PRISMA v3.0 Frontends (`2223d54`, `48f94d6`, `2b1c780`, `7f2c925`, `android/`)**:
+  - `web-studio/`: React + TS + Vite SPA at `/studio` (Three.js `@pixiv/three-vrm` canonical `yuna.vrm` presence via `GET /api/avatar/yuna.vrm`, Mind SSE, L0–L4 Dial + `Ctrl+Shift+Y` Kill-Switch, Memory Atlas CoreBlocks/Graph/Diary, Neuro-SDK & Runtime Telemetry).
+  - `desktop-stage/`: Standalone Tauri v2 Rust overlay (`transparent`, `alwaysOnTop`, Win32 click-through, `Ctrl+Shift+Y` hotkey, tray, `load_default_vrm` Rust command) + Three.js `@pixiv/three-vrm` auto-loading `D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm` + Live2D hook (`proceduralAvatar.ts` removed).
+  - `android/`: Control Hub & `LiveDuplexCallActivity` synced with Rust Mind/Autonomy/Kill-Switch APIs + `VoiceNativeBridge` JNI VAD recovery hooks (`655` JVM unit tests per flavor).
+
+## 2026-12-06 — Android 16 và phát hành Aura 0.1.1
+
+- Target API 36 và 16 KB ELF cho 37 thư viện native trên arm64-v8a và x86_64. APK/AAB có chữ ký khớp chứng chỉ gói `com.hoanthien.yuna.companion` trên Android Developer Console. Build mặc định giữ `com.aura.companion` và cờ Gradle chọn gói đã đăng ký. [Hướng dẫn build Android](../docs/ANDROID.md#signing-and-distribution)
+- Orca `Aura_API36_16K` qua 12 bài hồi quy và chạy được APK ký của gói đăng ký. 644 bài JVM qua mỗi flavor, cùng 102 bài Python và 16 bài Rust transport. Lịch sử thoại ghi theo nhánh gốc và dịch vụ nhận diện có thể kết nối lại sau lỗi ngắt trước khi nghe. Kiểm thử thoại đầu cuối trên điện thoại vẫn còn mở.
+
+## 2026-12-05 — Vòng đời lượt chat, hợp đồng ảnh và đo độ trễ
+
+- Android giữ chế độ, đích, hội thoại và lựa chọn fallback theo lượt. OpenAI API xử lý hủy và lỗi quota/rate có kiểu. WebSocket chỉ chuyển sang REST khi chưa gửi lượt. Composer hiện đích gửi, giai đoạn tải ảnh và đợi phản hồi.
+- Android gửi mã lượt và mã ảnh qua hợp đồng chat Core. FastAPI và Rust xác nhận ID tương quan. SQLite v2 thêm đích gửi của ảnh để gắn lại khi thử, sửa nhánh và tạo lại. Đã bỏ cấu hình key khỏi APK, giới hạn log WebView và chặn upload screenshot quá cỡ trước multipart parser.
+- Kiểm chứng đạt `642/642` JVM test cho mỗi flavor, `9/9` instrumentation test WebView và SQLite trên `Yuna_API35` gắn với Orca, `71/71` pytest chat/Android, `16/16` test Rust transport và `31/31` test Python native wheel. Hai APK release đã xác minh chữ ký v2/v3. Benchmark và các mục nghiệm thu còn mở có trong [kế hoạch nâng cấp](../docs/YUNA_SYSTEM_UPGRADE_PLAN_2026-12-05.md).
+- Gemini Web đã hiển thị đúng mã ảnh thử trên OPPO CPH2251 chạy Android 13. Bản Automation Release cuối đọc được phản hồi ChatGPT Web hoàn tất từ luồng của trình soạn tin. Đang thiếu bước đối chiếu mã hiển thị của lượt ChatGPT trên OPPO vì ADB đã ngắt. Máy ảo Orca kiểm tra nội dung phản hồi bằng trang mô phỏng.
+
+## 2026-12-05 — Ảnh trong Gemini Web và ChatGPT Web
+
+- Android chat dùng luồng chọn ảnh và `AttachmentStore` hiện có. `AuraRepository` chuyển ảnh và MIME tới đúng WebView. Bridge chỉ bấm gửi sau khi composer nhận ảnh và sẵn sàng gửi.
+- Hủy lượt dừng phần chờ trên WebView. Thử lại dùng ảnh từ tin nhắn cũ. Chuyển cuộc trò chuyện mở composer mới trên WebView.
+- `636/636` unit test trên mỗi flavor. `5/5` test trên Android WebView API 35 với trang mô phỏng. `22/22` pytest provider và sync Android. Nghiệm thu đầu cuối với hai phiên đăng nhập thật còn mở.
+- [Kế hoạch nâng cấp hệ thống](../docs/YUNA_SYSTEM_UPGRADE_PLAN_2026-12-05.md).
+
 ## 2026-12-05 01:15 — Yuna PRISMA v3.0 Crystal Editorial UI/UX Redesign Complete, Visually Verified & Signed (`632/632` Tests)
 
 Studied the owner's actual visual taste & design system from `E:\Rhythm game (no name yet)\prisma` (PRISMA v3.0 Crystal Hub) and redesigned Yuna across Android Mobile (`com.aura.companion`) and Desktop Web Console (`aura_web_ui.html`, `web/companion.js`) to eliminate muddy terracotta/espresso tones and nested card-soup clutter:

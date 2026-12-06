@@ -9,7 +9,7 @@ from server.runtime import get_runtime
 from server.session import session_manager
 from server.auth import verify_token
 from server.errors import classify
-from server.models import ChatRequest, ChatResponse
+from server.models import ChatRequest, ChatResponse, chat_turn_ids
 from core.logger import logger
 
 
@@ -74,8 +74,9 @@ async def chat(request: ChatRequest, token: str = Depends(verify_token)):
         )
 
         elapsed = time.time() - start_time
-        req_id = request.request_id or str(uuid.uuid4())
-        conv_id = request.conversation_id or session.session_id
+        turn_ids = chat_turn_ids(chat_context)
+        req_id = request.request_id or turn_ids.get("request_id") or str(uuid.uuid4())
+        conv_id = request.conversation_id or turn_ids.get("conversation_id") or session.session_id
         provider_name = getattr(
             runtime.engine.conversation.llm,
             "provider_name",

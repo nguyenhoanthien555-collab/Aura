@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.aura.companion.data.AuraRepository
 import com.aura.companion.data.remote.DirectOpenAiClient
 import com.aura.companion.data.remote.DirectWebPromptBuilder
+import com.aura.companion.data.remote.StreamEvent
 import com.aura.companion.data.settings.AuraSettings
 import com.aura.companion.data.settings.FakeSettings
 import com.aura.companion.ui.chat.ChatMessage
@@ -15,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -33,6 +35,29 @@ import org.junit.Test
 class MultiConversationAndPersonaTest {
 
     private val createdViewModels = mutableListOf<ChatViewModel>()
+
+    @Test
+    fun `a delayed stream uses the mode and conversation selected when it was created`() = runBlocking {
+        val store = InMemoryConversationStore()
+        val originalId = store.currentConversation().id
+        store.write(listOf(StoredMessage("one", "Nội dung của hội thoại đầu", Author.USER, 1L)))
+        val settings = FakeSettings(intelligenceMode = "direct_web")
+        val repository = AuraRepository(settings, session = store, directWebChat = { prompt, _, _, _ ->
+            assertTrue(prompt.contains("Nội dung của hội thoại đầu"))
+            assertFalse(prompt.contains("Nội dung của hội thoại sau"))
+            Result.success("Trả lời hội thoại đầu.")
+        }, directGeminiWebChat = { _, _, _ -> error("The turn was already routed to ChatGPT Web") })
+
+        val queued = repository.stream("Trả lời giúp tớ")
+        val newId = store.createConversation().id
+        store.write(listOf(StoredMessage("two", "Nội dung của hội thoại sau", Author.USER, 2L)))
+        settings.setIntelligenceMode("direct_gemini_web")
+
+        val result = queued.toList().last() as StreamEvent.Complete
+        assertEquals("chatgpt_web_direct", result.provider)
+        assertEquals(result.sessionId, store.providerSessionFor(originalId, "direct_web"))
+        assertNull(store.providerSessionFor(newId, "direct_web"))
+    }
 
     @Before
     fun setUp() {
@@ -59,7 +84,7 @@ class MultiConversationAndPersonaTest {
         val repo = AuraRepository(
             settings = settings,
             session = store,
-            directGeminiWebChat = { prompt, onChunk ->
+            directGeminiWebChat = { prompt, _, onChunk ->
                 val reply = if (prompt.contains("Dự án A")) "Đã nắm dự án A." else "Đã nắm dự án B."
                 onChunk(reply)
                 Result.success(reply)
@@ -159,7 +184,7 @@ class MultiConversationAndPersonaTest {
         val repo = AuraRepository(
             settings = settings,
             session = store,
-            directWebChat = { _, _, onChunk ->
+            directWebChat = { _, _, _, onChunk ->
                 onChunk("Đồng bộ tức thì!")
                 Result.success("Đồng bộ tức thì!")
             },
@@ -264,15 +289,12 @@ class MultiConversationAndPersonaTest {
 
     @Test
     fun `I04 unsupported image mode blocks before sending and preserves draft and attachment`() = runBlocking {
-        val settings = FakeSettings(intelligenceMode = "direct_web")
-        var webCalled = false
-        val repo = AuraRepository(
-            settings = settings,
-            directWebChat = { _, _, _ ->
-                webCalled = true
-                Result.success("should not run")
-            },
+        val settings = FakeSettings(
+            intelligenceMode = "direct_openai",
+            directOpenAiApiKey = "sk-test",
+            directOpenAiModel = "text-only-model",
         )
+        val repo = AuraRepository(settings)
         val vm = ChatViewModel(repository = repo, settings = settings, isOnline = { true })
         createdViewModels += vm
 
@@ -281,7 +303,6 @@ class MultiConversationAndPersonaTest {
         vm.send()
 
         val st = vm.state.value
-        assertFalse("Web bridge must never be called when image is unsupported", webCalled)
         assertNotNull("User must see explicit unsupported image guidance", st.error)
         assertTrue(st.error!!.userMessage.contains("ảnh"))
         assertEquals("Draft must be preserved on capability block", "Đọc lỗi giúp anh ảnh này", st.draft)
@@ -307,9 +328,12 @@ class MultiConversationAndPersonaTest {
     @Test
     fun `ModeCapabilities accurately distinguishes standard vs automation and vision support`() {
         val gemini = ModeCapabilities.resolve(AuraSettings(intelligenceMode = "direct_gemini_web"))
-        assertFalse(gemini.supportsImageInput)
+        assertTrue(gemini.supportsImageInput)
         assertTrue(gemini.isStandalone)
         assertTrue(gemini.dataDestinationDetail.contains("gemini.google.com"))
+
+        val chatGpt = ModeCapabilities.resolve(AuraSettings(intelligenceMode = "direct_web"))
+        assertTrue(chatGpt.supportsImageInput)
 
         val openAi = ModeCapabilities.resolve(AuraSettings(intelligenceMode = "direct_openai", directOpenAiModel = "gpt-5-nano"))
         assertTrue(openAi.supportsImageInput)
@@ -338,7 +362,7 @@ class MultiConversationAndPersonaTest {
         val repo = AuraRepository(
             settings = settings,
             session = store,
-            directGeminiWebChat = { _, _ ->
+            directGeminiWebChat = { _, _, _ ->
                 replyNum++
                 Result.success("Phản hồi phiên bản $replyNum")
             },

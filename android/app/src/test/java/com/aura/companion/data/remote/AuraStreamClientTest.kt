@@ -291,7 +291,7 @@ class AuraStreamClientTest {
     }
 
     @Test
-    fun `a socket closed mid-reply terminates without a terminal frame`() {
+    fun `closing mid-reply preserves chunks and reports interruption without replay`() {
 
         val client = clientFor { socket ->
             socket.send("""{"type":"started","session_id":"s-1","message_id":"m-1"}""")
@@ -305,12 +305,10 @@ class AuraStreamClientTest {
         // What arrived is kept.
         assertEquals("Half a sen", events.filterIsInstance<StreamEvent.Chunk>().single().text)
 
-        // And the flow ends rather than hanging - with no Complete and no
-        // Failed. ChatViewModel.streamReply settles the bubble after
-        // collection for exactly this shape; relying on the Complete branch
-        // alone would leave the send button spinning forever.
         assertFalse(events.any { it is StreamEvent.Complete })
-        assertFalse(events.any { it is StreamEvent.Failed })
+        val failure = events.last() as StreamEvent.Failed
+        assertEquals(com.aura.companion.data.ProviderIssue.INTERRUPTED, (failure.error as AuraError.Provider).issue)
+        assertFalse(failure.canRetryAsRest)
     }
 
     @Test

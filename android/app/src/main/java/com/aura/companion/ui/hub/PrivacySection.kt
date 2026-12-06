@@ -89,6 +89,18 @@ fun PrivacySection(
         }
 
         SettingsSection(
+            title = "Chuyển sang ChatGPT Web",
+        ) {
+            ToggleRow(
+                title = "Cho phép gửi văn bản đến ChatGPT Web",
+                subtitle = "Tin nhắn và ngữ cảnh có thể đến phiên ChatGPT Web khi OpenAI API hết hạn mức hoặc Server Core yêu cầu chuyển.",
+                icon = AuraIcons.Cloud,
+                checked = device.allowChatGptWebFallback,
+                onCheckedChange = viewModel::setAllowChatGptWebFallback,
+            )
+        }
+
+        SettingsSection(
             title = "Lưu trữ trên điện thoại này",
             subtitle = "Lịch sử hội thoại, trí nhớ cục bộ và khóa cấu hình",
         ) {

@@ -717,6 +717,8 @@ fun Composer(
     attachedImageBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
     supportsImageInput: Boolean = true,
     activeModeName: String = "",
+    destinationLabel: String? = null,
+    fallbackDestinationLabel: String? = null,
     onStartVoice: (() -> Unit)? = null,
     onStopVoice: (() -> Unit)? = null,
     onAttachImage: ((androidx.compose.ui.graphics.ImageBitmap, String) -> Unit)? = null,
@@ -789,6 +791,17 @@ fun Composer(
         shadowElevation = 0.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            if (destinationLabel != null && (draft.isNotBlank() || attachedImageBitmap != null || isSending)) {
+                val fallback = fallbackDestinationLabel?.let { " · Có thể chuyển văn bản tới $it" }.orEmpty()
+                Text(
+                    text = "Gửi tới $destinationLabel$fallback",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (attachedImageBitmap != null) {
                 Row(
                     modifier = Modifier

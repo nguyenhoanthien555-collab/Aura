@@ -1,5 +1,108 @@
 # Progress
 
+## 2026-12-06 16:45 — YUNA v2.2 (100% Rust-First Free-Will + Shared `GLM-4-9B-0414-abliterated`) Complete
+
+Executed all waves of [Kế hoạch YUNA v2.2 Rust-First & Shared GLM-4](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md) via `/swarm` coordination:
+
+- **Wave 1 (`379c890`, Slices S0–S5)**:
+  - **S0 (`yuna_llm` + Shared `:8088` Gateway)**: Downloaded verified `Melvin56/GLM-4-9B-0414-abliterated-GGUF` (`Q4_K_M` 6,166,574,880 B + `Q4_K_S` 5,758,482,208 B, 41/41 GPU layers on RTX 4060 8 GB, TTFT `130.5 ms` @ `35.09 tok/s`), built `rust/yuna-transport/src/bin/yuna_llm.rs` (VRAM preflight + Windows Job Object), `glm4_envelope.rs` (GBNF strict JSON-schema tool envelope + `<think>` stripping), and minimal `REPLY_SCHEMA` patch in `D:\YUNA-VTuber\vtuber\conversation.py` (`20/20` live VTuber turns clean, `151/151` VTuber pytest pass).
+  - **S1 & S2 (`yuna-brain`, `yuna-autonomy`, `yuna-agent`)**: Implemented 3-axis PAD + 4-Drive `AffectState` (`emotion_pad.rs`), `AttentionArbiter` + `ImpulseQueue` + `SuppressionWindow` (`arbiter.rs`), `InnerMindEngine` adaptive heartbeat (`inner_mind.rs`), and `AutonomyLevel` (`L0–L4`) + `< 5ms` `KillSwitch` + `memory_read_blocks`/`memory_edit_block` tools (`autonomy_dial.rs`, `builtins.rs`, `policy.rs`).
+  - **S3 (`yuna-memory`)**: Built `TemporalGraphStore` bi-temporal facts with contradiction superseding (`graph.rs`), Letta `CoreMemoryStore` with `SecretSanitizer` + char budget (`core_blocks.rs`), and `DiaryStore` + `DailyDigest` + `GoalSeed` (`diary.rs`), preserving SQLite `PRAGMA user_version`.
+  - **S4 & S5 (`yuna-world`, `yuna-voice`, `mobile-rs`)**: Built `VedalAI/neuro-sdk` WebSocket session protocol (`neuro_sdk.rs`, `mock_neuro_game.rs`), 32x32 tile `ScreenObserver` (`screen_observer.rs`), `SileroVad` + `NlmsAec` + WASAPI loopback (`vad_silero.rs`, `aec.rs`, `loopback.rs`), `VieNeu` streaming client (`tts_client.rs`), and Android JNI VAD recovery/ringbuffer helpers (`rust/mobile-rs`).
+- **Wave 2 (`379c890`, Transport Integration)**:
+  - Exposed `/api/brain/mind-state`, `/api/brain/mind-stream` (SSE), `/api/brain/mind-tick`, `/api/autonomy/level`, `/api/autonomy/kill`, `/api/memory/{core-blocks,core-blocks/{key},graph,temporal-graph,diary}`, `/ws/neuro`, `/api/world/neuro/{status,dispatch}`, and `/studio` SPA hosting (`mind_routes.rs`, `neuro_routes.rs`, `lib.rs`, `main.rs`, `bridge.rs`). Added `wave2_mind_neuro.rs` (4/4 passing) and fixed same-tick `evaluate_next`/`resolve_intent` self-cooldown interaction in `inner_mind.rs`.
+- **Wave 3 (`2223d54`, `48f94d6`, `2b1c780` + `android/`)**:
+  - **`web-studio/` (`2223d54`)**: Built React + TS + Vite PRISMA v3.0 SPA (`Studio & Inner Mind`, `Autonomy & Safety`, `Memory Atlas`, `Neuro-SDK & Telemetry`) verified live with Playwright against `yuna-transport.exe` + `YUNA_MIND_DB` + mock WS game (`4` screenshots visually audited).
+  - **`desktop-stage/` (`48f94d6`, `2b1c780`)**: Built standalone Tauri v2 Rust overlay (`transparent`, `alwaysOnTop`, Win32 click-through, `Ctrl+Shift+Y` `RegisterHotKey`, system tray, 4/4 `cargo test`) + `@pixiv/three-vrm` / Live2D hook.
+  - **Canonical VRoid `yuna.vrm` Integration (`7f2c925`, `2026-12-06 17:10`)**: Replaced procedural 3D head (`proceduralAvatar.ts` deleted) and SVG character bust (`YunaCompanionAura.tsx`) with the canonical `D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm` served via `GET /api/avatar/yuna.vrm` (`mind_routes.rs`), Tauri `load_default_vrm`, Vite `/yuna.vrm` middleware, and calibrated VRM 1.0 pose/lighting (`yuna-transport` 53/53 passed, `clippy` 0 warnings, `desktop-stage/src-tauri` 4/4 passed, `web-studio` Vitest 4/4 + Vite build OK, live Chrome WebGL CDP capture `stage_loaded=true` & `studio_loaded=true` with 0 console errors; visually verified [stage_overlay.png](../desktop-stage/screenshots/stage_overlay.png) and [studio_mind.png](../web-studio/screenshots/studio_mind.png)).
+  - **`android/`**: Wired `MindDto`, `AuraApi`, `AuraRepository`, `HubViewModel`, `AuraSection` (`L0–L4` Dial + Panic Kill-Switch + PAD card), `LiveDuplexCallActivity` emergency toggle, and `VoiceNativeBridge` / `AuraVoiceManager` JNI VAD recovery hooks (`655` JVM unit tests passing per flavor).
+- **Final Post-Merge Verification**:
+  - `cargo test --locked --offline --workspace` -> exited `0`; `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` -> `0` warnings; `desktop-stage/src-tauri` `cargo test --offline` -> `4/4`; `web-studio` `vitest` -> `4/4` + `vite build` OK; `desktop-stage` `vite build` OK; Python (`test_memory_integration`, `test_persona`, `test_provider_resolution`) -> `90/90` passed; `.\gradlew.bat :app:testStandardDebugUnitTest :app:testAutomationDebugUnitTest` -> `BUILD SUCCESSFUL`; Live HTTP E2E probe on `yuna-transport.exe` -> `/studio`, `/api/brain/mind-state`, `/api/autonomy/{level,kill}`, `/api/world/neuro/status` all returned `200` OK.
+
+## 2026-12-06 — Nâng cấp kế hoạch YUNA v2.2 (100% Rust-First & `GLM-4-9B-0414-abliterated`)
+
+- Cập nhật [Kế hoạch YUNA v2.2 Rust-First & Shared GLM-4](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md): chuyển toàn bộ thành phần có thể code sang **100% Rust** trong workspace [Cargo.toml](../Cargo.toml) (`edition = "2024"`: `yuna-transport`, `yuna-brain`, `yuna-autonomy`, `yuna-memory`, `yuna-agent`, `yuna-voice`, `yuna-world`, `rust/mobile-rs`, Tauri v2 Desktop Host), chỉ giữ lớp mỏng cho WebGL Live2D/VRM canvas, Kotlin Compose UI và patch tối giản `D:\YUNA-VTuber`.
+- Bổ sung **Bẫy 8** (`edition = "2024"`, `--locked`, `cargo clippy -- -D warnings`, feature-gate dependency nặng ở `S5`) vào danh sách 8 bẫy phòng ngừa cho Gemini 4 Hydrogen.
+
+## 2026-12-06 — Nâng cấp kế hoạch YUNA v2.1 (Chốt `GLM-4-9B-0414-abliterated` & Lộ trình cho Gemini 4 Hydrogen)
+
+- Nâng cấp [Kế hoạch YUNA v2.1 Free-Will & Shared GLM-4](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md) theo cấu trúc **Additive Vertical Slices (`S0 → S6`)** chuyên biệt cho **Gemini 4 Hydrogen**, khóa cứng model local chính **`GLM-4-9B-0414-abliterated` (`Q4_K_M`)** (cùng bản dự phòng stream `i1-IQ4_XS`) trên cổng dùng chung `http://127.0.0.1:8088/v1`.
+- Rà soát trực tiếp mã nguồn và khóa trước **7 bẫy kỹ thuật** ([DO_NOT_BREAK.md](../DO_NOT_BREAK.md), [brain/router.py](../brain/router.py) provider parity, `D:\YUNA-VTuber\vtuber\conversation.py` `--alias` probe, `llama-server` `Chat format: Generic` tool-calling fallback bằng GBNF JSON-Schema, bảo toàn 1,000 test parity `YUNA_BRAIN_IDENTITY`, giữ enum `Mood` & SQLite additive schema, và không đập bỏ UI cũ trước khi nghiệm thu).
+- Chưa tải file GGUF hay chỉnh sửa mã nguồn runtime; sẵn sàng bàn giao cho Gemini 4 Hydrogen bắt đầu từ `S0.1`.
+
+## 2026-12-06 — Kế hoạch nâng cấp toàn diện YUNA v2.0 (Free-Will + Shared Local LLM)
+
+- Hoàn thành tài liệu kế hoạch tổng thể [Kế hoạch YUNA v2.0 Free-Will & Local LLM](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md) tổng hợp nghiên cứu `VedalAI/neuro-sdk`, `moeru-ai/airi`, `Open-LLM-VTuber`, `YuriOS`, `Letta/MemGPT`, `Zep/Graphiti`, `LiveKit/Pipecat` và `VieNeu-TTS`, bao phủ toàn bộ Backend (B1–B5), Frontend (Tauri Stage, React Mind Studio, Android PRISMA v3.0) và lộ trình 7 giai đoạn (Phase 0–6).
+- Kiểm kê phần cứng thực tế trên máy: `NVIDIA GeForce RTX 4060 Laptop GPU` (8,188 MiB VRAM / ~6,424 MiB trống lúc idle), 16 logical threads, 15.7 GB RAM (~2.5 GB trống), `D:\` còn 237.8 GB trống, và runtime `C:\llama-cuda\llama-server.exe` (build 10615, CUDA) đã cài sẵn; khảo sát hợp đồng JSON `REPLY_SCHEMA` tại `D:\YUNA-VTuber\vtuber\conversation.py`.
+- Chưa tải model GGUF mới, chưa chỉnh sửa mã nguồn runtime hay khởi chạy server nền (chỉ lập tài liệu và kiểm tra phần cứng/liên kết).
+
+## 2026-12-06 — Hồi quy Android 16 trên Orca
+
+- Phát hiện Android lưu `targetPackage` của shortcut dưới dạng ID tham chiếu khi dùng chuỗi tài nguyên. Chuyển sang tạo XML từ `applicationId` của variant trong Gradle.
+- Chạy lại trên `Aura_API36_16K` qua Orca với kích thước trang `16384` byte. Qua `12/12` kiểm thử, gồm shortcut, ghi lượt thoại đúng nhánh, migration ảnh, WebView và khởi tạo llama.cpp cùng Vosk.
+- Hoàn tất APK/AAB 0.1.1 cho `com.aura.companion` và `com.hoanthien.yuna.companion`, cùng APK Automation cập nhật gói cũ. APK qua `zipalign` và xác minh v2/v3. AAB qua `bundletool validate`, `PAGE_ALIGNMENT_16K` và xác minh chữ ký. Mỗi đầu ra có đủ 37 thư viện native qua kiểm tra ELF 16 KB.
+- Đã cài APK ký `com.hoanthien.yuna.companion` trên Orca Android 16. `MainActivity` vào trạng thái resumed và cả bốn shortcut dùng đúng tên gói. Đã giữ đầu ra mặc định cho `com.aura.companion` và lưu riêng đầu ra đăng ký.
+
+## 2026-12-05 — Đối chiếu Android Developer Console và cấu hình bản phát hành
+
+- Android Developer Console có gói `com.hoanthien.yuna.companion` ở trạng thái Đã đăng ký và một khóa Đã xác minh. SHA-256 chứng chỉ release cục bộ trùng khóa đó. APK cũ dùng `com.aura.companion`.
+- Phân tích hai APK release và AAB cũ cho thấy 31/37 thư viện native vẫn dùng căn chỉnh ELF 4 KB. Bộ đóng gói sẽ được kiểm tra với các yêu cầu API 36 và 16 KB. [Yêu cầu API của Google Play](https://support.google.com/googleplay/android-developer/answer/11926878?hl=en) · [Hỗ trợ trang 16 KB](https://developer.android.com/guide/practices/page-sizes)
+- Đã cấu hình Gradle 8.11.1, AGP 8.10.1, API 36 và thêm cờ build cho gói đăng ký. Bộ kiểm tra ELF đã từ chối đúng APK cũ. Đã tải và xác minh ảnh hệ thống Android 16 x86_64 16 KB cho kiểm thử runtime.
+- Đã bổ sung thử kết nối dịch vụ nhận giọng nói và ràng buộc ghi lịch sử thoại theo hội thoại, nhánh, tin nhắn gốc. Đã qua 102 kiểm thử Python và 16 kiểm thử Rust transport. Đang chạy bộ hồi quy Android.
+
+## 2026-12-05 — Xác minh bộ đọc phản hồi trên Orca
+
+- Bản Automation Release cài tại chỗ trên OPPO đọc được phản hồi ChatGPT Web hoàn tất gồm 6 ký tự qua luồng SSE của chính lượt có ảnh. ADB ngắt trước bước đối chiếu mã hiển thị trong YUNA. Phiên Gemini Web trước đó hiển thị đúng mã ảnh thử.
+- Đã gắn máy ảo Android API 35 với Orca, cô lập mạng và chạy `9/9` kiểm thử. Tám ca WebView gồm đọc đúng nội dung từ luồng phản hồi khi DOM thiếu vùng trả lời. Ca SQLite xác nhận việc nâng schema giữ ảnh đã lưu.
+- `642/642` JVM test qua cho mỗi flavor. Hai APK release xác minh chữ ký v2/v3. SHA-256 của 37 thư viện native trùng với bộ đã kiểm thử trước đó trong mỗi APK.
+
+## 2026-12-05 — Nghiệm thu WebView trên điện thoại OPPO
+
+- Đã cập nhật YUNA Automation Release qua ADB và đối chiếu SHA-256 với APK đã build. Thiết bị OPPO CPH2251 chạy Android 13, WebView `158.0.8127.46`.
+- Gemini Web đọc đúng mã `683297` trong ảnh PNG đính kèm và hoàn tất lượt. Ca thử dùng trình chọn ảnh Android và hội thoại riêng tư mới, với mã chỉ xuất hiện trong ảnh.
+- Bảng chẩn đoán ghi một mẫu Gemini Web với các mốc sẵn sàng đính kèm, phản hồi đầu và hoàn tất lần lượt là 2.927 ms, 9.804 ms và 11.591 ms. Hai lượt ChatGPT Web đều ghi nhận đính kèm sẵn sàng trong 1.618–2.155 ms, chưa có mẫu phản hồi hoàn tất. Đã tái hiện sau khi người dùng đăng nhập và thử lại đúng ảnh.
+- Đã tìm đúng lượt thử trong ChatGPT Web trên OPPO. Trang ChatGPT có câu trả lời `746532`, khớp mã trong ảnh. Lỗi còn lại thuộc luồng đọc câu trả lời của YUNA sau khi gửi.
+- Ca gọi Gemini Web trên cùng máy có quyền micro nhưng dịch vụ nhận diện mặc định trả mã 11. Ca thử dừng trước khi YUNA nhận được văn bản hoặc phát âm thanh. [Tài liệu Android SpeechRecognizer](https://developer.android.com/reference/android/speech/SpeechRecognizer#ERROR_SERVER_DISCONNECTED)
+- Bộ đọc ChatGPT Web nhận diện phản hồi mới theo phần tử, ID và nội dung, kể cả lúc tổng số phần tử không tăng. Đã thêm ca hồi quy tương ứng và cài Automation Release lên OPPO để thử lại với mã ảnh mới. 37 thư viện native trong APK cài đặt có SHA-256 trùng bản đã kiểm thử.
+- Đã xác minh ChatGPT Web lưu câu trả lời `519583` ở URL hội thoại riêng. Bộ đọc DOM nền vẫn đếm 0 phần tử trả lời khi trang đã có lượt người dùng. Ca thử mở lại đúng URL từ WebView nền cũng hết thời gian chờ.
+- Đã thêm bộ đọc luồng SSE trên phản hồi được yêu cầu bởi trình soạn tin cho lượt có ảnh. Kiểm tra JavaScript cục bộ xác nhận bộ đọc chỉ chuyển văn bản trả lời công khai khi luồng có dấu hoàn tất. APK đang được đóng gói cho lượt nghiệm thu tiếp theo.
+
+## 2026-12-05 — Xác minh nâng cấp và đóng gói APK release
+
+- Qua `642/642` unit test trên mỗi flavor, `6/6` instrumentation test trên API 35 cô lập mạng, `71/71` pytest chat/Android, `31/31` pytest native wheel và `16/16` test Rust transport. Instrumentation gồm năm ca WebView và migration SQLite v1 lên v2 giữ nguyên ảnh đã lưu.
+- Đã đóng gói `app-standard-release.apk` và `app-automation-release.apk`, xác minh chữ ký APK v2/v3 cho cả hai. Kiểm tra DEX và tài nguyên không thấy mẫu token OpenAI.
+- Đã lưu số đo loopback và các mục nghiệm thu còn mở trong [kế hoạch nâng cấp](../docs/YUNA_SYSTEM_UPGRADE_PLAN_2026-12-05.md). Các mục này cần hai phiên Web thử đã đăng nhập, thiết bị thật để đo thoại và lần chạy workflow trên GitHub.
+
+## 2026-12-05 — Dữ liệu lượt gửi ảnh và đo độ trễ
+
+- Android đóng gói `ChatTurn` và đích gửi bất biến. FastAPI và Rust cùng tiếp nhận ID tương quan của lượt. SQLite thêm `destination_key` để lọc ảnh tham chiếu theo nhánh và đích. Thử lại, sửa nhánh và tạo lại phản hồi tái sử dụng tệp đã lưu.
+- Đã nối p50/p95 của bước tải ảnh, phản hồi đầu, hoàn tất chat, bắt đầu phát âm thanh và lệnh dừng phát vào bảng chẩn đoán. Mẫu chỉ nằm trong bộ nhớ của app.
+- Chạy benchmark Windows loopback với 40 lượt mỗi tuyến. Bản Rust chạy trực tiếp, Rust qua FastAPI bridge và FastAPI trả cùng nội dung trong fixture sau khi thêm ID tương quan.
+
+## 2026-12-05 — Triển khai vòng đời lượt chat và CI Android
+
+- Đã nối việc hủy coroutine đến OkHttp, phân loại lỗi theo mã có kiểu và thêm lựa chọn riêng cho phép gửi văn bản sang ChatGPT Web. Sau khi socket đã nhận lượt, app lưu lỗi và đợi thao tác thử lại của người dùng.
+- Đã bỏ key cấu hình khỏi BuildConfig, giới hạn log WebView và thêm giới hạn ASGI trước multipart parser. `7/7` kiểm thử screenshot qua, gồm body chia nhỏ bị chặn trước khi xử lý ảnh.
+- Đã thêm workflow Android với native dependency ghim theo commit và WebView fixture trên emulator cô lập. Hợp đồng lượt, dữ liệu ảnh và số đo đang được kiểm thử trong các lát P2/P3.
+
+## 2026-12-05 — Kiểm chứng luồng ảnh Web và lập kế hoạch nâng cấp Yuna
+
+- `636/636` Android unit test cho mỗi flavor `standard` và `automation`. `22/22` pytest qua hai suite provider và sync Android.
+- `5/5` test trên Android WebView API 35 cô lập mạng. Kiểm thử chọn file cho ChatGPT, dán file cho Gemini, upload bị từ chối, hủy khi đang tải và lượt văn bản ở cả hai chế độ. Đã build và cài APK Standard Debug lên máy ảo thử nghiệm.
+- Chuyển cuộc trò chuyện mở lại composer của hai WebView. Thử lại gửi cùng ảnh đã lưu. Câu nhắc đến ảnh cũ trong chế độ Web dùng ngữ cảnh thread hiện tại, với thao tác đính kèm riêng khi cần tải tệp lên.
+- Hoàn thành [kế hoạch nâng cấp hệ thống](../docs/YUNA_SYSTEM_UPGRADE_PLAN_2026-12-05.md). Nghiệm thu trên hai phiên đăng nhập thật là mục P0 còn mở.
+
+## 2026-12-05 — Hoàn thành luồng đính kèm qua WebView
+
+- `AuraRepository` chuyển ảnh và MIME đến adapter Web. Cả hai bridge đưa `File` vào composer, kiểm tra origin và chờ trạng thái sẵn sàng trước khi bấm gửi một lần.
+- Thử lại dùng bản ảnh cục bộ gắn với tin đã lỗi. Tác vụ chờ upload được dừng theo lượt khi người dùng hủy.
+- Vòng đầu của unit test Android cho hai flavor và 22 test Python vùng Android đã qua. Bộ test WebView với HTML mô phỏng đang được xác minh.
+
+## 2026-12-05 — Chẩn đoán lỗi ảnh của Gemini Web và ChatGPT Web
+
+- Cả hai chế độ bị chặn ở `ModeCapabilities`. `AuraRepository` đã có payload ảnh cho OpenAI API nhưng chưa truyền ảnh vào luồng WebView.
+- Tái sử dụng composer, JPEG và `AttachmentStore` hiện có. Luồng Web cần nhận biết ảnh được trang chấp nhận trước khi gửi và dùng lại đúng ảnh nếu người dùng thử lại.
+
 ## 2026-12-05 01:15 — Yuna PRISMA v3.0 Crystal Editorial UI/UX Redesign Verified Live & Signed (`632/632` Tests)
 
 - **Design Tokens, Surfaces & Crest (`Color.kt`, `Theme.kt`, `AuraSurfaces.kt`, `YunaCrystalCrest.kt`, `res/values/colors.xml`)**:

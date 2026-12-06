@@ -1,5 +1,6 @@
 package com.aura.companion.data.remote
 
+import com.aura.companion.data.settings.AuraSettings
 import com.aura.companion.data.settings.SettingsProvider
 import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
@@ -59,14 +60,26 @@ object ApiFactory {
     }
 
     fun client(settings: SettingsProvider): OkHttpClient =
+        authorisedClient { settings.current }
+
+    internal fun chatClient(settings: AuraSettings): OkHttpClient =
+        authorisedClient { settings }.newBuilder().retryOnConnectionFailure(false).build()
+
+    private fun authorisedClient(readSettings: () -> AuraSettings): OkHttpClient =
         client.newBuilder()
-            .addInterceptor(AuthInterceptor(settings))
+            .addInterceptor(AuthInterceptor(readSettings))
             .build()
 
     fun create(settings: SettingsProvider, baseUrl: String): AuraApi =
+        create(baseUrl, client(settings))
+
+    internal fun chatApi(settings: AuraSettings): AuraApi =
+        create(settings.serverUrl, chatClient(settings))
+
+    private fun create(baseUrl: String, client: OkHttpClient): AuraApi =
         Retrofit.Builder()
             .baseUrl(baseUrl)
-            .client(client(settings))
+            .client(client)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
             .create(AuraApi::class.java)
@@ -84,14 +97,14 @@ object ApiFactory {
  * token ends up in a bug report.
  */
 private class AuthInterceptor(
-    private val settings: SettingsProvider,
+    private val readSettings: () -> AuraSettings,
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
 
         // Read URL and token together: an old Retrofit request can be queued
         // while Settings changes to a different Core (or disconnects).
-        val current = settings.current
+        val current = readSettings()
         val base = current.serverUrl.toHttpUrlOrNull()
         val request = chain.request()
         val url = request.url
