@@ -75,8 +75,8 @@ export function YunaCompanionAura({
         canvas,
         alpha: true,
         antialias: true,
-        powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
+        powerPreference: 'low-power',
+        preserveDrawingBuffer: false,
       });
     } catch {
       setStatus('fallback');
@@ -169,6 +169,11 @@ export function YunaCompanionAura({
     );
 
     const animate = (now: number) => {
+      if (document.hidden) {
+        lastTime = now;
+        rafId = requestAnimationFrame(animate);
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       elapsed += dt;

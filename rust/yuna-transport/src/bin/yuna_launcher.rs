@@ -28,10 +28,28 @@ enum Action {
     Status,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LlmProfile {
+    UltraLight,
+    StreamProfile,
+    FullVram,
+}
+
+impl LlmProfile {
+    fn as_flag(self) -> &'static str {
+        match self {
+            Self::UltraLight => "--ultra-light",
+            Self::StreamProfile => "--stream-profile",
+            Self::FullVram => "--full-vram",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LauncherArgs {
     action: Action,
-    full_vram: bool,
+    profile: LlmProfile,
+    gpu_layers: Option<u32>,
     no_browser: bool,
     open_stage: bool,
 }
@@ -43,22 +61,35 @@ where
 {
     let mut parsed = LauncherArgs {
         action: Action::Start,
-        full_vram: false,
+        profile: LlmProfile::UltraLight,
+        gpu_layers: None,
         no_browser: false,
         open_stage: false,
     };
 
-    for raw in args {
+    let mut iter = args.into_iter();
+    while let Some(raw) = iter.next() {
         match raw.as_ref() {
             "--stop" | "stop" => parsed.action = Action::Stop,
             "--status" | "status" => parsed.action = Action::Status,
-            "--stream-profile" => parsed.full_vram = false,
-            "--full-vram" => parsed.full_vram = true,
+            "--ultra-light" => parsed.profile = LlmProfile::UltraLight,
+            "--stream-profile" => parsed.profile = LlmProfile::StreamProfile,
+            "--full-vram" => parsed.profile = LlmProfile::FullVram,
+            "--ngl" => {
+                let v = iter
+                    .next()
+                    .ok_or_else(|| "--ngl requires a layer count (e.g. --ngl 37)".to_string())?;
+                let layers = v
+                    .as_ref()
+                    .parse::<u32>()
+                    .map_err(|e| format!("Invalid --ngl value: {e}"))?;
+                parsed.gpu_layers = Some(layers);
+            }
             "--no-browser" => parsed.no_browser = true,
             "--stage" => parsed.open_stage = true,
             "--help" | "-h" => {
                 return Err(
-                    "Usage: yuna_launcher [--stream-profile|--full-vram] [--no-browser] [--stage] [--status] [--stop]"
+                    "Usage: yuna_launcher [--ultra-light|--stream-profile|--full-vram] [--ngl N] [--no-browser] [--stage] [--status] [--stop]"
                         .into(),
                 );
             }
@@ -210,20 +241,22 @@ fn run_start(opts: &LauncherArgs) -> ExitCode {
     }
 
     println!("========================================================");
-    println!("  YUNA v2.2 Rust-Native Launcher (Zero-Overhead VRAM)");
+    println!("  YUNA v2.2 Rust-Native Launcher (Ultra-Light VRAM)");
     println!("========================================================");
 
-    let llm_arg = if opts.full_vram {
-        "--full-vram"
-    } else {
-        "--stream-profile"
-    };
+    let profile_flag = opts.profile.as_flag();
+    let ngl_str = opts.gpu_layers.map(|n| n.to_string());
+    let mut llm_args = vec![profile_flag];
+    if let Some(ref ngl) = ngl_str {
+        llm_args.push("--ngl");
+        llm_args.push(ngl.as_str());
+    }
 
     if probe_local_health(LLM_PORT, "/health") {
         println!("[1/2] Local LLM :{LLM_PORT} is already running.");
     } else {
-        println!("[1/2] Starting Local LLM Gateway on :{LLM_PORT} ({llm_arg}) ...");
-        if let Err(err) = spawn_detached(&llm_bin, &[llm_arg], &[("NO_PROXY", "127.0.0.1,localhost")], &root) {
+        println!("[1/2] Starting Local LLM Gateway on :{LLM_PORT} ({profile_flag}) ...");
+        if let Err(err) = spawn_detached(&llm_bin, &llm_args, &[("NO_PROXY", "127.0.0.1,localhost")], &root) {
             eprintln!("[ERROR] Failed to start yuna_llm.exe: {err}");
             return ExitCode::FAILURE;
         }
@@ -272,6 +305,7 @@ fn run_start(opts: &LauncherArgs) -> ExitCode {
     println!();
     println!("Web Studio: {STUDIO_URL}");
     println!("TikTok Live Link (No-BG VRM): {TIKTOK_STAGE_URL}");
+    println!("Tip for osu!: run `yuna_launcher.exe --no-browser` to save 300-500 MB Chrome RAM.");
     println!("Stop anytime: yuna_launcher.exe --stop");
 
     if !opts.no_browser {
@@ -313,19 +347,25 @@ mod tests {
             parse_args(Vec::<String>::new()).unwrap(),
             LauncherArgs {
                 action: Action::Start,
-                full_vram: false,
+                profile: LlmProfile::UltraLight,
+                gpu_layers: None,
                 no_browser: false,
                 open_stage: false,
             }
         );
         assert_eq!(
-            parse_args(["--full-vram", "--no-browser", "--stage"]).unwrap(),
+            parse_args(["--full-vram", "--ngl", "37", "--no-browser", "--stage"]).unwrap(),
             LauncherArgs {
                 action: Action::Start,
-                full_vram: true,
+                profile: LlmProfile::FullVram,
+                gpu_layers: Some(37),
                 no_browser: true,
                 open_stage: true,
             }
+        );
+        assert_eq!(
+            parse_args(["--stream-profile"]).unwrap().profile,
+            LlmProfile::StreamProfile
         );
         assert_eq!(parse_args(["--stop"]).unwrap().action, Action::Stop);
         assert_eq!(parse_args(["--status"]).unwrap().action, Action::Status);

@@ -129,9 +129,9 @@ export function TransparentStageView() {
       renderer = new THREE.WebGLRenderer({
         canvas,
         alpha: true,
-        antialias: true,
-        powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
+        antialias: params.get('aa') !== '0',
+        powerPreference: 'low-power',
+        preserveDrawingBuffer: false,
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'WebGL unavailable');
@@ -192,7 +192,6 @@ export function TransparentStageView() {
     let lastRendered = 0;
     let blinkTimer = 0;
     let blinkDuration = 0;
-    const minFrameMs = 1000 / targetFps;
 
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -235,10 +234,19 @@ export function TransparentStageView() {
 
     const loop = (now: number) => {
       rafId = requestAnimationFrame(loop);
-      if (now - lastRendered < minFrameMs - 0.5) {
+      if (document.hidden) {
+        lastTime = now;
         return;
       }
-      lastRendered = now - ((now - lastRendered) % minFrameMs);
+      const isAnimatingSpeech =
+        !stateRef.current.killActive &&
+        (lipSyncRef.current !== null || now < speechBurstUntilRef.current || blinkDuration > 0);
+      const effectiveFps = isAnimatingSpeech ? targetFps : Math.min(targetFps, 18);
+      const effectiveMinFrameMs = 1000 / effectiveFps;
+      if (now - lastRendered < effectiveMinFrameMs - 0.5) {
+        return;
+      }
+      lastRendered = now - ((now - lastRendered) % effectiveMinFrameMs);
       const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       elapsed += dt;

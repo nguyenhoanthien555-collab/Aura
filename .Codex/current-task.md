@@ -1,4 +1,25 @@
-# Current Task — Full Pure-Rust Hot-Path Port (Audio DSP, Fillers, Chat Queue, Native Launcher) — COMPLETE & VERIFIED (2026-12-06 19:18)
+# Current Task — Ultra-Light Performance & Size Optimization Pack — COMPLETE & VERIFIED (2026-12-06 20:12)
+
+- **LLM Ultra-Light Profile & Native Launcher (`yuna_llm.rs`, `yuna_launcher.rs`, Desktop `Yuna Studio.lnk`)**:
+  - Added `--ultra-light` (`ctx=2048`, `kv=q4_0`, `b=256`, `ub=128`, `--no-mmap`, `--no-warmup`) + `--ngl <N>` pass-through across `yuna_llm.exe` and `yuna_launcher.exe` (made `--ultra-light` the default profile in `yuna_launcher.exe` and Desktop `Yuna Studio.lnk`), saving ~0.7–1.0 GB VRAM and avoiding double RAM mmap of GGUF files.
+- **Rust Binary Size Trim (`Cargo.toml`)**:
+  - Configured `[profile.release]` (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true`): shrunk `yuna-transport.exe` (`11.04 MB -> 5.69 MB`), `yuna_llm.exe` (`2.22 MB -> 1.26 MB`), and `yuna_launcher.exe` (`0.50 MB -> 0.35 MB`).
+- **VRM ETag 304 + WebGL iGPU Offload + Code-Splitting (`mind_routes.rs`, `web-studio/`)**:
+  - Added weak `ETag` (`W/"<len>-<mtime_nanos>"`) + `If-None-Match -> 304 Not Modified` to `GET /api/avatar/yuna.vrm`.
+  - Switched `TransparentStageView.tsx` & `YunaCompanionAura.tsx` to `powerPreference: 'low-power'` + `preserveDrawingBuffer: false`, paused render loops on `document.hidden`, throttled idle VRM frames to `<= 18 FPS` (ramping to `30 FPS` on speech/blink), and split Studio routes via `React.lazy()` (`index.js` shrunk `1,062.46 kB -> 237.27 kB`, non-3D tabs avoid loading Three.js).
+- **Anti-Stutter CPU Priority (`D:\YUNA-VTuber\scripts\yuna_tts_worker.py`)**:
+  - Set `OMP_NUM_THREADS` / `ORT_NUM_THREADS` cap and Windows `BELOW_NORMAL_PRIORITY_CLASS` (`0x00004000`) so `osu!lazer` preempts CPU ONNX TTS synthesis cleanly.
+- **Verified Checks (after final edits)**:
+  - `cargo clippy --locked --offline --workspace --all-targets -- -D warnings`: `0 warnings`.
+  - `cargo test --locked --offline --workspace --quiet`: `150 passed; 0 failed; 5 ignored` (added `ultra_light_tuning_uses_2048_ctx_q4_kv_and_no_mmap`, `yuna_launcher` `--ultra-light`/`--ngl` tests, and `304 Not Modified` VRM test).
+  - `cargo build --locked --offline --release -p yuna-transport`: `exit 0`; `.\target\release\yuna_launcher.exe --status`: `exit 0`.
+  - `pnpm --dir D:\YUNA\web-studio test`: `4 passed`; `pnpm --dir D:\YUNA\web-studio run build`: clean split assets.
+  - `D:\YUNA-VTuber`: `py_compile` clean + `pytest -q tests/test_yuna_ai_startup.py`: `42 passed`.
+  - Live Chrome WebGL CDP capture + RGBA check: [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`58.3%` pure `a=0`, `0.32%` edge AA, `0` errors) & [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`0` errors).
+
+---
+
+# Previous Task — Full Pure-Rust Hot-Path Port (Audio DSP, Fillers, Chat Queue, Native Launcher) — COMPLETE & VERIFIED (2026-12-06 19:18)
 
 - **Pure-Rust Audio DSP, Crossfade Stitcher & Real RMS Lip-Sync (`rust/yuna-voice/src/audio_dsp.rs`, `filler_bank.rs`)**:
   - Replaced per-clause `ffmpeg.exe` process spawns with pure-Rust RIFF/WAVE PCM16 & Float32 codec, silence-edge trimming (`trim_silence_edges`), 2nd-order 180 Hz low-shelf warmth biquad (`apply_warmth_low_shelf`), soft-knee `tanh` peak limiter (`apply_gain_and_soft_limiter`), equal-power cosine/sine crossfade stitcher (`stitch_clauses`), and 50 Hz (`20 ms`) RMS lip-sync envelope extractor (`compute_lip_sync_envelope`).

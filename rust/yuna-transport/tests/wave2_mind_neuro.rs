@@ -495,6 +495,7 @@ async fn avatar_vrm_endpoint_serves_binary_or_404() {
 
     let app_ok = test_transport().with_vrm_path(vrm_file).router();
     let resp = app_ok
+        .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/avatar/yuna.vrm")
@@ -510,11 +511,29 @@ async fn avatar_vrm_endpoint_serves_binary_or_404() {
             .and_then(|v| v.to_str().ok()),
         Some("model/gltf-binary")
     );
+    let etag = resp
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .expect("ETag header")
+        .to_owned();
     let body = http_body_util::BodyExt::collect(resp.into_body())
         .await
         .expect("body")
         .to_bytes();
     assert_eq!(body.as_ref(), fake_glb);
+
+    let resp_304 = app_ok
+        .oneshot(
+            Request::builder()
+                .uri("/api/avatar/yuna.vrm")
+                .header(header::IF_NONE_MATCH, etag)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
 
     let app_missing = test_transport().without_vrm_avatar().router();
     let resp_404 = app_missing

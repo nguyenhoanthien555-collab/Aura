@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   AlertOctagon,
   Brain,
@@ -9,15 +9,28 @@ import {
   Shield,
 } from 'lucide-react';
 import { getStoredToken, setStoredToken, yunaApi } from './api/client';
-import { ChatDrawer } from './components/ChatDrawer';
 import { YunaCrystalCrest } from './components/YunaCrystalCrest';
 import { useMindStream } from './hooks/useMindStream';
 import type { AutonomyLevel, InnerMindEvent, KillSignal, MindSnapshotPayload } from './types/yuna';
-import { AutonomySafetyView } from './views/AutonomySafetyView';
-import { MemoryAtlasView } from './views/MemoryAtlasView';
-import { NeuroTelemetryView } from './views/NeuroTelemetryView';
-import { StudioMindView } from './views/StudioMindView';
-import { TransparentStageView } from './views/TransparentStageView';
+
+const TransparentStageView = lazy(() =>
+  import('./views/TransparentStageView').then((m) => ({ default: m.TransparentStageView }))
+);
+const StudioMindView = lazy(() =>
+  import('./views/StudioMindView').then((m) => ({ default: m.StudioMindView }))
+);
+const AutonomySafetyView = lazy(() =>
+  import('./views/AutonomySafetyView').then((m) => ({ default: m.AutonomySafetyView }))
+);
+const MemoryAtlasView = lazy(() =>
+  import('./views/MemoryAtlasView').then((m) => ({ default: m.MemoryAtlasView }))
+);
+const NeuroTelemetryView = lazy(() =>
+  import('./views/NeuroTelemetryView').then((m) => ({ default: m.NeuroTelemetryView }))
+);
+const ChatDrawer = lazy(() =>
+  import('./components/ChatDrawer').then((m) => ({ default: m.ChatDrawer }))
+);
 
 type StudioTab = 'mind' | 'autonomy' | 'memory' | 'neuro';
 
@@ -33,7 +46,11 @@ export function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).has('output');
   if (isOutputStage) {
-    return <TransparentStageView />;
+    return (
+      <Suspense fallback={null}>
+        <TransparentStageView />
+      </Suspense>
+    );
   }
 
   const [activeTab, setActiveTab] = useState<StudioTab>('mind');
@@ -233,29 +250,35 @@ export function App() {
       )}
 
       <main className="studio-main">
-        {activeTab === 'mind' && (
-          <StudioMindView
-            snapshot={snapshot}
-            events={events}
-            token={token}
-            onTickSuccess={handleTickSuccess}
-            onOpenChat={() => setChatOpen(true)}
-          />
-        )}
-        {activeTab === 'autonomy' && (
-          <AutonomySafetyView
-            currentLevel={autonomyLevel}
-            killSwitch={snapshot?.kill_switch ?? { active: false, reason: '', generation: 0 }}
-            token={token}
-            onLevelChanged={handleLevelChanged}
-            onKillChanged={handleKillChanged}
-          />
-        )}
-        {activeTab === 'memory' && <MemoryAtlasView token={token} />}
-        {activeTab === 'neuro' && <NeuroTelemetryView token={token} />}
+        <Suspense fallback={<div className="panel" style={{ padding: 24 }}>Loading view...</div>}>
+          {activeTab === 'mind' && (
+            <StudioMindView
+              snapshot={snapshot}
+              events={events}
+              token={token}
+              onTickSuccess={handleTickSuccess}
+              onOpenChat={() => setChatOpen(true)}
+            />
+          )}
+          {activeTab === 'autonomy' && (
+            <AutonomySafetyView
+              currentLevel={autonomyLevel}
+              killSwitch={snapshot?.kill_switch ?? { active: false, reason: '', generation: 0 }}
+              token={token}
+              onLevelChanged={handleLevelChanged}
+              onKillChanged={handleKillChanged}
+            />
+          )}
+          {activeTab === 'memory' && <MemoryAtlasView token={token} />}
+          {activeTab === 'neuro' && <NeuroTelemetryView token={token} />}
+        </Suspense>
       </main>
 
-      <ChatDrawer open={chatOpen} token={token} onClose={() => setChatOpen(false)} />
+      {chatOpen && (
+        <Suspense fallback={null}>
+          <ChatDrawer open={chatOpen} token={token} onClose={() => setChatOpen(false)} />
+        </Suspense>
+      )}
 
       {tokenModalOpen && (
         <div

@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-06 20:12 — Ultra-Light Optimization Pack Complete (`-48%` Binary Size, `-77%` Entry JS, iGPU VRM Offload)
+
+- **LLM & Launcher (`yuna_llm.rs`, `yuna_launcher.rs`)**: Added `--ultra-light` (`ctx=2048`, `kv=q4_0`, `b=256`, `ub=128`, `--no-mmap`, `--no-warmup`) + `--ngl <N>`, set as default in `yuna_launcher.exe` and Desktop `Yuna Studio.lnk`.
+- **Rust Size Optimization (`Cargo.toml`)**: Enabled `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true`: `yuna-transport.exe` `11.04 MB -> 5.69 MB`, `yuna_llm.exe` `2.22 MB -> 1.26 MB`, `yuna_launcher.exe` `0.50 MB -> 0.35 MB`.
+- **WebGL & VRM Caching (`mind_routes.rs`, `web-studio/`)**: Added `ETag` `304 Not Modified` on `/api/avatar/yuna.vrm`; switched WebGL renderers to `powerPreference: 'low-power'` + `preserveDrawingBuffer: false`, paused on `document.hidden`, adaptive `18/30 FPS`, and lazy-split Studio tabs (`index.js` `1,062.46 kB -> 237.27 kB`).
+- **Anti-Stutter TTS (`yuna_tts_worker.py`)**: Added ONNX/BLAS thread caps (`ORT_NUM_THREADS`/`OMP_NUM_THREADS`) and Windows `BELOW_NORMAL_PRIORITY_CLASS` so `osu!lazer` never stutters.
+- **Verified**: Workspace clippy `0 warnings`, `150/150` Rust tests passed (`5` ignored hardware tests), `--release` binaries built & verified, `web-studio` `4/4` + split build, Python `42/42`, Chrome WebGL transparent PNG verified (`58.3%` `a=0`, `0` errors).
+
 ## 2026-12-06 19:18 — Full Pure-Rust Hot-Path Port (Audio DSP, Fillers, Chat Queue, Native Launcher)
 
 - **`yuna-voice` Pure-Rust DSP & Fillers (`audio_dsp.rs`, `filler_bank.rs`)**: Replaced per-clause `ffmpeg.exe` spawns with pure-Rust WAV PCM16/F32 codec, silence-edge trimming, 180 Hz low-shelf biquad warmth EQ, `tanh` soft-knee peak limiter, equal-power crossfade clause stitcher, 20 ms RMS lip-sync envelope extractor, and non-repeating `FillerBank` backchannels.

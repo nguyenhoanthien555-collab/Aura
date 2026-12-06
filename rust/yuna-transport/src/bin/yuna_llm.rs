@@ -169,6 +169,8 @@ struct CliArgs {
     llama_server: PathBuf,
     alias: String,
     ctx: Option<u32>,
+    gpu_layers: Option<u32>,
+    ultra_light: bool,
     stream_profile: bool,
     full_vram: bool,
     spawn_for_bench: bool,
@@ -184,6 +186,8 @@ impl Default for CliArgs {
             llama_server: PathBuf::from(DEFAULT_LLAMA_SERVER),
             alias: DEFAULT_MODEL_ALIAS.to_owned(),
             ctx: None,
+            gpu_layers: None,
+            ultra_light: false,
             stream_profile: false,
             full_vram: false,
             spawn_for_bench: false,
@@ -227,13 +231,21 @@ fn parse_args() -> Result<CliArgs, String> {
                         .map_err(|e| format!("invalid --ctx: {e}"))?,
                 );
             }
+            "--ngl" => {
+                let v = iter.next().ok_or("--ngl requires a value")?;
+                args.gpu_layers = Some(
+                    v.parse::<u32>()
+                        .map_err(|e| format!("invalid --ngl: {e}"))?,
+                );
+            }
+            "--ultra-light" => args.ultra_light = true,
             "--stream-profile" => args.stream_profile = true,
             "--full-vram" => args.full_vram = true,
             "--spawn" => args.spawn_for_bench = true,
             "-h" | "--help" => {
                 println!(
                     "yuna_llm - Rust Local GLM-4 Gateway Supervisor\n\
-                     Usage:\n  yuna_llm [serve|--probe|--bench] [--port 8088] [--model PATH] [--ctx 8192] [--stream-profile|--full-vram] [--spawn]"
+                     Usage:\n  yuna_llm [serve|--probe|--bench] [--port 8088] [--model PATH] [--ctx 8192] [--ngl 99] [--ultra-light|--stream-profile|--full-vram] [--spawn]"
                 );
                 std::process::exit(0);
             }
@@ -322,15 +334,32 @@ struct VramTuning {
     kv_cache_type: &'static str,
     batch_size: u32,
     ubatch_size: u32,
+    gpu_layers: u32,
+    no_mmap: bool,
+    no_warmup: bool,
 }
 
 fn select_stream_tuning(
+    ultra_light: bool,
     stream_profile: bool,
     full_vram: bool,
     requested_ctx: Option<u32>,
+    requested_ngl: Option<u32>,
     free_vram: Option<u64>,
     model_path: &Path,
 ) -> VramTuning {
+    let ngl = requested_ngl.unwrap_or(99);
+    if !full_vram && ultra_light {
+        return VramTuning {
+            ctx: requested_ctx.unwrap_or(2048),
+            kv_cache_type: "q4_0",
+            batch_size: 256,
+            ubatch_size: 128,
+            gpu_layers: ngl,
+            no_mmap: true,
+            no_warmup: true,
+        };
+    }
     let low_vram_stream = !full_vram
         && (stream_profile
             || free_vram.is_some_and(|vram| vram < STREAM_PROFILE_VRAM_THRESHOLD_MIB));
@@ -340,6 +369,9 @@ fn select_stream_tuning(
             kv_cache_type: "q4_0",
             batch_size: 512,
             ubatch_size: 256,
+            gpu_layers: ngl,
+            no_mmap: true,
+            no_warmup: true,
         }
     } else {
         VramTuning {
@@ -347,6 +379,9 @@ fn select_stream_tuning(
             kv_cache_type: "q8_0",
             batch_size: 1024,
             ubatch_size: 512,
+            gpu_layers: ngl,
+            no_mmap: false,
+            no_warmup: false,
         }
     }
 }
@@ -376,14 +411,21 @@ fn spawn_llama_server(
         ));
     }
     let job = win_job::JobObject::create_kill_on_close()?;
-    let mut cmd = Command::new(&args.llama_server);
-    cmd.args([
+    let ngl_str = tuning.gpu_layers.to_string();
+    let ctx_str = tuning.ctx.to_string();
+    let batch_str = tuning.batch_size.to_string();
+    let ubatch_str = tuning.ubatch_size.to_string();
+    let port_str = args.port.to_string();
+    let model_str = model_path.to_string_lossy();
+    let mut spawn_args = vec![
         "-m",
-        &model_path.to_string_lossy(),
+        model_str.as_ref(),
         "--alias",
-        &args.alias,
+        args.alias.as_str(),
+        "-np",
+        "1",
         "-ngl",
-        "99",
+        &ngl_str,
         "-fa",
         "on",
         "-ctk",
@@ -391,11 +433,11 @@ fn spawn_llama_server(
         "-ctv",
         tuning.kv_cache_type,
         "-c",
-        &tuning.ctx.to_string(),
+        &ctx_str,
         "-b",
-        &tuning.batch_size.to_string(),
+        &batch_str,
         "-ub",
-        &tuning.ubatch_size.to_string(),
+        &ubatch_str,
         "--jinja",
         "--cache-reuse",
         "256",
@@ -404,10 +446,19 @@ fn spawn_llama_server(
         "--repeat-last-n",
         "64",
         "--host",
-        &args.host,
+        args.host.as_str(),
         "--port",
-        &args.port.to_string(),
-    ])
+        &port_str,
+    ];
+    if tuning.no_mmap {
+        spawn_args.push("--no-mmap");
+    }
+    if tuning.no_warmup {
+        spawn_args.push("--no-warmup");
+    }
+
+    let mut cmd = Command::new(&args.llama_server);
+    cmd.args(spawn_args)
     .env(
         "LLAMA_ARG_CHAT_TEMPLATE_KWARGS",
         r#"{"enable_thinking":false}"#,
@@ -784,7 +835,7 @@ async fn main() -> ExitCode {
         CommandMode::Serve => {
             let model_path = match resolve_model_path(
                 args.model_path.as_deref(),
-                args.stream_profile && !args.full_vram,
+                (args.ultra_light || args.stream_profile) && !args.full_vram,
                 free_vram,
             ) {
                 Ok(p) => p,
@@ -794,20 +845,24 @@ async fn main() -> ExitCode {
                 }
             };
             let tuning = select_stream_tuning(
+                args.ultra_light,
                 args.stream_profile,
                 args.full_vram,
                 args.ctx,
+                args.gpu_layers,
                 free_vram,
                 &model_path,
             );
             println!(
-                "Starting llama-server: model={} alias={} ctx={} kv={} batch={}/{} vram_free_mib={:?}",
+                "Starting llama-server: model={} alias={} ctx={} kv={} ngl={} batch={}/{} no_mmap={} vram_free_mib={:?}",
                 model_path.display(),
                 args.alias,
                 tuning.ctx,
                 tuning.kv_cache_type,
+                tuning.gpu_layers,
                 tuning.batch_size,
                 tuning.ubatch_size,
+                tuning.no_mmap,
                 free_vram
             );
             let mut server = match spawn_llama_server(&args, &model_path, tuning) {
@@ -841,7 +896,7 @@ async fn main() -> ExitCode {
             let _spawned = if args.spawn_for_bench {
                 let model_path = match resolve_model_path(
                     args.model_path.as_deref(),
-                    args.stream_profile && !args.full_vram,
+                    (args.ultra_light || args.stream_profile) && !args.full_vram,
                     free_vram,
                 ) {
                     Ok(p) => p,
@@ -851,18 +906,21 @@ async fn main() -> ExitCode {
                     }
                 };
                 let tuning = select_stream_tuning(
+                    args.ultra_light,
                     args.stream_profile,
                     args.full_vram,
                     args.ctx,
+                    args.gpu_layers,
                     free_vram,
                     &model_path,
                 );
                 println!(
-                    "Spawning ephemeral llama-server: model={} alias={} ctx={} kv={} batch={}/{} vram_free_mib={:?}",
+                    "Spawning ephemeral llama-server: model={} alias={} ctx={} kv={} ngl={} batch={}/{} vram_free_mib={:?}",
                     model_path.display(),
                     args.alias,
                     tuning.ctx,
                     tuning.kv_cache_type,
+                    tuning.gpu_layers,
                     tuning.batch_size,
                     tuning.ubatch_size,
                     free_vram
@@ -914,7 +972,7 @@ mod tests {
     #[test]
     fn stream_tuning_uses_q4_kv_and_4096_ctx_when_stream_profile_active() {
         let q4ks = Path::new(r"D:\YUNA\models\glm-4-9b-0414-abliterated-Q4_K_S.gguf");
-        let stream = select_stream_tuning(true, false, None, Some(6400), q4ks);
+        let stream = select_stream_tuning(false, true, false, None, None, Some(6400), q4ks);
         assert_eq!(
             stream,
             VramTuning {
@@ -922,10 +980,32 @@ mod tests {
                 kv_cache_type: "q4_0",
                 batch_size: 512,
                 ubatch_size: 256,
+                gpu_layers: 99,
+                no_mmap: true,
+                no_warmup: true,
             }
         );
-        let forced_full = select_stream_tuning(true, true, None, Some(5000), q4ks);
+        let forced_full = select_stream_tuning(true, true, true, None, None, Some(5000), q4ks);
         assert_eq!(forced_full.kv_cache_type, "q8_0");
         assert_eq!(forced_full.ctx, 8192);
+        assert!(!forced_full.no_mmap);
+    }
+
+    #[test]
+    fn ultra_light_tuning_uses_2048_ctx_q4_kv_and_no_mmap() {
+        let q4ks = Path::new(r"D:\YUNA\models\glm-4-9b-0414-abliterated-Q4_K_S.gguf");
+        let ultra = select_stream_tuning(true, false, false, None, Some(37), Some(6400), q4ks);
+        assert_eq!(
+            ultra,
+            VramTuning {
+                ctx: 2048,
+                kv_cache_type: "q4_0",
+                batch_size: 256,
+                ubatch_size: 128,
+                gpu_layers: 37,
+                no_mmap: true,
+                no_warmup: true,
+            }
+        );
     }
 }

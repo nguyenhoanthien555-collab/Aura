@@ -1,3 +1,8 @@
+## 2026-12-06 20:12 — Ultra-Light Stream Mode Default & Resource Footprints
+
+- **Ultra-Light Default**: `yuna_launcher.exe` and Desktop `Yuna Studio.lnk` launch `yuna_llm.exe --ultra-light` (`ctx=2048`, `q4_0` KV cache, `256/128` batches, `--no-mmap`, `--no-warmup`, optional `--ngl N`), reducing both RTX 4060 VRAM pressure and 16 GB system RAM duplication.
+- **Slimmed Artifacts & GPU Offload**: `Cargo.toml` release builds (`opt-level="s"`, `strip=true`) measure `5.69 MB` (`yuna-transport`), `1.26 MB` (`yuna_llm`), `0.35 MB` (`yuna_launcher`). `web-studio` code-splits views (`index.js` `237.27 kB`), serves `yuna.vrm` with `ETag` 304, renders WebGL with `low-power` + `preserveDrawingBuffer: false` + `18/30` adaptive FPS, and `yuna_tts_worker.py` runs at `BELOW_NORMAL_PRIORITY_CLASS` with bounded BLAS/ORT threads.
+
 ## 2026-12-06 19:18 — Full Pure-Rust Hot Paths (Audio DSP, Fillers, Viewer Chat Queue, Native Launcher)
 
 - **Audio DSP & Lip-Sync**: Pure-Rust `yuna_voice::audio_dsp` + `/api/voice/{process-chunk,stitch-stream}` replace per-clause FFmpeg subprocesses with in-memory biquad warmth EQ, soft limiter, equal-power crossfade stitching, and 50 Hz RMS lip-sync (`yuna_lip_sync` -> `TransparentStageView`), backed by non-repeating `FillerBank` (`/api/voice/fillers/*`).

@@ -861,7 +861,10 @@ fn content_type_for(path: &FsPath) -> &'static str {
     }
 }
 
-pub(crate) async fn serve_vrm_avatar(State(state): State<Transport>) -> Response {
+pub(crate) async fn serve_vrm_avatar(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
     let Some(path) = state.mind.vrm_path() else {
         return (
             StatusCode::NOT_FOUND,
@@ -873,29 +876,76 @@ pub(crate) async fn serve_vrm_avatar(State(state): State<Transport>) -> Response
             .into_response();
     };
 
-    let bytes = tokio::task::spawn_blocking(move || {
-        if !path.is_file() {
+    let req_etag = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    enum VrmReadOutcome {
+        NotModified(String),
+        Body { etag: String, data: Vec<u8> },
+    }
+
+    let result = tokio::task::spawn_blocking(move || {
+        let meta = std::fs::metadata(&path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        })?;
+        if !meta.is_file() {
             return Err(StatusCode::NOT_FOUND);
         }
-        std::fs::read(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let etag = format!("W/\"{}-{}\"", meta.len(), mtime_nanos);
+        if req_etag.as_deref() == Some(etag.as_str()) {
+            return Ok(VrmReadOutcome::NotModified(etag));
+        }
+        let data = std::fs::read(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(VrmReadOutcome::Body { etag, data })
     })
     .await;
 
-    match bytes {
-        Ok(Ok(data)) => {
-            let mut resp = Response::new(Body::from(data));
-            *resp.status_mut() = StatusCode::OK;
-            resp.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("model/gltf-binary"),
-            );
+    match result {
+        Ok(Ok(VrmReadOutcome::NotModified(etag))) => {
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::NOT_MODIFIED;
+            if let Ok(val) = HeaderValue::from_str(&etag) {
+                resp.headers_mut().insert(header::ETAG, val);
+            }
             resp.headers_mut().insert(
                 header::ACCESS_CONTROL_ALLOW_ORIGIN,
                 HeaderValue::from_static("*"),
             );
             resp.headers_mut().insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=3600"),
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            resp
+        }
+        Ok(Ok(VrmReadOutcome::Body { etag, data })) => {
+            let mut resp = Response::new(Body::from(data));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("model/gltf-binary"),
+            );
+            if let Ok(val) = HeaderValue::from_str(&etag) {
+                resp.headers_mut().insert(header::ETAG, val);
+            }
+            resp.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
             );
             resp
         }
