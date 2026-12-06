@@ -5,6 +5,7 @@ import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import type { AffectState } from '../types/yuna';
 import {
   applyNaturalIdlePose,
+  attachYunaAccessories,
   enhanceVrmLookDev,
   setupAnimeVrmLighting,
 } from '../utils/vrmLookDev';
@@ -133,6 +134,7 @@ export function YunaCompanionAura({
         });
         activeVrm = vrm;
         enhanceVrmLookDev(vrm);
+        attachYunaAccessories(vrm);
         vrm.scene.rotation.y += 0.075;
         scene.add(vrm.scene);
         applyNaturalIdlePose(vrm, 0);

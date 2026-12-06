@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-06 23:18 — Canonical Yuna VRM Texture Upgrade & 3D Streamer Accessories
+
+- Upgraded canonical `D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm` (`15.02 MB`, original backed up to `yuna-orig-backup.vrm`) with anime cheek blush/lip tint (`Face_00_SKIN`), layered jewel iris (`EyeIris`), silky hair strands (`Hair_00_HAIR`/`HairBack`), and alpha-traced pearl-lavender V-neck piping + PRISMA brooch + waist ribbon (`Tops_01_CLOTH`).
+- Added bone-attached `attachYunaAccessories(vrm)` in [vrmLookDev.ts](../web-studio/src/utils/vrmLookDev.ts) (`osu!` obsidian-lavender gaming headphones on `head` + velvet choker with aqua-crystal pendant on `neck`, optional `?acc=0`).
+- Verified `web-studio` (`4/4` Vitest + `vite build` clean) and live Chrome WebGL screenshots (`0` errors, zero clipping): [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) & [studio_mind.png](../web-studio/screenshots/studio_mind.png).
+
 ## 2026-12-06 21:52 — Natural VRM Look-Dev Correction & VTuber Bust Framing
 
 - Replaced the over-lit purple rim/magenta skin cast with neutral warm studio lighting (`0xfffcf8`/`0xf2e6de`), natural warm cream skin, rich `hairback`/front hair contrast, subtle rim, removed canvas CSS saturation filter, tightened TikTok `portrait` camera to upper-bust VTuber framing, and calmed idle mouth expression (`happy=0.04`, `relaxed=0.08`).

@@ -154,3 +154,116 @@ export function applyNaturalIdlePose(vrm: VRM, t: number): void {
   rotateVrmBone(vrm, 'leftLowerArm', -0.22, -0.1, -0.08);
   rotateVrmBone(vrm, 'rightLowerArm', -0.22, 0.1, 0.08);
 }
+
+/**
+ * Attach lightweight procedural 3D streamer accessories directly to Yuna's VRM bones
+ * (0 extra textures/VRAM): a slim velvet choker with a PRISMA star crystal pendant on the neck,
+ * and sleek obsidian-lavender osu! gaming headphones arching cleanly over the head.
+ */
+export function attachYunaAccessories(vrm: VRM): void {
+  const neckBone = vrm.humanoid?.getNormalizedBoneNode('neck');
+  const headBone = vrm.humanoid?.getNormalizedBoneNode('head');
+
+  const darkMetal = new THREE.MeshStandardMaterial({
+    color: 0x242133,
+    roughness: 0.42,
+    metalness: 0.35,
+  });
+  const silverAccent = new THREE.MeshStandardMaterial({
+    color: 0xd9d4eb,
+    roughness: 0.25,
+    metalness: 0.72,
+  });
+  const cushionMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1826,
+    roughness: 0.78,
+    metalness: 0.08,
+  });
+  const ledLavender = new THREE.MeshBasicMaterial({
+    color: 0xb79eeb,
+  });
+  const crystalAqua = new THREE.MeshStandardMaterial({
+    color: 0x8be9de,
+    emissive: 0x3ba89e,
+    emissiveIntensity: 0.55,
+    roughness: 0.18,
+    metalness: 0.2,
+  });
+
+  if (neckBone && !neckBone.getObjectByName('yuna_choker_group')) {
+    const chokerGroup = new THREE.Group();
+    chokerGroup.name = 'yuna_choker_group';
+    // Sit neatly around mid-lower neck without clipping skin
+    chokerGroup.position.set(0, 0.018, 0.004);
+
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.0055, 10, 32), darkMetal);
+    band.rotation.x = Math.PI / 2;
+    chokerGroup.add(band);
+
+    const clasp = new THREE.Mesh(new THREE.TorusGeometry(0.006, 0.0016, 8, 16), silverAccent);
+    clasp.position.set(0, -0.006, 0.047);
+    chokerGroup.add(clasp);
+
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.0095, 0), crystalAqua);
+    crystal.scale.set(0.85, 1.25, 0.5);
+    crystal.position.set(0, -0.018, 0.049);
+    chokerGroup.add(crystal);
+
+    neckBone.add(chokerGroup);
+  }
+
+  if (headBone && !headBone.getObjectByName('yuna_headphones_group')) {
+    const hpGroup = new THREE.Group();
+    hpGroup.name = 'yuna_headphones_group';
+    // Centered relative to VRM head bone; arched cleanly outside Yuna's violet bob silhouette
+    hpGroup.position.set(0, 0.095, -0.006);
+
+    // Slim ergonomic headband arch (top half torus)
+    const arch = new THREE.Mesh(
+      new THREE.TorusGeometry(0.118, 0.009, 12, 36, Math.PI * 0.94),
+      darkMetal
+    );
+    arch.rotation.z = Math.PI * 0.03;
+    arch.position.set(0, 0.016, 0);
+    hpGroup.add(arch);
+
+    // Subtle silver inner headband highlight
+    const innerArch = new THREE.Mesh(
+      new THREE.TorusGeometry(0.112, 0.0032, 8, 32, Math.PI * 0.86),
+      silverAccent
+    );
+    innerArch.rotation.z = Math.PI * 0.07;
+    innerArch.position.set(0, 0.016, 0);
+    hpGroup.add(innerArch);
+
+    // Left & right earcups positioned cleanly outside hair/ears
+    for (const side of [-1, 1] as const) {
+      const cupGroup = new THREE.Group();
+      cupGroup.position.set(side * 0.116, -0.004, 0.002);
+      cupGroup.rotation.z = side * 0.08;
+
+      const slider = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.028, 10), silverAccent);
+      slider.position.set(0, 0.024, 0);
+      cupGroup.add(slider);
+
+      const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.016, 24), cushionMat);
+      cushion.rotation.z = Math.PI / 2;
+      cushion.position.set(-side * 0.006, 0, 0);
+      cupGroup.add(cushion);
+
+      const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.034, 0.018, 24), darkMetal);
+      shell.rotation.z = Math.PI / 2;
+      shell.position.set(side * 0.007, 0, 0);
+      cupGroup.add(shell);
+
+      const ledRing = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.0026, 8, 28), ledLavender);
+      ledRing.rotation.y = Math.PI / 2;
+      ledRing.position.set(side * 0.0165, 0, 0);
+      cupGroup.add(ledRing);
+
+      hpGroup.add(cupGroup);
+    }
+
+    headBone.add(hpGroup);
+  }
+}

@@ -1,4 +1,14 @@
-# Current Task — Natural VRM Look-Dev Correction & VTuber Bust Framing — COMPLETE & VERIFIED (2026-12-06 21:52)
+# Current Task — Canonical Yuna VRM Texture Upgrade & 3D Streamer Accessories — COMPLETE & VERIFIED (2026-12-06 23:18)
+
+- **Upgraded Canonical `yuna.vrm` Textures (`D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm`, original safely backed up at `yuna-orig-backup.vrm`)**:
+  - Repacked `yuna.vrm` (`15.02 MB`) with hand-crafted UV upgrades preserving 100% of Yuna's identity: soft peach-rose anime cheek blush, eyelid warmth, nose highlight & petal lip tint (`Face_00_SKIN`), layered jewel aqua-emerald + violet accent iris (`EyeIris`), multi-tone silky hair strands & subtle angel-ring sheen (`Hair_00_HAIR` / `HairBack`), and alpha-traced pearl-lavender V-neck piping + PRISMA crystal brooch + waist ribbon (`Tops_01_CLOTH`).
+- **Bone-Attached 3D Streamer Accessories ([vrmLookDev.ts](../web-studio/src/utils/vrmLookDev.ts), [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx), [YunaCompanionAura.tsx](../web-studio/src/components/YunaCompanionAura.tsx))**:
+  - Added `attachYunaAccessories(vrm)` (zero extra textures/VRAM, optional `?acc=0` toggle): matte-obsidian & silver `osu!` gaming headphones with lavender LED rings mounted on `head` bone + velvet choker with faceted aqua-crystal pendant mounted on `neck` bone.
+- **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`4/4` passed), `vite build` clean; live Chrome WebGL CDP capture verified [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`0` errors, clean `rgba(0, 0, 0, 0)` transparent background, zero clipping on headphones/choker) and [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`0` errors).
+
+---
+
+# Previous Task — Natural VRM Look-Dev Correction & VTuber Bust Framing — COMPLETE & VERIFIED (2026-12-06 21:52)
 
 - **Look-Dev Correction ([vrmLookDev.ts](../web-studio/src/utils/vrmLookDev.ts), [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx), [YunaCompanionAura.tsx](../web-studio/src/components/YunaCompanionAura.tsx), [prisma.css](../web-studio/src/styles/prisma.css))**:
   - Removed the over-saturated purple/magenta cast and glowing plastic hair rim light from the previous pass; replaced with clean neutral warm studio lighting (`0xfffcf8` / `0xf2e6de`), natural warm cream skin (`1.01, 0.98, 0.96`), rich front/back hair shadow depth (`hairback` `0.62, 0.56, 0.74`), subtle rim (`FresnelPower = 7.5–12.0`), and removed CSS canvas `filter`.

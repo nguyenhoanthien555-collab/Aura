@@ -6,6 +6,7 @@ import { getStoredToken } from '../api/client';
 import { useMindStream } from '../hooks/useMindStream';
 import {
   applyNaturalIdlePose,
+  attachYunaAccessories,
   enhanceVrmLookDev,
   setupAnimeVrmLighting,
 } from '../utils/vrmLookDev';
@@ -197,6 +198,9 @@ export function TransparentStageView() {
         });
         activeVrm = vrm;
         enhanceVrmLookDev(vrm);
+        if (params.get('acc') !== '0') {
+          attachYunaAccessories(vrm);
+        }
         vrm.scene.rotation.y += 0.075;
         scene.add(vrm.scene);
         applyNaturalIdlePose(vrm, 0);

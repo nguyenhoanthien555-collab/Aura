@@ -1,3 +1,7 @@
+## 2026-12-06 23:18 — Upgraded Canonical `yuna.vrm` & Bone-Attached Streamer Accessories
+
+- Canonical `D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm` (original preserved at `yuna-orig-backup.vrm`) features upgraded anime face/eye/hair/dress UV textures, paired with procedural bone-attached `osu!` gaming headphones and PRISMA crystal choker in `web-studio/src/utils/vrmLookDev.ts` (`?acc=0` to toggle off).
+
 ## 2026-12-06 21:52 — Calibrated Natural VRM Look-Dev & Bust Framing
 
 - `web-studio/src/utils/vrmLookDev.ts` uses neutral warm studio lighting and clean MToon contrast (no purple cast or glowing plastic rim), paired with tighter upper-bust TikTok portrait framing in `TransparentStageView.tsx`.
