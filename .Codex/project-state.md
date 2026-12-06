@@ -1,3 +1,8 @@
+## 2026-12-07 03:46 — Tuned Vietnamese GLM-4 Prompt/Sampling & Asymmetric 2.5D Breathing
+
+- `yuna_launcher.exe` launches `yuna-transport.exe` with pure Vietnamese [yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt) (`YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE`) and tuned `GLM-4-9B` sampling (`temp=0.45, top_p=0.85, min_p=0.08, repeat_penalty=1.08, max_tokens=220`), eliminating English-prompt translationese, mixed pronouns, and CSKH boilerplate; `yuna-brain` also supports `em_anh` pronoun mirroring.
+- `Yuna2DAvatar` renders asymmetric human breathing (`humanBreathCurve`), chest expansion, `0.28s` phase-lagged head float, and natural double-blinks.
+
 ## 2026-12-07 03:02 — 2.5D Live2D-Style Multi-Layer Rig (`?mode=2d` Default)
 
 - `Yuna2DAvatar` renders a 10-layer 2.5D HTML5 Canvas rig (`web-studio/public/avatar-2d/rig/`) driven by 2nd-order spring physics (`web-studio/src/utils/rig25d.ts`): neck-joint head yaw/pitch/roll + 2.5D foreshortening, clipped iris eye-gaze saccades & Studio cursor tracking, trailing hair counter-parallax, breathing torso sway, speech nodding, cheek blush, and real-time SSE RMS lip-sync — zero Three.js/WebGL (`< 45 MB VRAM`, pure `alpha=0`).

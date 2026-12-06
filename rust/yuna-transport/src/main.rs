@@ -8,7 +8,8 @@ use yuna_brain::{
 };
 use yuna_transport::{
     AppConfig, Provider, Transport, brain_runtime::NativeBrain, bridge::ChatBridge,
-    fixture::FixtureProvider, local_provider::LocalProvider,
+    fixture::FixtureProvider,
+    local_provider::{LocalProvider, SamplingConfig},
 };
 
 type SharedProvider = Arc<dyn Provider>;
@@ -332,9 +333,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 )
                 .into());
             }
+            let sampling = SamplingConfig {
+                temperature: optional_env("YUNA_LOCAL_PROVIDER_TEMPERATURE")?
+                    .map(|v| v.parse::<f32>())
+                    .transpose()?,
+                top_p: optional_env("YUNA_LOCAL_PROVIDER_TOP_P")?
+                    .map(|v| v.parse::<f32>())
+                    .transpose()?,
+                min_p: optional_env("YUNA_LOCAL_PROVIDER_MIN_P")?
+                    .map(|v| v.parse::<f32>())
+                    .transpose()?,
+                repeat_penalty: optional_env("YUNA_LOCAL_PROVIDER_REPEAT_PENALTY")?
+                    .map(|v| v.parse::<f32>())
+                    .transpose()?,
+                max_tokens: optional_env("YUNA_LOCAL_PROVIDER_MAX_TOKENS")?
+                    .map(|v| v.parse::<u32>())
+                    .transpose()?,
+            };
             let provider = LocalProvider::new(provider_port, model)?
                 .with_persona(persona)
                 .with_vision(vision)
+                .with_sampling(sampling)
                 .with_prompt_cache(if warm_prefix {
                     Some(true)
                 } else {
@@ -504,7 +523,7 @@ fn parse_brain_env(default_memory_db: Option<&PathBuf>) -> io::Result<BrainEnv> 
         let parsed = parse_style(&style).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "YUNA_BRAIN_PRONOUN_STYLE must be one of tui_bro, cau_to, minh_ban, sparse",
+                "YUNA_BRAIN_PRONOUN_STYLE must be one of em_anh, tui_bro, cau_to, minh_ban, sparse",
             )
         })?;
         config.persona.default_style = Some(parsed.to_owned());

@@ -145,10 +145,11 @@ pub fn style_reply(config: &StyleConfig, text: &str) -> String {
     let cleaned = strip_openers(&protected);
     let cleaned = strip_closers(&cleaned);
     let restored = restore_code(&cleaned, &spans);
-    if restored.trim().is_empty() {
-        return text.to_owned();
+    let trimmed = restored.trim_matches(['\r', '\n']);
+    if trimmed.trim().is_empty() {
+        return text.trim_matches(['\r', '\n']).to_owned();
     }
-    restored
+    trimmed.to_owned()
 }
 
 pub fn opener_of(text: &str) -> String {

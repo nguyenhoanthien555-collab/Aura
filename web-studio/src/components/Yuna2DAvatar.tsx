@@ -287,7 +287,10 @@ export function Yuna2DAvatar({
         } else if (blinkTimer >= nextBlinkIn) {
           blinkTimer = 0;
           blinkRemaining = 0.135;
-          nextBlinkIn = 2.8 + Math.random() * 2.4 - clamp(cur.arousal, 0, 1) * 0.5;
+          const doubleBlink = Math.random() < 0.16;
+          nextBlinkIn = doubleBlink
+            ? 0.22
+            : 2.8 + Math.random() * 2.6 - clamp(cur.arousal, 0, 1) * 0.5;
           blinking = true;
         }
       }
@@ -365,24 +368,24 @@ export function Yuna2DAvatar({
 
       // Layer 0: Hair Back (counter-parallax + spring lag behind neck/headphones)
       ctx.save();
-      ctx.translate(HAIR_BACK_PIVOT_X + pose.hairLagX, HAIR_BACK_PIVOT_Y + pose.breathY * 0.6);
+      ctx.translate(HAIR_BACK_PIVOT_X + pose.hairLagX, HAIR_BACK_PIVOT_Y + pose.headBreathY * 0.72);
       ctx.rotate((pose.hairLagDeg * Math.PI) / 180);
       ctx.drawImage(assets.hairBack, -HAIR_BACK_PIVOT_X, -HAIR_BACK_PIVOT_Y);
       ctx.restore();
 
-      // Layer 1: Body + Headphones + Extended Neck (breathing + gentle shoulder counter-sway)
+      // Layer 1: Body + Headphones + Extended Neck (asymmetric human breathing + gentle shoulder sway)
       ctx.save();
       ctx.translate(BODY_PIVOT_X + pose.yaw * 2.0, BODY_PIVOT_Y + pose.breathY);
       ctx.rotate((pose.bodyRollDeg * Math.PI) / 180);
-      ctx.scale(1, pose.breathScaleY);
+      ctx.scale(pose.breathScaleX, pose.breathScaleY);
       ctx.drawImage(assets.bodyNeck, -BODY_PIVOT_X, -BODY_PIVOT_Y);
       ctx.restore();
 
-      // Layer 2: Head Assembly pivoting cleanly on Neck Joint with 2.5D perspective foreshortening
+      // Layer 2: Head Assembly pivoting cleanly on Neck Joint with phase-lagged breath float & 2.5D foreshortening
       ctx.save();
       ctx.translate(
         NECK_PIVOT_X + pose.yaw * 6.2,
-        NECK_PIVOT_Y + pose.pitch * 5.0 + pose.breathY * 0.85,
+        NECK_PIVOT_Y + pose.pitch * 5.0 + pose.headBreathY,
       );
       ctx.rotate((pose.rollDeg * Math.PI) / 180);
       const scaleX25d = 1 - Math.abs(pose.yaw) * 0.026;

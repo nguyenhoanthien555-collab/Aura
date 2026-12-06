@@ -277,12 +277,19 @@ fn run_start(opts: &LauncherArgs) -> ExitCode {
             .join("dist")
             .to_string_lossy()
             .into_owned();
-        let envs = [
+        let prompt_path = root.join("prompts").join("yuna-vtuber-vi.txt");
+        let prompt_str = prompt_path.to_string_lossy().into_owned();
+        let mut envs: Vec<(&str, &str)> = vec![
             ("NO_PROXY", "127.0.0.1,localhost"),
             ("YUNA_TRANSPORT_PORT", "8012"),
             ("YUNA_LOCAL_PROVIDER_PORT", "8088"),
             ("YUNA_LOCAL_PROVIDER_MODEL", "glm-4-9b-0414-abliterated"),
-            ("YUNA_BRAIN_ENABLED", "1"),
+            ("YUNA_LOCAL_PROVIDER_TEMPERATURE", "0.45"),
+            ("YUNA_LOCAL_PROVIDER_TOP_P", "0.85"),
+            ("YUNA_LOCAL_PROVIDER_MIN_P", "0.08"),
+            ("YUNA_LOCAL_PROVIDER_REPEAT_PENALTY", "1.08"),
+            ("YUNA_LOCAL_PROVIDER_MAX_TOKENS", "220"),
+            ("YUNA_BRAIN_ENABLED", "0"),
             ("YUNA_BRAIN_IDENTITY", "Yuna"),
             ("YUNA_MIND_DB", &mind_db),
             ("YUNA_STUDIO_DIR", &studio_dir),
@@ -291,6 +298,9 @@ fn run_start(opts: &LauncherArgs) -> ExitCode {
                 r"D:\YUNA-VTuber\avatar\assets\aura_v0\yuna.vrm",
             ),
         ];
+        if prompt_path.is_file() {
+            envs.push(("YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE", &prompt_str));
+        }
         if let Err(err) = spawn_detached(&transport_bin, &[], &envs, &root) {
             eprintln!("[ERROR] Failed to start yuna-transport.exe: {err}");
             return ExitCode::FAILURE;

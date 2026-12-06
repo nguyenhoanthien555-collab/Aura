@@ -17,6 +17,15 @@ const MAX_ERROR_BYTES: usize = 4096;
 const MAX_IMAGE_BYTES: usize = 720 * 1024;
 const MAX_IMAGE_PIXELS: usize = 8_000_000;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SamplingConfig {
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+    pub max_tokens: Option<u32>,
+}
+
 /// OpenAI-compatible provider for a local inference process.
 pub struct LocalProvider {
     client: reqwest::Client,
@@ -30,6 +39,7 @@ pub struct LocalProvider {
     system_prompt: Option<Arc<str>>,
     persona: bool,
     envelope: EnvelopeConfig,
+    sampling: SamplingConfig,
 }
 
 impl LocalProvider {
@@ -59,6 +69,7 @@ impl LocalProvider {
             system_prompt: None,
             persona: false,
             envelope: EnvelopeConfig::default(),
+            sampling: SamplingConfig::default(),
         })
     }
 
@@ -88,7 +99,13 @@ impl LocalProvider {
         secondary.direct_token_count = self.direct_token_count;
         secondary.persona = self.persona;
         secondary.envelope = self.envelope.clone();
+        secondary.sampling = self.sampling;
         Ok(secondary)
+    }
+
+    pub fn with_sampling(mut self, sampling: SamplingConfig) -> Self {
+        self.sampling = sampling;
+        self
     }
 
     pub fn with_glm4_envelope(mut self, envelope: EnvelopeConfig) -> Self {
@@ -447,7 +464,13 @@ struct CompletionRequest<'a> {
     stream: bool,
     #[serde(flatten)]
     limit: CompletionLimit,
-    temperature: u32,
+    temperature: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeat_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_prompt: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -497,10 +520,32 @@ impl<'a> CompletionRequest<'a> {
             messages,
             stream: true,
             limit: CompletionLimit::MaxTokens(MAX_TOKENS),
-            temperature: 0,
+            temperature: Value::from(0_u32),
+            top_p: None,
+            min_p: None,
+            repeat_penalty: None,
             cache_prompt: None,
             response_format: None,
             chat_template_kwargs: None,
+        }
+    }
+
+    fn apply_sampling(&mut self, sampling: SamplingConfig) {
+        if let Some(temp) = sampling.temperature.filter(|t| t.is_finite()) {
+            let clamped = temp.clamp(0.0, 2.0);
+            self.temperature = serde_json::json!(clamped);
+        }
+        if let Some(top_p) = sampling.top_p.filter(|v| v.is_finite()) {
+            self.top_p = Some(top_p.clamp(0.05, 1.0));
+        }
+        if let Some(min_p) = sampling.min_p.filter(|v| v.is_finite()) {
+            self.min_p = Some(min_p.clamp(0.0, 1.0));
+        }
+        if let Some(rp) = sampling.repeat_penalty.filter(|v| v.is_finite()) {
+            self.repeat_penalty = Some(rp.clamp(1.0, 2.0));
+        }
+        if let Some(max_toks) = sampling.max_tokens {
+            self.limit = CompletionLimit::MaxTokens(max_toks.clamp(16, 2048));
         }
     }
 }
@@ -708,6 +753,7 @@ impl Provider for LocalProvider {
         let context_window = self.context_window;
         let direct = self.direct_token_count;
         let envelope = self.envelope.clone();
+        let sampling = self.sampling;
         Box::pin(async_stream::try_stream! {
             let use_envelope = match envelope.mode {
                 EnvelopeMode::Disabled => false,
@@ -762,6 +808,7 @@ impl Provider for LocalProvider {
                 return;
             }
             let mut request = CompletionRequest::new(&model, system_prompt.as_deref(), history, content);
+            request.apply_sampling(sampling);
             request.cache_prompt = cache_prompt;
             let request = client.post(format!("{base}/v1/chat/completions")).json(&request);
             for await fragment in completion_stream(request, true) {

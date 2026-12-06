@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { createInitialRig25DState, stepRig25D, stepSpring } from './rig25d';
+import { createInitialRig25DState, humanBreathCurve, stepRig25D, stepSpring } from './rig25d';
 
 describe('rig25d Live2D-style physics engine', () => {
+  it('generates asymmetric human breathing curve (shorter inhale, longer exhale)', () => {
+    const start = humanBreathCurve(0.0, 4.0);
+    const peak = humanBreathCurve(1.6, 4.0);
+    const midExhale = humanBreathCurve(2.8, 4.0);
+    expect(start).toBeCloseTo(-1, 3);
+    expect(peak).toBeCloseTo(1, 3);
+    expect(midExhale).toBeLessThan(0.1);
+    expect(midExhale).toBeGreaterThan(-0.9);
+  });
+
   it('converges 2nd-order spring smoothly toward target without NaN', () => {
     let axis = { value: 0, velocity: 0 };
     for (let i = 0; i < 60; i += 1) {

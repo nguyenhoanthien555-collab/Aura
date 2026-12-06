@@ -296,7 +296,7 @@ impl Transport {
         persona: Option<&yuna_brain::persona::Persona>,
     ) -> String {
         let Some(brain) = &self.brain else {
-            return raw_reply.to_owned();
+            return raw_reply.trim_matches(['\r', '\n']).to_owned();
         };
         let (cleaned, opener) = brain.finalize_reply(raw_reply, persona);
         self.sessions

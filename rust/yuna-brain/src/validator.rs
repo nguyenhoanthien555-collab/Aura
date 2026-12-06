@@ -19,7 +19,7 @@ const NOT_VOCATIVE: &[&str] = &[
     "trùm", "già",
 ];
 
-const SELF_WORDS: &[&str] = &["tui", "tớ", "mình"];
+const SELF_WORDS: &[&str] = &["em", "tui", "tớ", "mình"];
 const NOT_SELF_BEFORE_MINH: &[&str] = &["của", "tự", "chúng", "riêng", "bản", "quê"];
 const MIN_SENTENCES_FOR_A_HABIT: usize = 3;
 

@@ -21,6 +21,8 @@ export interface Rig25DPose {
   hairLagDeg: number;
   bodyRollDeg: number;
   breathY: number;
+  headBreathY: number;
+  breathScaleX: number;
   breathScaleY: number;
   blushAlpha: number;
 }
@@ -71,6 +73,24 @@ export function stepSpring(
     value: Number.isFinite(nextVal) ? nextVal : target,
     velocity: Number.isFinite(nextVel) ? nextVel : 0,
   };
+}
+
+/**
+ * Asymmetric resting human breathing curve in [-1..+1]:
+ * ~40% smooth inhale -> gentle crest -> ~60% longer relaxed exhale (4.0s cycle = 15 BPM).
+ */
+export function humanBreathCurve(seconds: number, cycleSec = 4.0): number {
+  const phase = ((seconds % cycleSec) + cycleSec) % cycleSec / cycleSec;
+  if (phase < 0.40) {
+    // Smooth cubic ease-in-out inhale (-1 -> +1)
+    const u = phase / 0.40;
+    const eased = u * u * (3 - 2 * u);
+    return -1 + 2 * eased;
+  }
+  // Longer relaxed exhale (+1 -> -1) with gentle tail settle
+  const u = (phase - 0.40) / 0.60;
+  const eased = 1 - Math.pow(1 - u, 2.2);
+  return 1 - 2 * eased;
 }
 
 export function createInitialRig25DState(): Rig25DState {
@@ -183,12 +203,21 @@ export function stepRig25D(
   const hairTarget = state.yaw.value * 0.65 + state.roll.value * 0.55;
   state.hairLag = stepSpring(state.hairLag, hairTarget, 15, 3.8, dt);
 
-  // Breathing & subtle torso counter-sway
+  // Asymmetric human breathing (~15 BPM) with phase-lagged head float & subtle chest expansion
   const t = input.killActive ? 0 : state.elapsed;
-  const breathWave = Math.sin(t * 1.75);
-  const energyScale = 1 + Math.max(0, arousal) * 0.35 + (isSpeaking ? 0.22 : 0);
-  const breathY = breathWave * 3.4 * energyScale;
-  const breathScaleY = 1 + breathWave * 0.0065;
+  const breathCycle = isSpeaking ? 3.2 : 4.1 - Math.max(0, arousal) * 0.55;
+  const chestBreath = input.killActive ? 0 : humanBreathCurve(t, breathCycle);
+  const headBreath = input.killActive ? 0 : humanBreathCurve(t - 0.28, breathCycle);
+  const energyScale = 1 + Math.max(0, arousal) * 0.3 + (isSpeaking ? 0.18 : 0);
+
+  // Subtle multi-harmonic organic drift so idle feels calm & alive, never frozen or twitchy
+  const microRoll = input.killActive ? 0 : Math.sin(t * 0.52) * 0.85 + Math.sin(t * 0.23) * 0.45;
+  const microPitch = input.killActive ? 0 : -headBreath * 0.055;
+
+  const breathY = -chestBreath * 3.8 * energyScale;
+  const headBreathY = -headBreath * 4.4 * energyScale;
+  const breathScaleX = 1 + chestBreath * 0.0042 * energyScale;
+  const breathScaleY = 1 + chestBreath * 0.0085 * energyScale;
 
   const blushAlpha = input.killActive
     ? 0
@@ -196,14 +225,16 @@ export function stepRig25D(
 
   return {
     yaw: clamp(state.yaw.value, -1.1, 1.1),
-    pitch: clamp(state.pitch.value, -1.1, 1.1),
-    rollDeg: clamp(state.roll.value * 7.2, -9.5, 9.5),
+    pitch: clamp(state.pitch.value + microPitch, -1.1, 1.1),
+    rollDeg: clamp(state.roll.value * 6.8 + microRoll, -9.5, 9.5),
     gazeX: clamp(state.gazeX.value, -1.1, 1.1),
     gazeY: clamp(state.gazeY.value, -1.1, 1.1),
     hairLagX: clamp(-state.hairLag.value * 7.5, -10, 10),
-    hairLagDeg: clamp(state.hairLag.value * 4.5, -6.5, 6.5),
-    bodyRollDeg: clamp(state.roll.value * 1.65 + Math.sin(t * 0.72) * 0.55, -3.2, 3.2),
+    hairLagDeg: clamp(state.hairLag.value * 4.5 + microRoll * 0.4, -6.5, 6.5),
+    bodyRollDeg: clamp(state.roll.value * 1.55 + Math.sin(t * 0.58) * 0.65, -3.2, 3.2),
     breathY,
+    headBreathY,
+    breathScaleX,
     breathScaleY,
     blushAlpha,
   };

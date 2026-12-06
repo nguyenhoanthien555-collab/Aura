@@ -86,6 +86,7 @@ impl Default for PersonaConfig {
 
 pub fn parse_style(name: &str) -> Option<&'static str> {
     match name.trim().to_lowercase().as_str() {
+        "em_anh" => Some("em_anh"),
         "tui_bro" => Some("tui_bro"),
         "cau_to" => Some("cau_to"),
         "minh_ban" => Some("minh_ban"),

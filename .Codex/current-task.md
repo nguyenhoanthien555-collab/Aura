@@ -1,4 +1,18 @@
-# Current Task — Yuna 2.5D Live2D-Style Multi-Layer Rig (Head Parallax, Eye Gaze, Spring Physics) — COMPLETE & VERIFIED (2026-12-07 03:02)
+# Current Task — Organic 2.5D Human Breathing & GLM-4 Vietnamese Reply Quality Fix — COMPLETE & VERIFIED (2026-12-07 03:46)
+
+- **Organic 2.5D Human Breathing & Idle Polish ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx))**:
+  - Replaced symmetric sine breathing with an asymmetric resting human breathing curve (`humanBreathCurve`: ~40% smooth cubic inhale -> ~60% longer relaxed exhale, ~15 BPM), adding subtle chest `scaleX`/`scaleY` expansion, `0.28s` phase-lagged head float (`headBreathY`), gentle multi-harmonic idle drift, and occasional natural double-blinks (`16%` cadence).
+- **Root-Cause Fix for Awkward Vietnamese LLM Replies ([yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt), [native-persona.json](../prompts/native-persona.json), [persona.rs](../rust/yuna-brain/src/persona.rs), [validator.rs](../rust/yuna-brain/src/validator.rs), [style.rs](../rust/yuna-brain/src/style.rs), [local_provider.rs](../rust/yuna-transport/src/local_provider.rs), [main.rs](../rust/yuna-transport/src/main.rs), [lib.rs](../rust/yuna-transport/src/lib.rs), [yuna_launcher.rs](../rust/yuna-transport/src/bin/yuna_launcher.rs))**:
+  - Diagnosed 3 root causes via live 8-turn `GLM-4-9B-0414-abliterated` testing: (1) hardcoded `temperature: 0` & `max_tokens: 128` in `local_provider.rs`, (2) missing `em_anh` pronoun mirroring in `native-persona.json` / `persona.rs` / `validator.rs`, and (3) `yuna-brain`'s English `native-persona.json` block overriding Vietnamese fluency + missing `YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE` in `yuna_launcher.rs`.
+  - Added `SamplingConfig` (`temperature`, `top_p`, `min_p`, `repeat_penalty`, `max_tokens`) to `LocalProvider` while keeping `LocalProvider::new` defaults 100% compatible with existing fixture tests; authored pure Vietnamese [yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt) (no CJK leakage, no CSKH boilerplate, accurate `osu!` slang, strict `em/anh` vs `mình/bạn` consistency); wired `YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE` + `temp=0.45, top_p=0.85, min_p=0.08, repeat_penalty=1.08, max_tokens=220` in `yuna_launcher.rs`; trimmed stray leading/trailing newlines in `finalize_reply` and `style_reply`.
+- **Verified**:
+  - `cargo clippy --workspace --all-targets -- -D warnings`: `0 warnings`; `cargo test --workspace`: `151 passed; 0 failed; 5 ignored`; `yuna-transport` (`61/61`).
+  - `pnpm --dir D:\YUNA\web-studio test`: `13/13 passed` (`rig25d.test.ts` 5, `lipSync.test.ts` 4, `client.test.ts` 4); `pnpm run build` clean (`Yuna2DAvatar` `10.23 kB` gzip `4.60 kB`).
+  - Live 8-turn `GLM-4-9B` benchmark via `yuna-transport.exe` confirmed natural Vietnamese replies (`0.81–1.93s/turn`, consistent `em/anh` & `mình/bạn`, zero emojis/CSKH/mixed-pronoun awkwardness) + live Chrome CDP 2.5D verification (`0` console errors, `rgba(0, 0, 0, 0)`).
+
+---
+
+# Previous Task — Yuna 2.5D Live2D-Style Multi-Layer Rig (Head Parallax, Eye Gaze, Spring Physics) — COMPLETE & VERIFIED (2026-12-07 03:02)
 
 - **Multi-Layer 2.5D Rig Decomposition (`web-studio/public/avatar-2d/rig/`)**:
   - Decomposed the approved 2D Anime Yuna into 10 clean, zero-halo, underlap-sealed transparent PNG layers + `rig_meta.json`: `hair_back.png`, `body_neck.png` (with seamless upward neck extension behind the chin + 2px anti-pinhole seam underlap), `head_clean.png` (full bob + shaded clean sclera), `iris_left.png`, `iris_right.png`, `eye_mask_left.png`, `eye_mask_right.png`, `blink_overlay.png`, `mouth_mid.png`, and `mouth_open.png`.

@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-07 03:46 — Organic 2.5D Human Breathing & GLM-4 Vietnamese Reply Quality Fix
+
+- **2.5D Organic Motion ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx))**: Added asymmetric human breathing curve (`humanBreathCurve`), chest `scaleX`/`scaleY` expansion, `0.28s` phase-lagged head float (`headBreathY`), soft multi-harmonic idle drift, and occasional natural double-blinks (`13/13` Vitest passed).
+- **LLM Reply Naturalness Fix ([yuna-vtuber-vi.txt](../prompts/yuna-vtuber-vi.txt), [local_provider.rs](../rust/yuna-transport/src/local_provider.rs), [yuna_launcher.rs](../rust/yuna-transport/src/bin/yuna_launcher.rs), [native-persona.json](../prompts/native-persona.json))**: Added `SamplingConfig` (`temp=0.45, top_p=0.85, min_p=0.08, repeat_penalty=1.08, max_tokens=220`), added `em_anh` pronoun support in `yuna-brain`, wired pure Vietnamese `YUNA_LOCAL_PROVIDER_SYSTEM_PROMPT_FILE` in `yuna_launcher.rs`, and trimmed stray leading/trailing newlines.
+- **Verified**: `cargo clippy` (`0 warnings`), `151/151` Rust tests, `13/13` Vitest + `vite build`, live 8-turn `GLM-4-9B` benchmark via `yuna-transport.exe` (`0.81–1.93s`, natural Vietnamese), and live Chrome CDP 2.5D check (`0` errors).
+
 ## 2026-12-07 03:02 — Yuna 2.5D Live2D-Style Multi-Layer Rig (Head Parallax, Eye Gaze, Spring Physics)
 
 - Decomposed Yuna into 10 clean 2.5D layers (`web-studio/public/avatar-2d/rig/`): `hair_back`, `body_neck` (upward extended neck + 2px seam underlap), `head_clean` (clean shaded sclera), clipped `iris_left`/`iris_right` + `eye_mask_left`/`eye_mask_right`, `blink_overlay`, `mouth_mid`, `mouth_open`, and `rig_meta.json`.
