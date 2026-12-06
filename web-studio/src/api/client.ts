@@ -1,0 +1,255 @@
+import type {
+  AutonomyLevel,
+  AutonomyLevelResponse,
+  ChatResponse,
+  CoreBlock,
+  CoreBlocksResponse,
+  CoreBlockUpdateRequest,
+  DiaryResponse,
+  HealthResponse,
+  KillSwitchResponse,
+  MindSnapshotPayload,
+  MindTickRequest,
+  MindTickResponse,
+  NeuroDispatchResponse,
+  NeuroHubSnapshot,
+  ReadyResponse,
+  RuntimeResponse,
+  TemporalGraphResponse,
+} from '../types/yuna';
+
+const TOKEN_STORAGE_KEY = 'yuna.studio.token';
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function getStoredToken(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const urlToken = params.get('token');
+    if (urlToken && urlToken.trim()) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, urlToken.trim());
+      return urlToken.trim();
+    }
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredToken(token: string): void {
+  try {
+    const cleaned = token.trim();
+    if (cleaned) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+export function buildMindStreamUrl(token: string): string {
+  const cleaned = token.trim();
+  if (!cleaned) {
+    return '/api/brain/mind-stream';
+  }
+  return `/api/brain/mind-stream?token=${encodeURIComponent(cleaned)}`;
+}
+
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  token?: string,
+): Promise<T> {
+  const auth = (token ?? getStoredToken()).trim();
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (auth && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${auth}`);
+  }
+
+  const resp = await fetch(path, {
+    ...init,
+    headers,
+  });
+
+  const text = await resp.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { message: text };
+    }
+  }
+
+  if (!resp.ok) {
+    const obj = (parsed ?? {}) as Record<string, unknown>;
+    const detail = obj.detail as Record<string, unknown> | string | undefined;
+    const code =
+      (typeof obj.error === 'string' && obj.error) ||
+      (typeof detail === 'object' && detail && typeof detail.error === 'string' && detail.error) ||
+      `http_${resp.status}`;
+    const message =
+      (typeof obj.message === 'string' && obj.message) ||
+      (typeof detail === 'object' && detail && typeof detail.message === 'string' && detail.message) ||
+      (typeof detail === 'string' && detail) ||
+      `Request failed (${resp.status})`;
+    throw new ApiError(resp.status, code, message);
+  }
+
+  return parsed as T;
+}
+
+export const yunaApi = {
+  getMindState(token?: string): Promise<MindSnapshotPayload> {
+    return requestJson('/api/brain/mind-state', { method: 'GET' }, token);
+  },
+
+  triggerMindTick(body: MindTickRequest, token?: string): Promise<MindTickResponse> {
+    return requestJson(
+      '/api/brain/mind-tick',
+      { method: 'POST', body: JSON.stringify(body) },
+      token,
+    );
+  },
+
+  setAutonomyLevel(level: AutonomyLevel, token?: string): Promise<AutonomyLevelResponse> {
+    return requestJson(
+      '/api/autonomy/level',
+      { method: 'POST', body: JSON.stringify({ level }) },
+      token,
+    );
+  },
+
+  setKillSwitch(
+    payload: { active: boolean; action?: 'reset'; reason?: string },
+    token?: string,
+  ): Promise<KillSwitchResponse> {
+    return requestJson(
+      '/api/autonomy/kill',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  getCoreBlocks(token?: string): Promise<CoreBlocksResponse> {
+    return requestJson('/api/memory/core-blocks', { method: 'GET' }, token);
+  },
+
+  updateCoreBlock(
+    key: string,
+    payload: CoreBlockUpdateRequest,
+    token?: string,
+  ): Promise<{ block: CoreBlock }> {
+    return requestJson(
+      `/api/memory/core-blocks/${encodeURIComponent(key)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  getTemporalGraph(
+    params?: {
+      entities?: string;
+      valid_at?: string;
+      known_at?: string;
+      history_source?: string;
+      history_relation?: string;
+      limit?: number;
+    },
+    token?: string,
+  ): Promise<TemporalGraphResponse> {
+    const qs = new URLSearchParams();
+    if (params?.entities?.trim()) qs.set('entities', params.entities.trim());
+    if (params?.valid_at?.trim()) qs.set('valid_at', params.valid_at.trim());
+    if (params?.known_at?.trim()) qs.set('known_at', params.known_at.trim());
+    if (params?.history_source?.trim()) qs.set('history_source', params.history_source.trim());
+    if (params?.history_relation?.trim()) qs.set('history_relation', params.history_relation.trim());
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return requestJson(
+      `/api/memory/temporal-graph${query ? `?${query}` : ''}`,
+      { method: 'GET' },
+      token,
+    );
+  },
+
+  getDiary(
+    params?: { limit?: number; digest_limit?: number; seed_limit?: number },
+    token?: string,
+  ): Promise<DiaryResponse> {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.digest_limit) qs.set('digest_limit', String(params.digest_limit));
+    if (params?.seed_limit) qs.set('seed_limit', String(params.seed_limit));
+    const query = qs.toString();
+    return requestJson(`/api/memory/diary${query ? `?${query}` : ''}`, { method: 'GET' }, token);
+  },
+
+  getNeuroStatus(token?: string): Promise<NeuroHubSnapshot> {
+    return requestJson('/api/world/neuro/status', { method: 'GET' }, token);
+  },
+
+  dispatchNeuroAction(
+    name: string,
+    args?: unknown,
+    token?: string,
+  ): Promise<NeuroDispatchResponse> {
+    return requestJson(
+      '/api/world/neuro/dispatch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          ...(args !== undefined ? { arguments: args } : {}),
+        }),
+      },
+      token,
+    );
+  },
+
+  sendChat(
+    message: string,
+    sessionId?: string,
+    token?: string,
+  ): Promise<ChatResponse> {
+    return requestJson(
+      '/api/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          message,
+          session_id: sessionId || 'web-studio',
+          conversation_id: sessionId || 'web-studio',
+          context: { client: 'yuna-web-studio' },
+        }),
+      },
+      token,
+    );
+  },
+
+  getHealth(token?: string): Promise<HealthResponse> {
+    return requestJson('/api/health', { method: 'GET' }, token);
+  },
+
+  getReady(token?: string): Promise<ReadyResponse> {
+    return requestJson('/api/ready', { method: 'GET' }, token);
+  },
+
+  getRuntime(token?: string): Promise<RuntimeResponse> {
+    return requestJson('/api/brain/runtime', { method: 'GET' }, token);
+  },
+};

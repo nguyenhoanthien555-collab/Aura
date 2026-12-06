@@ -1,0 +1,327 @@
+export type AutonomyLevel = 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
+
+export type ImpulsePriority = 'ambient' | 'normal' | 'high' | 'critical';
+
+export interface KillSignal {
+  active: boolean;
+  reason: string;
+  generation: number;
+}
+
+export interface PadState {
+  pleasure: number;
+  arousal: number;
+  dominance: number;
+}
+
+export interface DriveState {
+  boredom: number;
+  curiosity: number;
+  social_energy: number;
+  playfulness: number;
+}
+
+export interface AffectState {
+  pad: PadState;
+  drives: DriveState;
+}
+
+export type MindIntent = 'stay_silent' | 'speak' | 'use_tool' | 'reflect';
+
+export interface MindToolRequest {
+  tool: string;
+  arguments: Record<string, unknown> | unknown;
+}
+
+export interface MindThoughtOutput {
+  inner_thought: string;
+  pad_delta: PadState;
+  intent: MindIntent;
+  spoken_text: string | null;
+  tool_request: MindToolRequest | null;
+}
+
+export type TickOutcome =
+  | {
+      status: 'killed';
+      reason: string;
+    }
+  | {
+      status: 'tier0_skipped';
+      reason: string;
+    }
+  | {
+      status: 'thought_applied';
+      thought: MindThoughtOutput;
+      effective_intent: MindIntent;
+      spoken_text: string | null;
+      approved_tool: MindToolRequest | null;
+      suppression_reason: string | null;
+      mood: string;
+    };
+
+export interface InnerMindEvent {
+  tick_index: number;
+  now_ms: number;
+  outcome: TickOutcome;
+  affect: AffectState;
+  mood: string;
+  autonomy_level: AutonomyLevel;
+}
+
+export interface StoreAvailability {
+  core_blocks: boolean;
+  graph: boolean;
+  diary: boolean;
+}
+
+export interface MindSnapshotPayload {
+  autonomy_level: AutonomyLevel;
+  kill_switch: KillSignal;
+  affect: AffectState;
+  mood: string;
+  tick_count: number;
+  pending_impulses: number;
+  in_focus_mode: boolean;
+  in_voice_call: boolean;
+  last_event: InnerMindEvent | null;
+  stores: StoreAvailability;
+}
+
+export interface MindTickRequest {
+  impulse_summary?: string;
+  impulse_priority?: ImpulsePriority;
+  impulse_kind?: string;
+  screen_delta?: number;
+  audio_activity?: number;
+  active_goal?: string;
+  recent_context_note?: string;
+  in_focus_mode?: boolean;
+  in_voice_call?: boolean;
+}
+
+export interface MindTickResponse {
+  outcome: TickOutcome;
+  state: MindSnapshotPayload;
+}
+
+export interface AutonomyLevelResponse {
+  autonomy_level: AutonomyLevel;
+  label: string;
+}
+
+export interface KillSwitchResponse {
+  kill_switch: KillSignal;
+}
+
+export interface CoreBlock {
+  label: string;
+  description: string;
+  content: string;
+  char_limit: number;
+  char_count: number;
+  updated_at: string;
+}
+
+export interface CoreBlocksResponse {
+  enabled: boolean;
+  blocks: CoreBlock[];
+}
+
+export interface CoreBlockUpdateRequest {
+  content?: string;
+  append?: string;
+  old_text?: string;
+  new_text?: string;
+  description?: string;
+  char_limit?: number;
+}
+
+export interface SubgraphTriple {
+  id: number;
+  source: string;
+  relation: string;
+  target: string;
+  confidence: number;
+  valid_from: string | null;
+  valid_to: string | null;
+  invalidated_at: string | null;
+  supersedes_id: number | null;
+  evidence_episode_id: number | null;
+}
+
+export interface TemporalRelation {
+  id: number;
+  source_id: number;
+  source_name: string;
+  relation: string;
+  target_id: number;
+  target_name: string;
+  confidence: number;
+  source: string;
+  created_at: string;
+  valid_from: string | null;
+  valid_to: string | null;
+  invalidated_at: string | null;
+  supersedes_id: number | null;
+  evidence_episode_id: number | null;
+}
+
+export interface TemporalGraphResponse {
+  enabled: boolean;
+  mode?: string;
+  triples?: SubgraphTriple[];
+  history?: TemporalRelation[];
+}
+
+export interface DiaryEntry {
+  id: number;
+  entry_date: string;
+  mood: string;
+  title: string;
+  reflection: string;
+  highlights: string[];
+  friction: string;
+  tags: string[];
+  source: string;
+  created_at: string;
+}
+
+export interface DailyDigest {
+  digest_date: string;
+  summary: string;
+  entry_count: number;
+  dominant_mood: string;
+  source_entry_ids: number[];
+  fingerprint: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type GoalSeedStatus = 'Pending' | 'Adopted' | 'Dismissed' | 'pending' | 'adopted' | 'dismissed';
+
+export interface GoalSeed {
+  seed_id: string;
+  diary_entry_id: number | null;
+  digest_date: string | null;
+  title: string;
+  rationale: string;
+  suggested_next_action: string;
+  priority: number;
+  status: GoalSeedStatus;
+  adopted_goal_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DiaryResponse {
+  enabled: boolean;
+  entries: DiaryEntry[];
+  digests: DailyDigest[];
+  pending_goal_seeds: GoalSeed[];
+}
+
+export type ForcePriority = 'low' | 'medium' | 'high' | 'critical';
+
+export interface NeuroAction {
+  name: string;
+  description: string;
+  schema?: Record<string, unknown>;
+}
+
+export interface ForcedActionSummary {
+  state: string | null;
+  query: string;
+  ephemeral_context: boolean;
+  action_names: string[];
+  priority: ForcePriority;
+}
+
+export interface NeuroEventRecord {
+  timestamp_ms: number;
+  kind: string;
+  detail: unknown;
+}
+
+export interface NeuroHubSnapshot {
+  connected: boolean;
+  game: string | null;
+  session_state: 'awaiting_startup' | 'ready' | 'cancelled';
+  registered_actions: NeuroAction[];
+  pending_action_count: number;
+  pending_force: ForcedActionSummary | null;
+  recent_events: NeuroEventRecord[];
+}
+
+export interface NeuroDispatchResponse {
+  dispatched: {
+    command: 'action';
+    data: {
+      id: string;
+      name: string;
+      data?: string;
+    };
+  };
+}
+
+export interface ChatResponse {
+  session_id: string;
+  reply: string;
+  message_id: string;
+  request_id: string;
+  conversation_id: string;
+  status: string;
+  provider_id: string;
+  model_id: string;
+  metadata: {
+    provider: string;
+    persona_version: string;
+    elapsed_seconds: number;
+  };
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  uptime_seconds: number;
+  runtime: Record<string, string>;
+}
+
+export interface ReadyResponse {
+  ready: boolean;
+  llm_provider: string;
+  problems: string[];
+}
+
+export interface RuntimeResponse {
+  runtime: string;
+  provider: {
+    id: string;
+    model: string;
+    vision: boolean;
+  };
+  fallback: { id: string; model: string } | null;
+  transcript_read: boolean;
+  transcript_write: boolean;
+  brain: {
+    enabled: boolean;
+    mood?: string;
+    persona_enabled?: boolean;
+    default_pronoun_style?: string | null;
+    brainrot_ceiling?: number | null;
+    humor_ceiling?: number | null;
+    consistency_enabled?: boolean;
+    style_enabled?: boolean;
+    validate_replies?: boolean;
+    time_enabled?: boolean;
+    memory_recall_enabled?: boolean;
+  };
+  agent: {
+    enabled: boolean;
+    allowed_tools: string[];
+  };
+  ownership: {
+    rust_native: string[];
+    python_bridged_port: number | null;
+  };
+}
