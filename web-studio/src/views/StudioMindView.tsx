@@ -1,5 +1,16 @@
 import { useState } from 'react';
-import { Activity, MessageSquare, Send, Sparkles, Zap } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  Copy,
+  ExternalLink,
+  MessageSquare,
+  PauseCircle,
+  PlayCircle,
+  Send,
+  Sparkles,
+  Zap,
+} from 'lucide-react';
 import { yunaApi } from '../api/client';
 import { YunaCompanionAura } from '../components/YunaCompanionAura';
 import type {
@@ -114,6 +125,31 @@ export function StudioMindView({
   const [contextNote, setContextNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [tickError, setTickError] = useState<string | null>(null);
+  const [stageBg, setStageBg] = useState<'transparent' | 'chroma-green' | 'chroma-magenta'>(
+    'transparent',
+  );
+  const [stageCamera, setStageCamera] = useState<'portrait' | 'full'>('portrait');
+  const [stageFps, setStageFps] = useState<'30' | '60'>('30');
+  const [previewPaused, setPreviewPaused] = useState(false);
+  const [copiedStageUrl, setCopiedStageUrl] = useState(false);
+
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://127.0.0.1:8012';
+  const stageUrl = `${origin}/studio?output=${stageBg}&camera=${stageCamera}&fps=${stageFps}${
+    token.trim() ? `&token=${encodeURIComponent(token.trim())}` : ''
+  }`;
+
+  const handleCopyStageUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(stageUrl);
+      setCopiedStageUrl(true);
+      window.setTimeout(() => setCopiedStageUrl(false), 1800);
+    } catch {
+      setCopiedStageUrl(false);
+    }
+  };
 
   const affect = snapshot?.affect ?? DEFAULT_AFFECT;
   const mood = snapshot?.mood ?? 'neutral';
@@ -174,6 +210,7 @@ export function StudioMindView({
               killActive={killActive}
               inFocusMode={snapshot?.in_focus_mode ?? false}
               inVoiceCall={snapshot?.in_voice_call ?? false}
+              previewPaused={previewPaused}
             />
           </div>
 
@@ -230,7 +267,7 @@ export function StudioMindView({
         </div>
       </section>
 
-      {/* Right Column: Stimulus Composer + Live Inner Thought Stream */}
+      {/* Right Column: Stimulus Composer + TikTok Stage Output + Live Inner Thought Stream */}
       <div className="mind-right-stack">
         <section className="panel" aria-label="Stimulus Tick Composer">
           <div className="panel-header">
@@ -298,6 +335,84 @@ export function StudioMindView({
               </div>
             )}
           </form>
+        </section>
+
+        <section className="panel" aria-label="TikTok Live Studio Output">
+          <div className="panel-header">
+            <div className="panel-title-group">
+              <span className="kicker">NO-BG VRM BROWSER SOURCE</span>
+              <h2 className="panel-title">TikTok Live Studio Output</h2>
+            </div>
+            <span className="tag mint">{stageBg === 'transparent' ? 'PNG ALPHA=0' : stageBg.toUpperCase()}</span>
+          </div>
+          <div className="panel-body tiktok-output-body">
+            <div className="tiktok-controls-row">
+              <div className="tiktok-select-row">
+                <select
+                  className="field-select"
+                  value={stageBg}
+                  onChange={(e) =>
+                    setStageBg(e.target.value as 'transparent' | 'chroma-green' | 'chroma-magenta')
+                  }
+                  aria-label="Output background mode"
+                >
+                  <option value="transparent">PNG No-BG</option>
+                  <option value="chroma-green">Chroma Green</option>
+                  <option value="chroma-magenta">Chroma Magenta</option>
+                </select>
+                <select
+                  className="field-select"
+                  value={stageCamera}
+                  onChange={(e) => setStageCamera(e.target.value as 'portrait' | 'full')}
+                  aria-label="Output camera framing"
+                >
+                  <option value="portrait">Portrait</option>
+                  <option value="full">Full Body</option>
+                </select>
+                <select
+                  className="field-select"
+                  value={stageFps}
+                  onChange={(e) => setStageFps(e.target.value as '30' | '60')}
+                  aria-label="Output frame rate"
+                >
+                  <option value="30">30 FPS</option>
+                  <option value="60">60 FPS</option>
+                </select>
+              </div>
+
+              <div className="tiktok-actions-row">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => void handleCopyStageUrl()}
+                  title="Copy transparent browser source link for TikTok Live Studio"
+                >
+                  {copiedStageUrl ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedStageUrl ? 'Copied' : 'Copy TikTok Link'}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => window.open(stageUrl, '_blank', 'noopener,noreferrer')}
+                  title="Open transparent VRM stage in new window"
+                >
+                  <ExternalLink size={13} />
+                  Open Stage
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setPreviewPaused((v) => !v)}
+                  title="Unload small preview WebGL renderer to save ~250 MiB VRAM while streaming"
+                >
+                  {previewPaused ? <PlayCircle size={13} /> : <PauseCircle size={13} />}
+                  {previewPaused ? 'Resume 3D' : 'Save VRAM'}
+                </button>
+              </div>
+            </div>
+
+            <div className="tiktok-url-preview">{stageUrl}</div>
+          </div>
         </section>
 
         <section className="panel" aria-label="Live Inner Thought Stream">

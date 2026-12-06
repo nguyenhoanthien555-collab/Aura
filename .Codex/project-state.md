@@ -1,3 +1,9 @@
+## 2026-12-06 19:00 — Stream-Safe RTX 4060 Profile, TikTok No-BG VRM Stage & Streaming TTS Planner
+
+- **LLM Stream Profile**: `yuna_llm.exe --stream-profile` enforces `q4_0` KV cache + `4096` context + `512/256` micro-batches on `:8088` so `GLM-4-9B`, TikTok Live Studio, `osu!lazer`, and `yuna.vrm` coexist within RTX 4060 8 GB VRAM; `D:\YUNA-VTuber\scripts\start_yuna.ps1` shares `:8088`.
+- **TikTok Browser Source**: `/studio?output=transparent&camera=portrait&fps=30` renders `yuna.vrm` on a pure `alpha=0` PNG canvas (`58.3%` zero-alpha background verified) with optional `chroma-green`/`chroma-magenta`, `full` framing, and `Save VRAM` WebGL preview pause toggle in Studio.
+- **Chunked TTS Endpoints**: Rust `POST /api/voice/plan-clauses` (PAD-aware clause segmenter) + Python `yuna_tts_worker.py` `POST /speak-stream` (NDJSON streamed clause WAVs with silence-edge trim and punctuation pause pacing).
+
 ## 2026-12-06 16:45 — YUNA v2.2 (100% Rust-First Free-Will + Shared GLM-4 + PRISMA Studio/Stage/Android) Complete
 
 - **Shared Local LLM Gateway (`:8088`)**: `yuna_llm` (`rust/yuna-transport/src/bin/yuna_llm.rs`) manages `llama-server.exe` serving `Melvin56/GLM-4-9B-0414-abliterated-GGUF` (`Q4_K_M` primary / `Q4_K_S` stream fallback, 41/41 GPU layers on RTX 4060) with `glm4_envelope.rs` GBNF tool-calling schema and `D:\YUNA-VTuber\vtuber\conversation.py` `REPLY_SCHEMA` alignment.

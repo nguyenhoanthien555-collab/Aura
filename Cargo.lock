@@ -3337,6 +3337,7 @@ dependencies = [
  "yuna-autonomy",
  "yuna-brain",
  "yuna-memory",
+ "yuna-voice",
  "yuna-world",
 ]
 

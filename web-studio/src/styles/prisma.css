@@ -1120,3 +1120,72 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+/* Transparent Output Stage (TikTok Live Studio / OBS Link Source) */
+.transparent-stage-root {
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  position: relative;
+}
+
+.transparent-stage-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: transparent;
+}
+
+.transparent-stage-error {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(30, 27, 41, 0.88);
+  border: 1px solid rgba(236, 111, 136, 0.45);
+  color: #ffc8d3;
+  font-size: 12px;
+}
+
+.tiktok-output-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tiktok-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tiktok-select-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(112px, auto));
+  gap: 8px;
+}
+
+.tiktok-actions-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tiktok-url-preview {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 7px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

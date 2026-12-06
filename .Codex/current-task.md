@@ -1,4 +1,28 @@
-# Current Task — YUNA v2.2 (100% Rust-First & Shared `GLM-4-9B-0414-abliterated`) — COMPLETE & VERIFIED (2026-12-06 16:45)
+# Current Task — Option 1: RTX 4060 8 GB Stream-Safe Profile, TikTok No-BG VRM Stage & Chunked Streaming TTS — COMPLETE & VERIFIED (2026-12-06 19:00)
+
+- **Stream-Safe Shared LLM & VRAM Profile (`yuna_llm.rs`, `START_YUNA.bat`, `D:\YUNA-VTuber\scripts\start_yuna.ps1`)**:
+  - Added `--stream-profile` / `--full-vram` flags + `select_stream_tuning()` in `rust/yuna-transport/src/bin/yuna_llm.rs` (constraining KV cache to `q4_0`, context to `4096`, `--batch-size 512`, `--ubatch-size 256` when streaming or free VRAM `< 6200` MiB unless `--full-vram`).
+  - `START_YUNA.bat` defaults `LLM_ARGS=--stream-profile` and prints the live TikTok No-BG Browser Source link.
+  - Updated `D:\YUNA-VTuber\scripts\start_yuna.ps1` to attach to shared `:8088` `yuna_llm.exe --stream-profile` instead of loading a second local model (0 extra VRAM, `NO_PROXY=127.0.0.1,localhost`).
+- **TikTok Live Studio Transparent VRM Stage & Low-VRAM Controls (`web-studio/`)**:
+  - Added [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx) rendered on `/studio?output=transparent|chroma-green|chroma-magenta&camera=portrait|full&fps=30|60` (`alpha: true`, `setClearColor(0x000000, 0)`, `background-image: none !important`, `pixelRatio=1`, throttled FPS, live SSE mood/blink/lip-sync).
+  - Added `previewPaused` WebGL unmount toggle (`Save VRAM / Resume 3D`) in [YunaCompanionAura.tsx](../web-studio/src/components/YunaCompanionAura.tsx) + compact **TikTok Live Studio Output** control panel in [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx).
+- **Chunked Streaming TTS (`mind_routes.rs`, `D:\YUNA-VTuber\scripts\yuna_tts_worker.py`)**:
+  - Added `POST /api/voice/plan-clauses` in `yuna-transport` backed by `yuna_voice::tts_client::ClauseSegmenter` + live PAD affect state (`pause_ms`, `crossfade_ms`).
+  - Added `POST /speak-stream` (NDJSON streamed clause WAVs with `_split_streaming_clauses`, `_trim_silence_edges`, `_clause_pause_ms`, 20 ms crossfade metadata) in `yuna_tts_worker.py`.
+- **Desktop Shortcuts (`C:\Users\Hoan Thien\Desktop\Yuna\`)**:
+  - Re-pointed broken `D:\AURA-VTuber\...` links to `Yuna Studio.lnk` -> `D:\YUNA\START_YUNA.bat`, `Yuna - Stop.lnk` -> `D:\YUNA\STOP_YUNA.bat`, and `Yuna - Data.lnk` -> `D:\YUNA\data`.
+- **Verified Checks (after final edits)**:
+  - `cargo test --offline -p yuna-transport --quiet`: `55 passed; 0 failed`.
+  - `cargo clippy --locked --offline --workspace --all-targets -- -D warnings`: `0 warnings`.
+  - `cargo build --locked --offline --release -p yuna-transport`: `exit 0`.
+  - `pnpm --dir D:\YUNA\web-studio test`: `4 passed` (`vitest`); `pnpm --dir D:\YUNA\web-studio run build`: clean (`dist/`).
+  - Python (`D:\YUNA-VTuber`): `py_compile` clean + `pytest -q tests/test_yuna_ai_startup.py`: `42 passed`.
+  - Live Chrome WebGL CDP capture + RGBA check: [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`720x1080`, `vrmLoaded=true`, `body_bg="rgba(0, 0, 0, 0)"`, `0` console errors, `58.3%` pure transparent `a=0` + `41.4%` opaque `yuna.vrm` + `0.32%` edge AA) & [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`1440x900`, `vrmLoaded=true`, `0` errors).
+
+---
+
+# Previous Task — YUNA v2.2 (100% Rust-First & Shared `GLM-4-9B-0414-abliterated`) — COMPLETE & VERIFIED (2026-12-06 16:45)
 
 - **Master Plan Executed**: [YUNA v2.2 Free-Will Master Plan](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md) (Slices `S0 → S6` across Wave 1, Wave 2, and Wave 3).
 - **Commits Landed on Branch `feature/phase-17-omni-voice-world-model`**:

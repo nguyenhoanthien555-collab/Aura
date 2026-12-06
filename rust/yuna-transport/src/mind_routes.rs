@@ -36,6 +36,9 @@ use yuna_memory::{
     diary::DiaryStore,
     graph::TemporalGraphStore,
 };
+use yuna_voice::tts_client::{
+    ClauseSegmenter, ClauseSegmenterConfig, PadEmotionInput, TtsPacing,
+};
 
 use crate::{Transport, unauthorized};
 
@@ -895,4 +898,114 @@ pub(crate) async fn serve_vrm_avatar(State(state): State<Transport>) -> Response
             .into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "vrm read failed").into_response(),
     }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct VoicePlanRequest {
+    text: String,
+    first_clause_min_chars: Option<usize>,
+    max_clause_chars: Option<usize>,
+    crossfade_ms: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct PlannedVoiceClause {
+    index: usize,
+    text: String,
+    pause_ms: u32,
+    crossfade_ms: u32,
+}
+
+fn clause_pause_ms(clause: &str, scale: f32) -> u32 {
+    let last = clause.trim_end().chars().last().unwrap_or(' ');
+    let base_ms: f32 = match last {
+        '.' | '!' | '?' | '…' => 190.0,
+        ',' | ';' | ':' | '—' | '-' => 95.0,
+        _ => 65.0,
+    };
+    (base_ms * scale.clamp(0.65, 1.4)).round() as u32
+}
+
+pub(crate) async fn plan_voice_clauses(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<VoicePlanRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let trimmed = body.text.trim();
+    if trimmed.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "empty_text",
+                "message": "text must not be empty",
+            })),
+        )
+            .into_response();
+    }
+
+    let snap = state.mind.snapshot().await;
+    let pacing = TtsPacing::from_pad(PadEmotionInput {
+        pleasure: snap.affect.pad.pleasure as f32,
+        arousal: snap.affect.pad.arousal as f32,
+        dominance: snap.affect.pad.dominance as f32,
+    });
+
+    let first_min = body.first_clause_min_chars.unwrap_or(24).clamp(12, 80);
+    let max_chars = body.max_clause_chars.unwrap_or(140).clamp(48, 220);
+    let crossfade_ms = body.crossfade_ms.unwrap_or(20).min(80);
+
+    // Phase 1: break quickly on the first clause for <1s TTFA; Phase 2: preserve coherent longer phrases.
+    let mut seg = ClauseSegmenter::new(ClauseSegmenterConfig {
+        min_soft_clause_chars: first_min,
+        max_clause_chars: max_chars,
+    });
+    let raw_clauses = seg.push_delta(trimmed);
+    let mut all_clauses = raw_clauses;
+    all_clauses.extend(seg.flush_all());
+
+    let mut merged: Vec<String> = Vec::with_capacity(all_clauses.len());
+    for (idx, clause) in all_clauses.into_iter().enumerate() {
+        if idx == 0 {
+            merged.push(clause);
+        } else if let Some(prev) = merged.last_mut()
+            && idx > 1
+            && prev.chars().count() < 55
+            && prev.chars().count() + 1 + clause.chars().count() <= max_chars
+        {
+            prev.push(' ');
+            prev.push_str(&clause);
+        } else {
+            merged.push(clause);
+        }
+    }
+
+    let total = merged.len();
+    let planned: Vec<PlannedVoiceClause> = merged
+        .into_iter()
+        .enumerate()
+        .map(|(index, clause)| {
+            let pause_ms = if index + 1 == total {
+                0
+            } else {
+                clause_pause_ms(&clause, pacing.pause_scale)
+            };
+            PlannedVoiceClause {
+                index,
+                text: clause,
+                pause_ms,
+                crossfade_ms: if index + 1 == total { 0 } else { crossfade_ms },
+            }
+        })
+        .collect();
+
+    Json(json!({
+        "mood": snap.mood,
+        "pacing": pacing,
+        "clause_count": planned.len(),
+        "clauses": planned,
+    }))
+    .into_response()
 }

@@ -8,14 +8,17 @@ if not exist "%~dp0data" mkdir "%~dp0data"
 set "NO_PROXY=127.0.0.1,localhost"
 
 echo ========================================================
-echo   YUNA v2.2 Rust-First Launcher (GLM-4 :8088 + :8012)
+echo   YUNA v2.2 Rust-First Launcher (Stream-Safe VRAM)
 echo ========================================================
+
+set "LLM_ARGS=%*"
+if "%LLM_ARGS%"=="" set "LLM_ARGS=--stream-profile"
 
 curl.exe --noproxy "*" -sf "http://127.0.0.1:8088/health" >nul 2>&1
 if not errorlevel 1 goto llm_already
 
-echo [1/2] Starting Local LLM Gateway on :8088 ...
-start "YUNA LLM (GLM-4 :8088)" "%~dp0target\release\yuna_llm.exe" %*
+echo [1/2] Starting Local LLM Gateway on :8088 (%LLM_ARGS%) ...
+start "YUNA LLM (GLM-4 :8088)" "%~dp0target\release\yuna_llm.exe" %LLM_ARGS%
 set /a WAIT_LLM=0
 
 :wait_llm
@@ -75,6 +78,7 @@ echo [2/2] YUNA Core :8012 is already running.
 :open_ui
 echo.
 echo Opening Web Studio: http://127.0.0.1:8012/studio
+echo TikTok Live Link (No-BG VRM): http://127.0.0.1:8012/studio?output=transparent^&camera=portrait^&fps=30
 echo Run STOP_YUNA.bat anytime to stop all YUNA services cleanly.
 start "" "http://127.0.0.1:8012/studio"
 endlocal

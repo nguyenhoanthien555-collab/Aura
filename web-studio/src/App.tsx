@@ -17,6 +17,7 @@ import { AutonomySafetyView } from './views/AutonomySafetyView';
 import { MemoryAtlasView } from './views/MemoryAtlasView';
 import { NeuroTelemetryView } from './views/NeuroTelemetryView';
 import { StudioMindView } from './views/StudioMindView';
+import { TransparentStageView } from './views/TransparentStageView';
 
 type StudioTab = 'mind' | 'autonomy' | 'memory' | 'neuro';
 
@@ -28,6 +29,13 @@ const TABS: { id: StudioTab; label: string; icon: typeof Brain }[] = [
 ];
 
 export function App() {
+  const isOutputStage =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).has('output');
+  if (isOutputStage) {
+    return <TransparentStageView />;
+  }
+
   const [activeTab, setActiveTab] = useState<StudioTab>('mind');
   const [token, setToken] = useState<string>(() => getStoredToken());
   const [tokenDraft, setTokenDraft] = useState<string>(() => getStoredToken());

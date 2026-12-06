@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-06 19:00 — Option 1: RTX 4060 8 GB Stream-Safe Profile, TikTok No-BG VRM Stage & Chunked Streaming TTS
+
+- **Stream-Safe LLM & Launcher (`yuna_llm.rs`, `START_YUNA.bat`, `D:\YUNA-VTuber\scripts\start_yuna.ps1`)**:
+  - Added `--stream-profile` / `--full-vram` + `select_stream_tuning()` in `rust/yuna-transport/src/bin/yuna_llm.rs` (`ctx=4096`, `kv_cache_type=q4_0`, `batch=512`, `ubatch=256`, unit test passing).
+  - Updated `START_YUNA.bat` to launch `yuna_llm.exe --stream-profile` by default and display the TikTok Browser Source URL; updated `start_yuna.ps1` to share `:8088` `yuna_llm.exe` (0 duplicate model VRAM) while preserving `-CheckConfiguration` contracts (`42/42` `test_yuna_ai_startup.py` passing).
+  - Re-pointed `C:\Users\Hoan Thien\Desktop\Yuna\` shortcuts (`Yuna Studio.lnk`, `Yuna - Stop.lnk`, `Yuna - Data.lnk`) from stale `D:\AURA-VTuber\...` paths to `D:\YUNA\`.
+- **TikTok No-BG VRM Stage & Low-VRAM Controls (`web-studio/`)**:
+  - Added [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx) for `/studio?output=transparent|chroma-green|chroma-magenta&camera=portrait|full&fps=30|60` (`alpha: true`, `setClearColor(0x000000, 0)`, `background-image: none !important`, `pixelRatio=1`, live SSE animation), plus **Save VRAM / Resume 3D** WebGL dispose toggle in [YunaCompanionAura.tsx](../web-studio/src/components/YunaCompanionAura.tsx) and the **TikTok Live Studio Output** panel in [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx).
+  - Visually verified live Chrome WebGL screenshots: [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) (`58.3%` pure `a=0`, `0.32%` edge AA, `0` errors) and [studio_mind.png](../web-studio/screenshots/studio_mind.png) (`1440x900`, `0` clipped controls).
+- **Chunked Streaming TTS (`mind_routes.rs`, `D:\YUNA-VTuber\scripts\yuna_tts_worker.py`)**:
+  - Added `POST /api/voice/plan-clauses` in `yuna-transport` (`wave2_mind_neuro.rs` verified) and `POST /speak-stream` (NDJSON clause WAV chunks + `_trim_silence_edges` + `_clause_pause_ms`) in `D:\YUNA-VTuber\scripts\yuna_tts_worker.py`.
+- **All Verification Gates Passed**: `yuna-transport` (`55/55`), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `yuna-transport --release` built, `web-studio` Vitest (`4/4`) + Vite build clean, `test_yuna_ai_startup.py` (`42/42`) + `py_compile` clean.
+
 ## 2026-12-06 16:45 — YUNA v2.2 (100% Rust-First Free-Will + Shared `GLM-4-9B-0414-abliterated`) Complete
 
 Executed all waves of [Kế hoạch YUNA v2.2 Rust-First & Shared GLM-4](../docs/YUNA_FREE_WILL_MASTER_PLAN_2026-12-06.md) via `/swarm` coordination:

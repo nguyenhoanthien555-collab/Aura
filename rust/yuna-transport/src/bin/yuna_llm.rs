@@ -170,6 +170,7 @@ struct CliArgs {
     alias: String,
     ctx: Option<u32>,
     stream_profile: bool,
+    full_vram: bool,
     spawn_for_bench: bool,
 }
 
@@ -184,6 +185,7 @@ impl Default for CliArgs {
             alias: DEFAULT_MODEL_ALIAS.to_owned(),
             ctx: None,
             stream_profile: false,
+            full_vram: false,
             spawn_for_bench: false,
         }
     }
@@ -226,11 +228,12 @@ fn parse_args() -> Result<CliArgs, String> {
                 );
             }
             "--stream-profile" => args.stream_profile = true,
+            "--full-vram" => args.full_vram = true,
             "--spawn" => args.spawn_for_bench = true,
             "-h" | "--help" => {
                 println!(
                     "yuna_llm - Rust Local GLM-4 Gateway Supervisor\n\
-                     Usage:\n  yuna_llm [serve|--probe|--bench] [--port 8088] [--model PATH] [--ctx 8192] [--stream-profile] [--spawn]"
+                     Usage:\n  yuna_llm [serve|--probe|--bench] [--port 8088] [--model PATH] [--ctx 8192] [--stream-profile|--full-vram] [--spawn]"
                 );
                 std::process::exit(0);
             }
@@ -313,6 +316,41 @@ fn select_context_size(requested: Option<u32>, free_vram: Option<u64>, model_pat
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VramTuning {
+    ctx: u32,
+    kv_cache_type: &'static str,
+    batch_size: u32,
+    ubatch_size: u32,
+}
+
+fn select_stream_tuning(
+    stream_profile: bool,
+    full_vram: bool,
+    requested_ctx: Option<u32>,
+    free_vram: Option<u64>,
+    model_path: &Path,
+) -> VramTuning {
+    let low_vram_stream = !full_vram
+        && (stream_profile
+            || free_vram.is_some_and(|vram| vram < STREAM_PROFILE_VRAM_THRESHOLD_MIB));
+    if low_vram_stream {
+        VramTuning {
+            ctx: requested_ctx.unwrap_or(4096),
+            kv_cache_type: "q4_0",
+            batch_size: 512,
+            ubatch_size: 256,
+        }
+    } else {
+        VramTuning {
+            ctx: select_context_size(requested_ctx, free_vram, model_path),
+            kv_cache_type: "q8_0",
+            batch_size: 1024,
+            ubatch_size: 512,
+        }
+    }
+}
+
 struct ManagedServer {
     _job: win_job::JobObject,
     child: Child,
@@ -326,7 +364,11 @@ impl Drop for ManagedServer {
     }
 }
 
-fn spawn_llama_server(args: &CliArgs, model_path: &Path, ctx: u32) -> io::Result<ManagedServer> {
+fn spawn_llama_server(
+    args: &CliArgs,
+    model_path: &Path,
+    tuning: VramTuning,
+) -> io::Result<ManagedServer> {
     if !args.llama_server.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -345,15 +387,15 @@ fn spawn_llama_server(args: &CliArgs, model_path: &Path, ctx: u32) -> io::Result
         "-fa",
         "on",
         "-ctk",
-        "q8_0",
+        tuning.kv_cache_type,
         "-ctv",
-        "q8_0",
+        tuning.kv_cache_type,
         "-c",
-        &ctx.to_string(),
+        &tuning.ctx.to_string(),
         "-b",
-        "1024",
+        &tuning.batch_size.to_string(),
         "-ub",
-        "512",
+        &tuning.ubatch_size.to_string(),
         "--jinja",
         "--cache-reuse",
         "256",
@@ -742,7 +784,7 @@ async fn main() -> ExitCode {
         CommandMode::Serve => {
             let model_path = match resolve_model_path(
                 args.model_path.as_deref(),
-                args.stream_profile,
+                args.stream_profile && !args.full_vram,
                 free_vram,
             ) {
                 Ok(p) => p,
@@ -751,15 +793,24 @@ async fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let ctx = select_context_size(args.ctx, free_vram, &model_path);
+            let tuning = select_stream_tuning(
+                args.stream_profile,
+                args.full_vram,
+                args.ctx,
+                free_vram,
+                &model_path,
+            );
             println!(
-                "Starting llama-server: model={} alias={} ctx={} vram_free_mib={:?}",
+                "Starting llama-server: model={} alias={} ctx={} kv={} batch={}/{} vram_free_mib={:?}",
                 model_path.display(),
                 args.alias,
-                ctx,
+                tuning.ctx,
+                tuning.kv_cache_type,
+                tuning.batch_size,
+                tuning.ubatch_size,
                 free_vram
             );
-            let mut server = match spawn_llama_server(&args, &model_path, ctx) {
+            let mut server = match spawn_llama_server(&args, &model_path, tuning) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("failed to spawn llama-server: {e}");
@@ -790,7 +841,7 @@ async fn main() -> ExitCode {
             let _spawned = if args.spawn_for_bench {
                 let model_path = match resolve_model_path(
                     args.model_path.as_deref(),
-                    args.stream_profile,
+                    args.stream_profile && !args.full_vram,
                     free_vram,
                 ) {
                     Ok(p) => p,
@@ -799,15 +850,24 @@ async fn main() -> ExitCode {
                         return ExitCode::from(1);
                     }
                 };
-                let ctx = select_context_size(args.ctx, free_vram, &model_path);
+                let tuning = select_stream_tuning(
+                    args.stream_profile,
+                    args.full_vram,
+                    args.ctx,
+                    free_vram,
+                    &model_path,
+                );
                 println!(
-                    "Spawning ephemeral llama-server: model={} alias={} ctx={} vram_free_mib={:?}",
+                    "Spawning ephemeral llama-server: model={} alias={} ctx={} kv={} batch={}/{} vram_free_mib={:?}",
                     model_path.display(),
                     args.alias,
-                    ctx,
+                    tuning.ctx,
+                    tuning.kv_cache_type,
+                    tuning.batch_size,
+                    tuning.ubatch_size,
                     free_vram
                 );
-                let s = match spawn_llama_server(&args, &model_path, ctx) {
+                let s = match spawn_llama_server(&args, &model_path, tuning) {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("failed to spawn llama-server: {e}");
@@ -849,5 +909,23 @@ mod tests {
         assert_eq!(select_context_size(None, Some(6424), q4km), 4096);
         assert_eq!(select_context_size(None, Some(6424), q4ks), 8192);
         assert_eq!(select_context_size(Some(4096), Some(8000), q4km), 4096);
+    }
+
+    #[test]
+    fn stream_tuning_uses_q4_kv_and_4096_ctx_when_stream_profile_active() {
+        let q4ks = Path::new(r"D:\YUNA\models\glm-4-9b-0414-abliterated-Q4_K_S.gguf");
+        let stream = select_stream_tuning(true, false, None, Some(6400), q4ks);
+        assert_eq!(
+            stream,
+            VramTuning {
+                ctx: 4096,
+                kv_cache_type: "q4_0",
+                batch_size: 512,
+                ubatch_size: 256,
+            }
+        );
+        let forced_full = select_stream_tuning(true, true, None, Some(5000), q4ks);
+        assert_eq!(forced_full.kv_cache_type, "q8_0");
+        assert_eq!(forced_full.ctx, 8192);
     }
 }

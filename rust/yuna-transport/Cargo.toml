@@ -31,6 +31,7 @@ yuna-agent = { path = "../yuna-agent" }
 yuna-autonomy = { path = "../yuna-autonomy" }
 yuna-memory = { path = "../yuna-memory" }
 yuna-brain = { path = "../yuna-brain" }
+yuna-voice = { path = "../yuna-voice" }
 yuna-world = { path = "../yuna-world" }
 
 [dev-dependencies]

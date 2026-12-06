@@ -377,6 +377,7 @@ impl Transport {
             )
             .route("/ws/neuro", get(neuro_routes::neuro_ws_upgrade))
             .route("/api/avatar/yuna.vrm", get(mind_routes::serve_vrm_avatar))
+            .route("/api/voice/plan-clauses", post(mind_routes::plan_voice_clauses))
             .route("/studio", get(mind_routes::serve_studio_index))
             .route("/studio/", get(mind_routes::serve_studio_index))
             .route("/studio/{*path}", get(mind_routes::serve_studio_asset))

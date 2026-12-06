@@ -11,6 +11,7 @@ interface YunaCompanionAuraProps {
   killActive: boolean;
   inFocusMode: boolean;
   inVoiceCall: boolean;
+  previewPaused?: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -36,10 +37,13 @@ export function YunaCompanionAura({
   killActive,
   inFocusMode,
   inVoiceCall,
+  previewPaused = false,
 }: YunaCompanionAuraProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'fallback'>('loading');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'fallback' | 'paused'>(
+    previewPaused ? 'paused' : 'loading'
+  );
 
   const affectRef = useRef({ affect, mood, killActive });
   affectRef.current = { affect, mood, killActive };
@@ -56,6 +60,11 @@ export function YunaCompanionAura({
         : '#B79EEB';
 
   useEffect(() => {
+    if (previewPaused) {
+      setStatus('paused');
+      return;
+    }
+    setStatus('loading');
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
@@ -229,7 +238,7 @@ export function YunaCompanionAura({
       }
       renderer.dispose();
     };
-  }, []);
+  }, [previewPaused]);
 
   return (
     <div
@@ -251,7 +260,7 @@ export function YunaCompanionAura({
         style={{
           width: '100%',
           height: '100%',
-          display: status === 'fallback' ? 'none' : 'block',
+          display: status === 'fallback' || status === 'paused' ? 'none' : 'block',
         }}
       />
 
@@ -270,6 +279,27 @@ export function YunaCompanionAura({
         >
           <YunaCrystalCrest size={22} paused={killActive} />
           <span>Loading yuna.vrm...</span>
+        </div>
+      )}
+
+      {status === 'paused' && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            color: 'var(--text-dim)',
+            fontSize: 12,
+            textAlign: 'center',
+            padding: 16,
+          }}
+        >
+          <YunaCrystalCrest size={48} paused={killActive} />
+          <span>3D Preview Paused · VRAM Saved (~250 MiB)</span>
         </div>
       )}
 

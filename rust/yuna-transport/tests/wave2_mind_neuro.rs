@@ -528,3 +528,30 @@ async fn avatar_vrm_endpoint_serves_binary_or_404() {
         .expect("resp");
     assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn voice_plan_clauses_splits_for_fast_ttfa_and_preserves_pacing() {
+    let app = test_transport().router();
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice/plan-clauses",
+        Some("test-secret"),
+        Some(json!({
+            "text": "Chào mọi người trên livestream nha, hôm nay tớ với anh Thiện sẽ chơi osu map mới cực cháy luôn! Để tớ khởi động tay một xíu rồi vào bài nhé.",
+            "first_clause_min_chars": 24,
+            "max_clause_chars": 120
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let clauses = body["clauses"].as_array().expect("clauses");
+    assert!(clauses.len() >= 2, "expected multi-clause split: {body}");
+    assert!(clauses[0]["pause_ms"].as_u64().unwrap_or(0) >= 60);
+    assert_eq!(
+        clauses.last().unwrap()["pause_ms"].as_u64(),
+        Some(0),
+        "final clause should have 0 trailing pause"
+    );
+    assert!(body["pacing"]["speed"].as_f64().is_some());
+}
