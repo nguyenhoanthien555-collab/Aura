@@ -1,3 +1,7 @@
+## 2026-12-07 03:02 — 2.5D Live2D-Style Multi-Layer Rig (`?mode=2d` Default)
+
+- `Yuna2DAvatar` renders a 10-layer 2.5D HTML5 Canvas rig (`web-studio/public/avatar-2d/rig/`) driven by 2nd-order spring physics (`web-studio/src/utils/rig25d.ts`): neck-joint head yaw/pitch/roll + 2.5D foreshortening, clipped iris eye-gaze saccades & Studio cursor tracking, trailing hair counter-parallax, breathing torso sway, speech nodding, cheek blush, and real-time SSE RMS lip-sync — zero Three.js/WebGL (`< 45 MB VRAM`, pure `alpha=0`).
+
 ## 2026-12-06 23:57 — Real-Time SSE Lip-Sync Bridge (`/api/voice/lip-sync` -> `/api/brain/mind-stream`)
 
 - `yuna-transport` broadcasts 50 Hz RMS lip-sync envelopes over `/api/brain/mind-stream` SSE (`event: lip_sync`) whenever `POST /api/voice/process-chunk`, `POST /api/voice/stitch-stream`, or `POST /api/voice/lip-sync` runs. Both TikTok Live Studio Browser Source (`TransparentStageView`, default `mode=2d`) and PRISMA Studio (`StudioMindView` with 1-click **Test Voice**) animate in real time from SSE with deterministic vowel/punctuation cadence fallback (`web-studio/src/utils/lipSync.ts`).

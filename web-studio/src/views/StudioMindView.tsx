@@ -405,7 +405,7 @@ export function StudioMindView({
                   onChange={(e) => setStageMode(e.target.value as '2d' | '3d')}
                   aria-label="Avatar renderer mode"
                 >
-                  <option value="2d">2D Anime</option>
+                  <option value="2d">2.5D Anime</option>
                   <option value="3d">3D VRM</option>
                 </select>
                 <select

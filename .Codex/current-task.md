@@ -1,4 +1,17 @@
-# Current Task — Overnight Audit, Real-Time SSE Lip-Sync Bridge & Quiet-Hours Flake Fix — COMPLETE & VERIFIED (2026-12-06 23:57)
+# Current Task — Yuna 2.5D Live2D-Style Multi-Layer Rig (Head Parallax, Eye Gaze, Spring Physics) — COMPLETE & VERIFIED (2026-12-07 03:02)
+
+- **Multi-Layer 2.5D Rig Decomposition (`web-studio/public/avatar-2d/rig/`)**:
+  - Decomposed the approved 2D Anime Yuna into 10 clean, zero-halo, underlap-sealed transparent PNG layers + `rig_meta.json`: `hair_back.png`, `body_neck.png` (with seamless upward neck extension behind the chin + 2px anti-pinhole seam underlap), `head_clean.png` (full bob + shaded clean sclera), `iris_left.png`, `iris_right.png`, `eye_mask_left.png`, `eye_mask_right.png`, `blink_overlay.png`, `mouth_mid.png`, and `mouth_open.png`.
+- **2.5D Spring Physics & Live2D-Style Canvas Renderer ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx))**:
+  - Implemented 2nd-order damped spring physics for head yaw/pitch/roll around the exact neck joint `(382, 512)`, 2.5D perspective foreshortening, trailing hair counter-parallax, breathing torso counter-sway, clipped iris eye-gaze saccades (plus Studio cursor tracking), speech-driven lively nodding, soft mood-driven cheek blush, real-time SSE RMS lip-sync, and `yuna_25d_pose` control hook.
+  - Zero Three.js / WebGL loaded (`Yuna2DAvatar` chunk `9.87 kB` gzip `4.43 kB`, `< 45 MB VRAM`, pure `alpha=0` TikTok output).
+- **Verified**:
+  - `pnpm --dir D:\YUNA\web-studio test`: `12/12 passed` (`rig25d.test.ts`, `lipSync.test.ts`, `client.test.ts`); `pnpm run build` clean.
+  - Live production E2E (`target/release/yuna-transport.exe` + Chrome CDP): verified 6 live 2.5D poses (`Idle`, `Look Left + Gaze L`, `Look Right + SSE Talk`, `Cute Tilt + Mid Talk`, `Blink + Gentle Nod`, `Excited Look Up`) with `rig_mode="2.5d"`, `stage_body_bg="rgba(0, 0, 0, 0)"` (`40.54%` pure `a=0`), `0` console errors, and spotless seam-free visual verification of [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png), `yuna_25d_live_6poses.png`, and [studio_mind.png](../web-studio/screenshots/studio_mind.png).
+
+---
+
+# Previous Task — Overnight Audit, Real-Time SSE Lip-Sync Bridge & Quiet-Hours Flake Fix — COMPLETE & VERIFIED (2026-12-06 23:57)
 
 - **Real-Time RMS Lip-Sync SSE Broadcast (`rust/yuna-transport/src/mind_routes.rs`, `lib.rs`, `bin/yuna_launcher.rs`)**:
   - Added `LipSyncBroadcast` + `tokio::sync::broadcast` channel to `MindHub` and multiplexed `lip_sync` events alongside `mind_event` on `GET /api/brain/mind-stream` SSE via `tokio::select!`.

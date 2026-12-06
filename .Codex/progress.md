@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-07 03:02 — Yuna 2.5D Live2D-Style Multi-Layer Rig (Head Parallax, Eye Gaze, Spring Physics)
+
+- Decomposed Yuna into 10 clean 2.5D layers (`web-studio/public/avatar-2d/rig/`): `hair_back`, `body_neck` (upward extended neck + 2px seam underlap), `head_clean` (clean shaded sclera), clipped `iris_left`/`iris_right` + `eye_mask_left`/`eye_mask_right`, `blink_overlay`, `mouth_mid`, `mouth_open`, and `rig_meta.json`.
+- Built 2nd-order spring physics ([rig25d.ts](../web-studio/src/utils/rig25d.ts), `4` unit tests in [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts)) and upgraded [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx) to an HTML5 2D Canvas multi-layer 2.5D renderer with neck-joint rotation, 2.5D yaw foreshortening, eye-gaze tracking/saccades, trailing hair physics, speech nodding, cheek blush, and live SSE RMS lip-sync (`< 45 MB VRAM`, zero Three.js).
+- Verified `12/12` Vitest + `vite build` (`Yuna2DAvatar` `9.87 kB`) and live `yuna-transport.exe` + Chrome CDP 6-pose visual audit (`0` errors, `40.54%` `a=0`, spotless seams): [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png) & [studio_mind.png](../web-studio/screenshots/studio_mind.png).
+
 ## 2026-12-06 23:57 — Overnight Audit, Real-Time SSE Lip-Sync Bridge & Quiet-Hours Flake Fix
 
 - **Rust SSE Lip-Sync Bridge (`rust/yuna-transport/src/mind_routes.rs`, `lib.rs`, `bin/yuna_launcher.rs`)**: Multiplexed real-time `lip_sync` RMS broadcasts onto `/api/brain/mind-stream` SSE from `process-chunk`, `stitch-stream`, and new `POST /api/voice/lip-sync`; updated `yuna_launcher.rs` TikTok URL to `mode=2d`; rebuilt `--release` binaries.
