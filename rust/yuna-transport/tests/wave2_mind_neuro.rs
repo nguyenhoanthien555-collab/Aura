@@ -103,13 +103,14 @@ async fn mind_state_autonomy_tick_and_kill_switch_work() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Trigger mind tick with an impulse.
+    // Trigger mind tick with an impulse at deterministic daytime (13:46 UTC+7) so quiet hours never flake.
     let (status, body) = send_json(
         &app,
         Method::POST,
         "/api/brain/mind-tick",
         Some("test-secret"),
         Some(json!({
+            "now_ms": 1_765_000_000_000_i64,
             "impulse_summary": "Minecraft creeper spotted near house",
             "impulse_priority": "high",
             "screen_delta": 0.4
@@ -695,4 +696,96 @@ async fn stream_chat_queue_coalesces_bursts_and_prioritizes_gifts_and_questions(
     .await;
     assert_eq!(sp, StatusCode::OK);
     assert_eq!(popped["event"]["coalesced_count"].as_u64(), Some(2));
+}
+
+#[tokio::test]
+async fn voice_lip_sync_broadcasts_over_mind_stream_sse_and_serves_2d_sprites() {
+    let dir = tempdir().expect("tempdir");
+    let avatar_dir = dir.path().join("avatar-2d");
+    fs::create_dir_all(&avatar_dir).expect("mkdir avatar-2d");
+    fs::write(dir.path().join("index.html"), "<!doctype html><html></html>").expect("index");
+    let png_sig: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    fs::write(avatar_dir.join("idle.png"), png_sig).expect("idle.png");
+
+    let transport = test_transport().with_studio_dir(dir.path().to_path_buf());
+    let app = transport.router();
+
+    // Verify subdirectory 2D sprite asset serving returns image/png + Cache-Control.
+    let asset_req = Request::builder()
+        .method(Method::GET)
+        .uri("/studio/avatar-2d/idle.png")
+        .body(Body::empty())
+        .expect("asset req");
+    let asset_resp = app.clone().oneshot(asset_req).await.expect("asset resp");
+    assert_eq!(asset_resp.status(), StatusCode::OK);
+    assert_eq!(
+        asset_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert!(asset_resp.headers().contains_key(header::CACHE_CONTROL));
+
+    // Empty lip-sync frames rejected with 400.
+    let (bad_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice/lip-sync",
+        Some("test-secret"),
+        Some(json!({ "frames": [], "frame_ms": 20 })),
+    )
+    .await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST);
+
+    // Subscribe to /api/brain/mind-stream SSE and push a lip-sync envelope over HTTP.
+    let mut lip_rx = transport.mind().subscribe_lip_sync();
+    let sse_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/brain/mind-stream?token=test-secret")
+        .body(Body::empty())
+        .expect("sse req");
+    let sse_resp = app.clone().oneshot(sse_req).await.expect("sse resp");
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+
+    let (ok_status, ok_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice/lip-sync",
+        Some("test-secret"),
+        Some(json!({
+            "frames": [0.05, 0.18, 0.34, 0.0],
+            "frame_ms": 20,
+            "source": "studio_test"
+        })),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK);
+    assert_eq!(ok_body["broadcast"], true);
+    assert_eq!(ok_body["frame_count"].as_u64(), Some(4));
+    assert_eq!(ok_body["duration_ms"].as_u64(), Some(80));
+    assert!(ok_body["receivers"].as_u64().unwrap_or(0) >= 1);
+
+    let received = lip_rx.try_recv().expect("lip_sync broadcast");
+    assert_eq!(received.frame_ms, 20);
+    assert_eq!(received.source, "studio_test");
+    assert_eq!(received.frames.len(), 4);
+
+    // Read first 2 SSE frames (snapshot + lip_sync) from the live response body.
+    let mut body_stream = sse_resp.into_body().into_data_stream();
+    let mut collected = String::new();
+    for _ in 0..4 {
+        let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), body_stream.next())
+            .await
+            .expect("sse timeout")
+            .expect("sse chunk")
+            .expect("chunk bytes");
+        collected.push_str(&String::from_utf8_lossy(&chunk));
+        if collected.contains("event: lip_sync") {
+            break;
+        }
+    }
+    assert!(collected.contains("event: snapshot"));
+    assert!(collected.contains("event: lip_sync"));
+    assert!(collected.contains("\"studio_test\""));
 }

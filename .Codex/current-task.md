@@ -1,4 +1,25 @@
-# Current Task — Ultra-Light 2D Anime Yuna Live Stage (Blink + RMS Lip-Sync) — COMPLETE & VERIFIED (2026-12-06 23:37)
+# Current Task — Overnight Audit, Real-Time SSE Lip-Sync Bridge & Quiet-Hours Flake Fix — COMPLETE & VERIFIED (2026-12-06 23:57)
+
+- **Real-Time RMS Lip-Sync SSE Broadcast (`rust/yuna-transport/src/mind_routes.rs`, `lib.rs`, `bin/yuna_launcher.rs`)**:
+  - Added `LipSyncBroadcast` + `tokio::sync::broadcast` channel to `MindHub` and multiplexed `lip_sync` events alongside `mind_event` on `GET /api/brain/mind-stream` SSE via `tokio::select!`.
+  - Automatically broadcasts real 50 Hz RMS lip-sync envelopes from `POST /api/voice/process-chunk` and `POST /api/voice/stitch-stream` (`broadcast_lip_sync` default `true`), plus added authenticated `POST /api/voice/lip-sync` for external TTS players and Studio 1-click voice testing.
+  - Updated `yuna_launcher.rs` `TIKTOK_STAGE_URL` to `http://127.0.0.1:8012/studio?output=transparent&mode=2d&camera=portrait&fps=30` and rebuilt release binaries (`yuna-transport.exe`, `yuna_launcher.exe`).
+- **Frontend SSE Lip-Sync, Syllable Cadence & Test Voice ([lipSync.ts](../web-studio/src/utils/lipSync.ts), [lipSync.test.ts](../web-studio/src/utils/lipSync.test.ts), [useMindStream.ts](../web-studio/src/hooks/useMindStream.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx), [client.ts](../web-studio/src/api/client.ts))**:
+  - Wired `useMindStream.ts` to listen for SSE `lip_sync` events and dispatch `yuna_lip_sync` directly to both 2D and 3D stages so TikTok Live Studio Browser Source lip-syncs automatically over SSE.
+  - Replaced `Math.sin` speech fallback in `Yuna2DAvatar.tsx` with deterministic Vietnamese/Latin vowel & punctuation syllable cadence (`buildSpeechCadenceFrames`), added `dataset.avatarSprite` telemetry, and added the **Test Voice** 1-click broadcast button in PRISMA Studio.
+- **Quiet-Hours Test Flake Fix (`rust/yuna-transport/tests/wave2_mind_neuro.rs`)**:
+  - Caught & fixed `mind_state_autonomy_tick_and_kill_switch_work` failing during `22:00–08:00` local quiet hours by passing deterministic daytime `now_ms: 1_765_000_000_000`; added `voice_lip_sync_broadcasts_over_mind_stream_sse_and_serves_2d_sprites`.
+- **Verified**:
+  - `cargo clippy --locked --offline --workspace --all-targets -- -D warnings`: `0 warnings`.
+  - `cargo test --locked --offline --workspace --quiet`: `151 passed; 0 failed; 5 ignored`.
+  - `cargo build --locked --offline --release -p yuna-transport`: `exit 0`; `yuna_launcher.exe --status` verified `mode=2d` URL.
+  - `pnpm --dir D:\YUNA\web-studio test`: `8/8 passed` (`lipSync.test.ts` + `client.test.ts`); `pnpm run build`: clean.
+  - `D:\YUNA-VTuber`: `pytest -q tests/test_yuna_ai_startup.py`: `42 passed`.
+  - Live production E2E (`target/release/yuna-transport.exe` + Chrome CDP): verified `/studio/avatar-2d/idle.png` (`200`, `image/png`), `POST /api/voice/lip-sync` -> live SSE `lip_sync` transitioning `avatarSprite` from `idle` -> `talk_open` (`0` errors, `39.59%` pure `a=0`), and visually verified [studio_transparent_stage.png](../web-studio/screenshots/studio_transparent_stage.png), `studio_transparent_stage_talking.png`, and [studio_mind.png](../web-studio/screenshots/studio_mind.png).
+
+---
+
+# Previous Task — Ultra-Light 2D Anime Yuna Live Stage (Blink + RMS Lip-Sync) — COMPLETE & VERIFIED (2026-12-06 23:37)
 
 - **User-Approved 2D Anime Yuna Redesign & Defringed Sprite Sheet (`web-studio/public/avatar-2d/`)**:
   - Built 5 pixel-aligned `768x1152` transparent (`alpha=0`) PNG sprites from the user-approved 2D Anime Yuna concept (muted lavender-violet wispy bob, emerald-teal eyes with left-eye beauty mark, ivory collar with aqua-star bow, midnight-navy dress, off-shoulder slate-lavender jacket, matte-dark neck headphones): `idle.png`, `blink.png`, `talk_mid.png`, `talk_open.png`, and `blink_talk.png`.

@@ -145,6 +145,17 @@ export const yunaApi = {
     );
   },
 
+  pushLipSync(
+    payload: { frames: number[]; frame_ms?: number; source?: string },
+    token?: string,
+  ): Promise<{ broadcast: boolean; frame_count: number; frame_ms: number; duration_ms: number }> {
+    return requestJson(
+      '/api/voice/lip-sync',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
   getCoreBlocks(token?: string): Promise<CoreBlocksResponse> {
     return requestJson('/api/memory/core-blocks', { method: 'GET' }, token);
   },

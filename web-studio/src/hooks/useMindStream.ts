@@ -102,6 +102,31 @@ export function useMindStream(token: string): UseMindStreamResult {
         }
       });
 
+      source.addEventListener('lip_sync', (rawEvent) => {
+        if (!active) return;
+        try {
+          const payload = JSON.parse((rawEvent as MessageEvent<string>).data) as {
+            frames?: unknown;
+            frame_ms?: unknown;
+            frameMs?: unknown;
+            source?: string;
+          };
+          if (Array.isArray(payload.frames) && payload.frames.length > 0) {
+            window.postMessage(
+              {
+                type: 'yuna_lip_sync',
+                frames: payload.frames,
+                frameMs: payload.frame_ms ?? payload.frameMs ?? 20,
+                source: payload.source ?? 'sse',
+              },
+              '*',
+            );
+          }
+        } catch {
+          // Ignore malformed lip_sync frame.
+        }
+      });
+
       source.onopen = () => {
         if (!active) return;
         setStatus('live');

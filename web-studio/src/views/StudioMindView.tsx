@@ -9,10 +9,12 @@ import {
   PlayCircle,
   Send,
   Sparkles,
+  Volume2,
   Zap,
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
 import { Yuna2DAvatar } from '../components/Yuna2DAvatar';
+import { DEMO_LIP_SYNC_TEXT, buildSpeechCadenceFrames } from '../utils/lipSync';
 import type {
   AffectState,
   ImpulsePriority,
@@ -153,6 +155,18 @@ export function StudioMindView({
       window.setTimeout(() => setCopiedStageUrl(false), 1800);
     } catch {
       setCopiedStageUrl(false);
+    }
+  };
+
+  const handleTestLipSync = async () => {
+    const frames = buildSpeechCadenceFrames(DEMO_LIP_SYNC_TEXT, 20);
+    if (frames.length === 0) return;
+    // Always animate local preview immediately, and broadcast over SSE to TikTok stage.
+    window.postMessage({ type: 'yuna_lip_sync', frames, frameMs: 20, source: 'studio_test' }, '*');
+    try {
+      await yunaApi.pushLipSync({ frames, frame_ms: 20, source: 'studio_test' }, token);
+    } catch {
+      // Offline / unauthenticated preview still animates locally.
     }
   };
 
@@ -377,7 +391,7 @@ export function StudioMindView({
         <section className="panel" aria-label="TikTok Live Studio Output">
           <div className="panel-header">
             <div className="panel-title-group">
-              <span className="kicker">NO-BG VRM BROWSER SOURCE</span>
+              <span className="kicker">NO-BG LIVE BROWSER SOURCE</span>
               <h2 className="panel-title">TikTok Live Studio Output</h2>
             </div>
             <span className="tag mint">{stageBg === 'transparent' ? 'PNG ALPHA=0' : stageBg.toUpperCase()}</span>
@@ -448,11 +462,20 @@ export function StudioMindView({
                 <button
                   type="button"
                   className="icon-btn"
+                  onClick={() => void handleTestLipSync()}
+                  title="Broadcast live RMS lip-sync pulse to Studio and TikTok stage"
+                >
+                  <Volume2 size={13} />
+                  Test Voice
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
                   onClick={() => setPreviewPaused((v) => !v)}
-                  title="Unload small preview WebGL renderer to save ~250 MiB VRAM while streaming"
+                  title="Pause preview renderer to save resources while streaming"
                 >
                   {previewPaused ? <PlayCircle size={13} /> : <PauseCircle size={13} />}
-                  {previewPaused ? 'Resume 3D' : 'Save VRAM'}
+                  {previewPaused ? 'Resume' : 'Save VRAM'}
                 </button>
               </div>
             </div>

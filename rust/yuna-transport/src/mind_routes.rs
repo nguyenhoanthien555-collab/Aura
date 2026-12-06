@@ -20,7 +20,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STD};
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, RwLock as AsyncRwLock, broadcast::error::RecvError};
+use tokio::sync::{
+    Mutex, RwLock as AsyncRwLock,
+    broadcast::{self, error::RecvError},
+};
 use yuna_agent::{
     autonomy_dial::{AutonomyLevel, KillSignal, KillSwitch},
     policy::ToolPolicy,
@@ -69,12 +72,21 @@ fn default_vrm_path() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LipSyncBroadcast {
+    pub frames: Vec<f32>,
+    pub frame_ms: u32,
+    pub duration_ms: u64,
+    pub source: String,
+}
+
 /// Shared Rust-native inner mind, autonomy dial, and memory/studio hub state.
 pub struct MindHub {
     engine: Mutex<InnerMindEngine>,
     kill_switch: KillSwitch,
     autonomy_level: RwLock<AutonomyLevel>,
     last_event: AsyncRwLock<Option<InnerMindEvent>>,
+    lip_sync_tx: broadcast::Sender<LipSyncBroadcast>,
     core_blocks: AsyncRwLock<Option<Arc<CoreMemoryStore>>>,
     graph: AsyncRwLock<Option<Arc<TemporalGraphStore>>>,
     diary: AsyncRwLock<Option<Arc<DiaryStore>>>,
@@ -101,12 +113,14 @@ impl MindHub {
         let studio_dir = std::env::var_os("YUNA_STUDIO_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_STUDIO_DIR));
+        let (lip_sync_tx, _) = broadcast::channel(32);
 
         Self {
             engine: Mutex::new(engine),
             kill_switch,
             autonomy_level: RwLock::new(initial_level),
             last_event: AsyncRwLock::new(None),
+            lip_sync_tx,
             core_blocks: AsyncRwLock::new(None),
             graph: AsyncRwLock::new(None),
             diary: AsyncRwLock::new(None),
@@ -115,6 +129,14 @@ impl MindHub {
             studio_dir: RwLock::new(studio_dir),
             vrm_path: RwLock::new(default_vrm_path()),
         }
+    }
+
+    pub fn publish_lip_sync(&self, payload: LipSyncBroadcast) -> usize {
+        self.lip_sync_tx.send(payload).unwrap_or(0)
+    }
+
+    pub fn subscribe_lip_sync(&self) -> broadcast::Receiver<LipSyncBroadcast> {
+        self.lip_sync_tx.subscribe()
     }
 
     pub fn kill_switch(&self) -> KillSwitch {
@@ -397,6 +419,7 @@ pub(crate) async fn mind_stream(
         let engine = state.mind.engine.lock().await;
         engine.subscribe_events()
     };
+    let mut lip_rx = state.mind.subscribe_lip_sync();
     let initial = state.mind.snapshot().await;
 
     let sse_stream: std::pin::Pin<
@@ -406,14 +429,25 @@ pub(crate) async fn mind_stream(
             yield Ok(event);
         }
         loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    if let Ok(event) = Event::default().event("mind_event").json_data(&ev) {
-                        yield Ok(event);
+            tokio::select! {
+                res = rx.recv() => match res {
+                    Ok(ev) => {
+                        if let Ok(event) = Event::default().event("mind_event").json_data(&ev) {
+                            yield Ok(event);
+                        }
                     }
-                }
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => break,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                },
+                res = lip_rx.recv() => match res {
+                    Ok(lip) => {
+                        if let Ok(event) = Event::default().event("lip_sync").json_data(&lip) {
+                            yield Ok(event);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                },
             }
         }
     });
@@ -1079,6 +1113,7 @@ pub(crate) struct ProcessVoiceChunkRequest {
     limiter_ceiling: Option<f32>,
     trim_pad_ms: Option<u32>,
     frame_ms: Option<u32>,
+    broadcast_lip_sync: Option<bool>,
 }
 
 pub(crate) async fn process_voice_chunk(
@@ -1120,6 +1155,14 @@ pub(crate) async fn process_voice_chunk(
     let processed = process_clause_pcm(&wav.samples, wav.sample_rate, &cfg);
     let duration_ms = ((processed.len() as u64 * 1_000) / u64::from(wav.sample_rate)) as u64;
     let lip_sync_frames = compute_lip_sync_envelope(&processed, wav.sample_rate, frame_ms);
+    if body.broadcast_lip_sync.unwrap_or(true) && !lip_sync_frames.is_empty() {
+        state.mind.publish_lip_sync(LipSyncBroadcast {
+            frames: lip_sync_frames.clone(),
+            frame_ms,
+            duration_ms,
+            source: "process_chunk".into(),
+        });
+    }
     let out_wav = encode_pcm16_wav(&processed, wav.sample_rate);
 
     Json(json!({
@@ -1145,6 +1188,7 @@ pub(crate) struct StitchVoiceStreamRequest {
     warmth_db: Option<f32>,
     gain_db: Option<f32>,
     frame_ms: Option<u32>,
+    broadcast_lip_sync: Option<bool>,
 }
 
 pub(crate) async fn stitch_voice_stream(
@@ -1217,6 +1261,14 @@ pub(crate) async fn stitch_voice_stream(
     let stitched = stitch_clauses(&parts, sr, crossfade_ms);
     let duration_ms = ((stitched.len() as u64 * 1_000) / u64::from(sr)) as u64;
     let lip_sync_frames = compute_lip_sync_envelope(&stitched, sr, frame_ms);
+    if body.broadcast_lip_sync.unwrap_or(true) && !lip_sync_frames.is_empty() {
+        state.mind.publish_lip_sync(LipSyncBroadcast {
+            frames: lip_sync_frames.clone(),
+            frame_ms,
+            duration_ms,
+            source: "stitch_stream".into(),
+        });
+    }
     let out_wav = encode_pcm16_wav(&stitched, sr);
 
     Json(json!({
@@ -1226,6 +1278,66 @@ pub(crate) async fn stitch_voice_stream(
         "chunk_count": chunk_count,
         "frame_ms": frame_ms,
         "lip_sync_frames": lip_sync_frames,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PushLipSyncRequest {
+    frames: Vec<f32>,
+    frame_ms: Option<u32>,
+    source: Option<String>,
+}
+
+pub(crate) async fn push_voice_lip_sync(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<PushLipSyncRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let frame_ms = body.frame_ms.unwrap_or(20).clamp(5, 100);
+    let frames: Vec<f32> = body
+        .frames
+        .into_iter()
+        .take(3_000)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.clamp(0.0, 1.0))
+        .collect();
+    if frames.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "empty_frames",
+                "message": "Provide 1..3000 non-negative finite RMS lip-sync frames"
+            })),
+        )
+            .into_response();
+    }
+    let frame_count = frames.len();
+    let duration_ms = frame_count as u64 * u64::from(frame_ms);
+    let source = body
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("external_tts")
+        .chars()
+        .take(48)
+        .collect::<String>();
+    let receivers = state.mind.publish_lip_sync(LipSyncBroadcast {
+        frames,
+        frame_ms,
+        duration_ms,
+        source,
+    });
+    Json(json!({
+        "broadcast": true,
+        "receivers": receivers,
+        "frame_count": frame_count,
+        "frame_ms": frame_ms,
+        "duration_ms": duration_ms,
     }))
     .into_response()
 }

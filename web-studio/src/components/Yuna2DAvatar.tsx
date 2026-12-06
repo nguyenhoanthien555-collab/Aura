@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-
-type SpriteKey = 'idle' | 'blink' | 'talk_mid' | 'talk_open' | 'blink_talk';
+import {
+  type SpriteKey,
+  buildSpeechCadenceFrames,
+  sanitizeLipSyncEnvelope,
+  selectAvatarSprite,
+} from '../utils/lipSync';
 
 export interface Yuna2DAvatarProps {
   mood: string;
@@ -41,7 +45,6 @@ export function Yuna2DAvatar({
   const [loaded, setLoaded] = useState(false);
 
   const lipSyncRef = useRef<{ frames: number[]; frameMs: number; startedAt: number } | null>(null);
-  const speechBurstUntilRef = useRef<number>(0);
   const lastSpokenRef = useRef<string | null>(null);
   const stateRef = useRef({ mood, pleasure, arousal, killActive });
   stateRef.current = { mood, pleasure, arousal, killActive };
@@ -59,6 +62,7 @@ export function Yuna2DAvatar({
       if (cancelled) return;
       setLoaded(true);
       document.documentElement.dataset.vrmLoaded = 'true';
+      document.documentElement.dataset.avatarSprite = 'idle';
     };
     if (imgs[0].complete && imgs[0].naturalWidth > 0) {
       markReady();
@@ -73,20 +77,28 @@ export function Yuna2DAvatar({
   useEffect(() => {
     if (latestSpoken && latestSpoken !== lastSpokenRef.current) {
       lastSpokenRef.current = latestSpoken;
-      speechBurstUntilRef.current =
-        performance.now() + Math.min(4200, 900 + latestSpoken.length * 42);
+      if (!lipSyncRef.current) {
+        const frames = buildSpeechCadenceFrames(latestSpoken, 20);
+        if (frames.length > 0) {
+          lipSyncRef.current = {
+            frames,
+            frameMs: 20,
+            startedAt: performance.now(),
+          };
+        }
+      }
     }
   }, [latestSpoken]);
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
-      const data = ev.data as { type?: string; frames?: unknown; frameMs?: unknown } | null;
-      if (!data || data.type !== 'yuna_lip_sync' || !Array.isArray(data.frames)) return;
-      const frames = data.frames.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v >= 0);
-      if (frames.length === 0) return;
+      const data = ev.data as { type?: string; frames?: unknown; frameMs?: unknown; source?: string } | null;
+      if (!data || data.type !== 'yuna_lip_sync') return;
+      const env = sanitizeLipSyncEnvelope(data.frames, data.frameMs, data.source);
+      if (!env) return;
       lipSyncRef.current = {
-        frames,
-        frameMs: clamp(Number(data.frameMs) || 20, 5, 100),
+        frames: env.frames,
+        frameMs: env.frameMs,
         startedAt: performance.now(),
       };
     };
@@ -112,8 +124,7 @@ export function Yuna2DAvatar({
       }
 
       const cur = stateRef.current;
-      const isSpeakingNow =
-        !cur.killActive && (lipSyncRef.current !== null || now < speechBurstUntilRef.current);
+      const isSpeakingNow = !cur.killActive && lipSyncRef.current !== null;
       const effectiveFps = isSpeakingNow || blinkRemaining > 0 ? targetFps : Math.min(targetFps, 20);
       const minFrameMs = 1000 / effectiveFps;
       if (now - lastRendered < minFrameMs - 0.5) return;
@@ -138,37 +149,25 @@ export function Yuna2DAvatar({
         }
       }
 
-      // Real RMS lip-sync level (0 = closed, 1 = mid, 2 = open)
-      let mouthLevel = 0;
-      if (!cur.killActive) {
+      // Real RMS lip-sync level (no synthetic Math.sin waves)
+      let activeRms = 0;
+      if (!cur.killActive && lipSyncRef.current) {
         const activeLip = lipSyncRef.current;
-        if (activeLip) {
-          const idx = Math.floor((now - activeLip.startedAt) / activeLip.frameMs);
-          if (idx >= 0 && idx < activeLip.frames.length) {
-            const rms = activeLip.frames[idx];
-            mouthLevel = rms >= 0.24 ? 2 : rms >= 0.08 ? 1 : 0;
-          } else {
-            lipSyncRef.current = null;
-          }
-        } else if (now < speechBurstUntilRef.current) {
-          const wave = Math.abs(Math.sin(now * 0.015));
-          mouthLevel = wave > 0.62 ? 2 : wave > 0.28 ? 1 : 0;
+        const idx = Math.floor((now - activeLip.startedAt) / activeLip.frameMs);
+        if (idx >= 0 && idx < activeLip.frames.length) {
+          activeRms = activeLip.frames[idx];
+        } else {
+          lipSyncRef.current = null;
         }
       }
 
-      const nextSprite: SpriteKey = blinking
-        ? mouthLevel > 0
-          ? 'blink_talk'
-          : 'blink'
-        : mouthLevel === 2
-          ? 'talk_open'
-          : mouthLevel === 1
-            ? 'talk_mid'
-            : 'idle';
+      const mouthLevel = activeRms >= 0.24 ? 2 : activeRms >= 0.08 ? 1 : 0;
+      const nextSprite = selectAvatarSprite(activeRms, blinking, cur.killActive);
 
       if (nextSprite !== currentSprite) {
         currentSprite = nextSprite;
         setActiveKey(nextSprite);
+        document.documentElement.dataset.avatarSprite = nextSprite;
       }
 
       // Organic breathing & gentle sway (GPU transform, zero neck distortion)

@@ -388,6 +388,7 @@ impl Transport {
                 post(mind_routes::stitch_voice_stream)
                     .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
             )
+            .route("/api/voice/lip-sync", post(mind_routes::push_voice_lip_sync))
             .route("/api/voice/fillers", get(mind_routes::list_voice_fillers))
             .route(
                 "/api/voice/fillers/next",

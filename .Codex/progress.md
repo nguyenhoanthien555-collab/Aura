@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-06 23:57 — Overnight Audit, Real-Time SSE Lip-Sync Bridge & Quiet-Hours Flake Fix
+
+- **Rust SSE Lip-Sync Bridge (`rust/yuna-transport/src/mind_routes.rs`, `lib.rs`, `bin/yuna_launcher.rs`)**: Multiplexed real-time `lip_sync` RMS broadcasts onto `/api/brain/mind-stream` SSE from `process-chunk`, `stitch-stream`, and new `POST /api/voice/lip-sync`; updated `yuna_launcher.rs` TikTok URL to `mode=2d`; rebuilt `--release` binaries.
+- **Web Studio Lip-Sync & Cadence (`web-studio/src/`)**: Wired `useMindStream.ts` SSE `lip_sync` dispatch, replaced `Math.sin` fallback with deterministic vowel/punctuation cadence ([lipSync.ts](../web-studio/src/utils/lipSync.ts), `4` new Vitest cases), and added 1-click **Test Voice** broadcast button in [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx).
+- **Quiet-Hours Flake Fix (`wave2_mind_neuro.rs`)**: Fixed `mind_state_autonomy_tick_and_kill_switch_work` failing between `22:00–08:00` local quiet hours with deterministic daytime `now_ms`, and added SSE `lip_sync` + `/studio/avatar-2d/idle.png` integration test.
+- **Verified**: `cargo clippy` (`0 warnings`), `151/151` Rust tests (`5` ignored), `8/8` Vitest + `vite build`, `42/42` Python startup tests, and live `yuna-transport.exe` + Chrome CDP E2E proving real-time `idle -> talk_open` SSE transition (`0` errors, `39.59%` `a=0`).
+
 ## 2026-12-06 23:37 — Ultra-Light 2D Anime Yuna Live Stage (Blink + RMS Lip-Sync)
 
 - Built 5 pixel-locked, defringed `alpha=0` PNG sprites (`768x1152`) in `web-studio/public/avatar-2d/` (`idle.png`, `blink.png`, `talk_mid.png`, `talk_open.png`, `blink_talk.png`) from the user-approved 2D Anime redesign of Yuna.

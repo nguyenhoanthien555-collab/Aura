@@ -16,7 +16,7 @@ const LLM_PORT: u16 = 8088;
 const CORE_PORT: u16 = 8012;
 const STUDIO_URL: &str = "http://127.0.0.1:8012/studio";
 const TIKTOK_STAGE_URL: &str =
-    "http://127.0.0.1:8012/studio?output=transparent&camera=portrait&fps=30";
+    "http://127.0.0.1:8012/studio?output=transparent&mode=2d&camera=portrait&fps=30";
 
 #[cfg(windows)]
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;

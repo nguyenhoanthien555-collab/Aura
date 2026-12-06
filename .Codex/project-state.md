@@ -1,3 +1,7 @@
+## 2026-12-06 23:57 — Real-Time SSE Lip-Sync Bridge (`/api/voice/lip-sync` -> `/api/brain/mind-stream`)
+
+- `yuna-transport` broadcasts 50 Hz RMS lip-sync envelopes over `/api/brain/mind-stream` SSE (`event: lip_sync`) whenever `POST /api/voice/process-chunk`, `POST /api/voice/stitch-stream`, or `POST /api/voice/lip-sync` runs. Both TikTok Live Studio Browser Source (`TransparentStageView`, default `mode=2d`) and PRISMA Studio (`StudioMindView` with 1-click **Test Voice**) animate in real time from SSE with deterministic vowel/punctuation cadence fallback (`web-studio/src/utils/lipSync.ts`).
+
 ## 2026-12-06 23:37 — Ultra-Light 2D Anime Yuna Live Stage Default (`?mode=2d`)
 
 - `web-studio` defaults both TikTok Transparent Stage (`/studio?output=transparent&mode=2d&camera=portrait&fps=30`) and Studio preview to `<Yuna2DAvatar>` backed by 5 defringed `alpha=0` PNG sprites in `web-studio/public/avatar-2d/` (`idle`, `blink`, `talk_mid`, `talk_open`, `blink_talk`) with real RMS lip-sync (`yuna_lip_sync`) and zero Three.js/WebGL loaded (`< 40 MB VRAM`). `3D VRM` (`yuna.vrm`) remains available on demand via `?mode=3d` or the Studio mode dropdown (`TransparentStage3DView.tsx`).
