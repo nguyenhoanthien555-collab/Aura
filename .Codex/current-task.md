@@ -1,4 +1,13 @@
-# Current Task — Yuna Hybrid Brain (Cloud-First AGY ACP + Rust Runtime, Phases 0–7) — COMPLETE & VERIFIED (2026-12-07 07:35)
+# Current Task — Dedicated Frameless No-BG `YUNA Live Stage` Window & Studio Window-Capture Launcher — COMPLETE & VERIFIED (2026-12-07 08:13)
+
+- **Tauri v2 Frameless Window (`desktop-stage/src-tauri/`)**: Added loopback-validated `--url`, `--width`, `--height`, `--title` (`YUNA Live Stage`), `--always-on-top`, and tray toggle; rebuilt `yuna-desktop-stage.exe` (`--release`).
+- **Transport Stage API (`rust/yuna-transport/src/stage_window.rs`, `hybrid_routes.rs`, `lib.rs`, `main.rs`, `bin/yuna_launcher.rs`)**: Added `GET /api/stage/status`, `POST /api/stage/launch`, `POST /api/stage/close` managing `yuna-desktop-stage.exe` cleanly (with Chrome/Edge `--app` fallback), plus `STOP_YUNA.bat` cleanup.
+- **Yuna Studio UI/UX (`web-studio/src/views/StudioMindView.tsx`, `TransparentStageView.tsx`, `api/client.ts`, `types/yuna.ts`, `styles/prisma.css`)**: Replaced local-URL-first workflow with 1-click **`Mở Cửa Sổ Yuna`** / **`Đóng Cửa Sổ`** launching `YUNA Live Stage` (`2.5D Anime`, `No-BG` / `Chroma Magenta` / `Chroma Green`, `Portrait` / `Full Body`, `30` / `60 FPS`, `Always on Top`) ready for TikTok Live Studio Window Capture.
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace` (`199` passed, `0` failed, `5` ignored), `web-studio` (`17/17` Vitest + `vite build`), live `POST /api/stage/launch` -> `yuna-desktop-stage.exe` -> `POST /api/stage/close` + Chrome CDP visual verification ([studio_tiktok_window_launcher.png](../web-studio/screenshots/studio_tiktok_window_launcher.png), `0` console errors).
+
+---
+
+# Previous Task — Yuna Hybrid Brain (Cloud-First AGY ACP + Rust Runtime, Phases 0–7) — COMPLETE & VERIFIED (2026-12-07 07:35)
 
 - **Cloud-First AGY ACP Brain ([Yuna-VTuber/GEMINI.md](../Yuna-VTuber/GEMINI.md), [rust/yuna-acp](../rust/yuna-acp/src/lib.rs), [acp_provider.rs](../rust/yuna-transport/src/acp_provider.rs), [yuna_launcher.rs](../rust/yuna-transport/src/bin/yuna_launcher.rs))**:
   - Audited `agy.exe` (`1.5.21`) ACP v1 capabilities (`loadSession`, `resume`, `close`, `list`, `image`, `session/set_model`), native OAuth login reuse, workspace rule loading, and Win32 subprocess compatibility.

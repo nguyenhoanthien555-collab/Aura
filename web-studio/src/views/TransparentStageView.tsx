@@ -27,6 +27,14 @@ export function TransparentStageView() {
   const { snapshot, events } = useMindStream(mode === '2d' ? token : '');
 
   useEffect(() => {
+    const prevTitle = document.title;
+    document.title = 'YUNA Live Stage';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
+  useEffect(() => {
     if (mode === '3d') return;
     const html = document.documentElement;
     const body = document.body;
@@ -72,7 +80,11 @@ export function TransparentStageView() {
     latestOutcome && latestOutcome.status === 'thought_applied' ? latestOutcome.spoken_text : null;
 
   return (
-    <main className="transparent-stage-root" aria-label="YUNA 2D Anime Transparent Output Stage">
+    <main
+      className="transparent-stage-root"
+      data-tauri-drag-region=""
+      aria-label="YUNA 2D Anime Transparent Output Stage"
+    >
       <Yuna2DAvatar
         mood={snapshot?.mood ?? 'neutral'}
         pleasure={snapshot?.affect.pad.pleasure ?? 0.22}

@@ -174,4 +174,57 @@ describe('YUNA Web Studio API client', () => {
     expect(init.method).toBe('POST');
     expect((init.headers as Headers).get('Authorization')).toBe('Bearer voice-tok');
   });
+
+  it('launches, inspects, and closes the dedicated stage window', async () => {
+    const runningStatus = {
+      running: true,
+      backend: 'tauri_transparent',
+      window_title: 'YUNA Live Stage',
+      stage_url: 'http://127.0.0.1:8012/studio?output=transparent&mode=2d&camera=portrait&fps=30',
+      mode: '2d',
+      bg: 'transparent',
+      camera: 'portrait',
+      fps: 30,
+      width: 540,
+      height: 810,
+      always_on_top: false,
+      pid: 4242,
+    };
+    const closedStatus = { ...runningStatus, running: false, backend: 'none', pid: null };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(runningStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(runningStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(closedStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const launched = await yunaApi.launchStageWindow(
+      { mode: '2d', bg: 'transparent', camera: 'portrait', fps: 30, always_on_top: false },
+      'stage-tok',
+    );
+    expect(launched.running).toBe(true);
+    expect(launched.backend).toBe('tauri_transparent');
+
+    const status = await yunaApi.getStageStatus('stage-tok');
+    expect(status.window_title).toBe('YUNA Live Stage');
+
+    const closed = await yunaApi.closeStageWindow('stage-tok');
+    expect(closed.running).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });

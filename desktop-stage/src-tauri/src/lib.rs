@@ -2,10 +2,13 @@ pub mod commands;
 pub mod stage;
 pub mod win32_stage;
 
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use tauri::{
-    Emitter, Manager,
+    Emitter, LogicalSize, Manager, Size,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
@@ -18,12 +21,13 @@ use crate::{
     },
     stage::{
         AutonomyLevel, HotkeySpec, build_autonomy_payload, build_kill_trigger_payload,
-        endpoint_url,
+        endpoint_url, parse_stage_cli_args,
     },
     win32_stage::{Win32HotkeyGuard, apply_click_through},
 };
 
 const TRAY_TOGGLE_CLICK_THROUGH: &str = "toggle_click_through";
+const TRAY_TOGGLE_ALWAYS_ON_TOP: &str = "toggle_always_on_top";
 const TRAY_AUTONOMY_L0: &str = "autonomy_l0";
 const TRAY_AUTONOMY_L1: &str = "autonomy_l1";
 const TRAY_AUTONOMY_L3: &str = "autonomy_l3";
@@ -31,6 +35,7 @@ const TRAY_PANIC_KILL: &str = "panic_kill_switch";
 const TRAY_QUIT: &str = "quit";
 
 struct HotkeyHolder(#[allow(dead_code)] Mutex<Option<Win32HotkeyGuard>>);
+struct AlwaysOnTopState(AtomicBool);
 
 fn spawn_backend_autonomy_sync(state: &StageState, level: AutonomyLevel) {
     let cfg = state.config_snapshot();
@@ -72,13 +77,37 @@ fn fire_panic_kill(app: &tauri::AppHandle, reason: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let cli_args = parse_stage_cli_args(std::env::args().skip(1)).unwrap_or_default();
+
     tauri::Builder::default()
         .manage(StageState::new())
-        .setup(|app| {
+        .manage(AlwaysOnTopState(AtomicBool::new(cli_args.always_on_top)))
+        .setup(move |app| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_title(&cli_args.title);
+                let _ = win.set_size(Size::Logical(LogicalSize::new(
+                    f64::from(cli_args.width),
+                    f64::from(cli_args.height),
+                )));
+                let _ = win.set_always_on_top(cli_args.always_on_top);
+                if let Some(ref stage_url) = cli_args.url
+                    && let Ok(parsed_url) = tauri::Url::parse(stage_url)
+                {
+                    let _ = win.navigate(parsed_url);
+                }
+            }
+
             let toggle_click = MenuItem::with_id(
                 app,
                 TRAY_TOGGLE_CLICK_THROUGH,
                 "Toggle Click-Through",
+                true,
+                None::<&str>,
+            )?;
+            let toggle_top = MenuItem::with_id(
+                app,
+                TRAY_TOGGLE_ALWAYS_ON_TOP,
+                "Toggle Always on Top",
                 true,
                 None::<&str>,
             )?;
@@ -118,6 +147,7 @@ pub fn run() {
                 app,
                 &[
                     &toggle_click,
+                    &toggle_top,
                     &sep1,
                     &l0_item,
                     &l1_item,
@@ -129,7 +159,7 @@ pub fn run() {
             )?;
 
             let mut tray_builder = TrayIconBuilder::with_id("yuna-stage-tray")
-                .tooltip("YUNA Desktop Stage")
+                .tooltip("YUNA Live Stage")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     TRAY_TOGGLE_CLICK_THROUGH => {
@@ -140,6 +170,14 @@ pub fn run() {
                         }
                         state.set_click_through_flag(next);
                         let _ = app.emit("yuna://click-through", next);
+                    }
+                    TRAY_TOGGLE_ALWAYS_ON_TOP => {
+                        let top_state = app.state::<AlwaysOnTopState>();
+                        let next = !top_state.0.load(Ordering::Relaxed);
+                        top_state.0.store(next, Ordering::Relaxed);
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.set_always_on_top(next);
+                        }
                     }
                     TRAY_AUTONOMY_L0 => {
                         let state = app.state::<StageState>();

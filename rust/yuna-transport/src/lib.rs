@@ -20,6 +20,7 @@ mod protocol;
 mod provider_routing;
 pub mod resource_manager;
 mod session_turns;
+pub mod stage_window;
 mod websocket;
 
 use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
@@ -137,6 +138,7 @@ pub struct Transport {
     pub(crate) acp_provider: Option<Arc<acp_provider::AgyAcpProvider>>,
     pub(crate) conversation_manager: Option<Arc<conversation_manager::ConversationManager>>,
     pub(crate) local_llm: Option<Arc<local_inference::OnDemandLocalLlm>>,
+    pub(crate) stage_window: Arc<stage_window::StageWindowManager>,
     pub(crate) mind: Arc<mind_routes::MindHub>,
     pub(crate) neuro: Arc<neuro_routes::NeuroHub>,
     slots: Arc<Semaphore>,
@@ -168,6 +170,7 @@ impl Transport {
             acp_provider: None,
             conversation_manager: None,
             local_llm: None,
+            stage_window: Arc::new(stage_window::StageWindowManager::default()),
             mind: Arc::new(mind_routes::MindHub::new(
                 yuna_agent::autonomy_dial::AutonomyLevel::L1,
             )),
@@ -210,6 +213,10 @@ impl Transport {
 
     pub fn local_llm(&self) -> Option<&Arc<local_inference::OnDemandLocalLlm>> {
         self.local_llm.as_ref()
+    }
+
+    pub fn stage_window(&self) -> &Arc<stage_window::StageWindowManager> {
+        &self.stage_window
     }
 
     pub fn mind(&self) -> &Arc<mind_routes::MindHub> {
@@ -543,7 +550,13 @@ impl Transport {
             .route(
                 "/api/local-llm/unload",
                 post(hybrid_routes::post_local_llm_unload),
-            );
+            )
+            .route("/api/stage/status", get(hybrid_routes::get_stage_status))
+            .route(
+                "/api/stage/launch",
+                post(hybrid_routes::post_stage_launch),
+            )
+            .route("/api/stage/close", post(hybrid_routes::post_stage_close));
         let has_bridge_graph = self
             .hybrid_bridge
             .as_ref()

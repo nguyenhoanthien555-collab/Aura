@@ -1,3 +1,7 @@
+## 2026-12-07 08:13 — Dedicated `YUNA Live Stage` Window Capture Launcher for TikTok Live Studio
+
+- Yuna Studio (`/studio`) includes 1-click **`Mở Cửa Sổ Yuna`** / **`Đóng Cửa Sổ`** (`GET /api/stage/status`, `POST /api/stage/launch`, `POST /api/stage/close` in `stage_window.rs`) spawning the native frameless Tauri v2 window `yuna-desktop-stage.exe` titled `YUNA Live Stage` (`540x810`, `data-tauri-drag-region`, `2.5D Anime` / `3D VRM`, `No-BG` / `Chroma Magenta` / `Chroma Green`, `Always on Top`) so TikTok Live Studio captures Yuna directly via Window Capture without needing local browser-source URLs.
+
 ## 2026-12-07 07:35 — Yuna Hybrid Brain (Cloud-First AGY ACP + Rust Runtime)
 
 - **Cloud-First Primary Brain**: `yuna_launcher.exe` now defaults to `BrainMode::CloudAcp` (`YUNA_ACP_ENABLED=1`, `YUNA_ACP_WORKSPACE=D:\YUNA\Yuna-VTuber`, `YUNA_ACP_MODEL=gemini-4-hydrogen-low`), connecting over ACP v1 JSON-RPC stdio (`rust/yuna-acp`) to `agy.exe` (`1.5.21`) reusing authenticated AGY login natively, persisting Yuna's dedicated session ID in SQLite (`yuna_acp_sessions`), hard-denying unsolicited tool permissions, and keeping `yuna_llm.exe`/`llama-server.exe` **unloaded at boot** (`--local-llm` opt-in or on-demand via `OnDemandLocalLlm` with RAM/VRAM budget & idle VRAM release verification).

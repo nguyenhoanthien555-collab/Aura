@@ -363,3 +363,28 @@ export interface VoiceBargeInResponse {
   voice_state: string;
   generation: number;
 }
+
+export interface StageLaunchRequest {
+  mode: '2d' | '3d';
+  bg: 'transparent' | 'chroma-magenta' | 'chroma-green';
+  camera: 'portrait' | 'full';
+  fps: 30 | 60;
+  width?: number;
+  height?: number;
+  always_on_top?: boolean;
+}
+
+export interface StageWindowStatus {
+  running: boolean;
+  backend: string;
+  window_title: string;
+  stage_url: string | null;
+  mode: string;
+  bg: string;
+  camera: string;
+  fps: number;
+  width: number;
+  height: number;
+  always_on_top: boolean;
+  pid: number | null;
+}

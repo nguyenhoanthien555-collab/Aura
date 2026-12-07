@@ -475,6 +475,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         };
     }
     transport = attach_brain_and_bridge(transport, brain_env, static_system, hybrid_bridge).await?;
+    transport.stage_window().set_port(address.port());
     tracing::info!(
         %address,
         provider = provider_id,
@@ -724,6 +725,7 @@ async fn serve_acp(
         .with_acp_provider(Arc::clone(&acp_provider))
         .with_conversation_manager(cm)
         .with_local_llm(local_llm);
+    transport.stage_window().set_port(address.port());
 
     tracing::info!(
         %address,

@@ -305,6 +305,94 @@ impl HotkeySpec {
     }
 }
 
+pub const DEFAULT_STAGE_TITLE: &str = "YUNA Live Stage";
+pub const DEFAULT_STAGE_WIDTH: u32 = 540;
+pub const DEFAULT_STAGE_HEIGHT: u32 = 810;
+
+/// Validated startup overrides for launching `yuna-desktop-stage` as a dedicated
+/// frameless, transparent or chroma-keyed TikTok Window Capture window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageCliArgs {
+    pub url: Option<String>,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub always_on_top: bool,
+}
+
+impl Default for StageCliArgs {
+    fn default() -> Self {
+        Self {
+            url: None,
+            title: DEFAULT_STAGE_TITLE.to_owned(),
+            width: DEFAULT_STAGE_WIDTH,
+            height: DEFAULT_STAGE_HEIGHT,
+            always_on_top: false,
+        }
+    }
+}
+
+/// Restrict `--url` navigation strictly to local loopback HTTP URLs (`127.0.0.1` or `localhost`).
+pub fn validate_loopback_stage_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return Err("stage URL must be a non-empty loopback URL without whitespace".to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let after_scheme = lower
+        .strip_prefix("http://")
+        .ok_or_else(|| "stage URL must use http:// on loopback".to_owned())?;
+    let host_port = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err(format!("stage URL host '{host}' is not loopback"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn parse_stage_cli_args<I, S>(args: I) -> Result<StageCliArgs, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut parsed = StageCliArgs::default();
+    let mut iter = args.into_iter();
+    while let Some(raw) = iter.next() {
+        match raw.as_ref() {
+            "--url" => {
+                let val = iter.next().ok_or_else(|| "--url requires a value".to_owned())?;
+                parsed.url = Some(validate_loopback_stage_url(val.as_ref())?);
+            }
+            "--title" => {
+                let val = iter.next().ok_or_else(|| "--title requires a value".to_owned())?;
+                let cleaned = val.as_ref().trim();
+                if !cleaned.is_empty() {
+                    parsed.title = cleaned.to_owned();
+                }
+            }
+            "--width" => {
+                let val = iter.next().ok_or_else(|| "--width requires a number".to_owned())?;
+                let w = val
+                    .as_ref()
+                    .parse::<u32>()
+                    .map_err(|e| format!("invalid --width: {e}"))?;
+                parsed.width = w.clamp(360, 2560);
+            }
+            "--height" => {
+                let val = iter.next().ok_or_else(|| "--height requires a number".to_owned())?;
+                let h = val
+                    .as_ref()
+                    .parse::<u32>()
+                    .map_err(|e| format!("invalid --height: {e}"))?;
+                parsed.height = h.clamp(480, 2560);
+            }
+            "--always-on-top" => parsed.always_on_top = true,
+            _ => {}
+        }
+    }
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +523,34 @@ mod tests {
             WIN32_VK_Y
         ));
         assert!(!spec.matches_win32_hotkey(DEFAULT_KILL_HOTKEY_ID + 1, WIN32_MOD_CONTROL | WIN32_MOD_SHIFT, WIN32_VK_Y));
+    }
+
+    #[test]
+    fn parses_stage_cli_args_and_rejects_non_loopback_urls() {
+        let parsed = parse_stage_cli_args([
+            "--url",
+            "http://127.0.0.1:8012/studio?output=transparent&mode=2d&camera=portrait&fps=30",
+            "--width",
+            "720",
+            "--height",
+            "1080",
+            "--title",
+            "YUNA Live Stage",
+            "--always-on-top",
+        ])
+        .expect("valid loopback args");
+        assert_eq!(
+            parsed.url.as_deref(),
+            Some("http://127.0.0.1:8012/studio?output=transparent&mode=2d&camera=portrait&fps=30")
+        );
+        assert_eq!(parsed.width, 720);
+        assert_eq!(parsed.height, 1080);
+        assert_eq!(parsed.title, "YUNA Live Stage");
+        assert!(parsed.always_on_top);
+
+        assert!(validate_loopback_stage_url("http://localhost:8012/studio").is_ok());
+        assert!(validate_loopback_stage_url("https://evil.example/studio").is_err());
+        assert!(validate_loopback_stage_url("http://192.168.1.10:8012/studio").is_err());
+        assert!(validate_loopback_stage_url("file:///C:/Windows/System32").is_err());
     }
 }

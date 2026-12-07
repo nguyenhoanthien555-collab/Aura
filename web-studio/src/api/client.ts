@@ -17,6 +17,8 @@ import type {
   NeuroHubSnapshot,
   ReadyResponse,
   RuntimeResponse,
+  StageLaunchRequest,
+  StageWindowStatus,
   TemporalGraphResponse,
   VoiceBargeInResponse,
 } from '../types/yuna';
@@ -277,5 +279,27 @@ export const yunaApi = {
 
   triggerVoiceBargeIn(token?: string): Promise<VoiceBargeInResponse> {
     return requestJson('/api/voice/barge-in', { method: 'POST' }, token);
+  },
+
+  getStageStatus(token?: string): Promise<StageWindowStatus> {
+    return requestJson('/api/stage/status', { method: 'GET' }, token);
+  },
+
+  launchStageWindow(
+    payload: StageLaunchRequest,
+    token?: string,
+  ): Promise<StageWindowStatus> {
+    return requestJson(
+      '/api/stage/launch',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  closeStageWindow(token?: string): Promise<StageWindowStatus> {
+    return requestJson('/api/stage/close', { method: 'POST' }, token);
   },
 };

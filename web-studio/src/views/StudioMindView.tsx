@@ -1,10 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AppWindow,
   Check,
   Copy,
   Cpu,
-  ExternalLink,
   MessageSquare,
   PauseCircle,
   PlayCircle,
@@ -12,6 +12,7 @@ import {
   Sparkles,
   Square,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
@@ -24,6 +25,7 @@ import type {
   InnerMindEvent,
   LocalLlmStatusResponse,
   MindSnapshotPayload,
+  StageWindowStatus,
 } from '../types/yuna';
 
 const YunaCompanionAura = lazy(() =>
@@ -172,6 +174,10 @@ export function StudioMindView({
   );
   const [stageCamera, setStageCamera] = useState<'portrait' | 'full'>('portrait');
   const [stageFps, setStageFps] = useState<'30' | '60'>('30');
+  const [stageAlwaysOnTop, setStageAlwaysOnTop] = useState(false);
+  const [stageStatus, setStageStatus] = useState<StageWindowStatus | null>(null);
+  const [stageBusy, setStageBusy] = useState(false);
+  const [stageError, setStageError] = useState<string | null>(null);
   const [previewPaused, setPreviewPaused] = useState(false);
   const [copiedStageUrl, setCopiedStageUrl] = useState(false);
   const [acpStatus, setAcpStatus] = useState<AcpStatusResponse | null>(null);
@@ -181,24 +187,32 @@ export function StudioMindView({
   const bargeInTimerRef = useRef<number | null>(null);
 
   const loadHybridTelemetry = useCallback(async (): Promise<void> => {
-    const [acpResult, localResult] = await Promise.allSettled([
+    const [acpResult, localResult, stageResult] = await Promise.allSettled([
       yunaApi.getAcpStatus(token),
       yunaApi.getLocalLlmStatus(token),
+      yunaApi.getStageStatus(token),
     ]);
     setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
     setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
+    if (stageResult.status === 'fulfilled') {
+      setStageStatus(stageResult.value);
+    }
   }, [token]);
 
   useEffect(() => {
     let active = true;
     const poll = async () => {
-      const [acpResult, localResult] = await Promise.allSettled([
+      const [acpResult, localResult, stageResult] = await Promise.allSettled([
         yunaApi.getAcpStatus(token),
         yunaApi.getLocalLlmStatus(token),
+        yunaApi.getStageStatus(token),
       ]);
       if (!active) return;
       setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
       setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
+      if (stageResult.status === 'fulfilled') {
+        setStageStatus(stageResult.value);
+      }
     };
     void poll();
     const timer = window.setInterval(() => {
@@ -233,6 +247,43 @@ export function StudioMindView({
       window.setTimeout(() => setCopiedStageUrl(false), 1800);
     } catch {
       setCopiedStageUrl(false);
+    }
+  };
+
+  const handleLaunchStageWindow = async () => {
+    setStageBusy(true);
+    setStageError(null);
+    try {
+      const next = await yunaApi.launchStageWindow(
+        {
+          mode: stageMode,
+          bg: stageBg,
+          camera: stageCamera,
+          fps: Number(stageFps) === 60 ? 60 : 30,
+          width: 540,
+          height: 810,
+          always_on_top: stageAlwaysOnTop,
+        },
+        token,
+      );
+      setStageStatus(next);
+    } catch (err) {
+      setStageError(err instanceof Error ? err.message : 'Không mở được cửa sổ Yuna riêng');
+    } finally {
+      setStageBusy(false);
+    }
+  };
+
+  const handleCloseStageWindow = async () => {
+    setStageBusy(true);
+    setStageError(null);
+    try {
+      const next = await yunaApi.closeStageWindow(token);
+      setStageStatus(next);
+    } catch (err) {
+      setStageError(err instanceof Error ? err.message : 'Không đóng được cửa sổ Yuna');
+    } finally {
+      setStageBusy(false);
     }
   };
 
@@ -545,13 +596,19 @@ export function StudioMindView({
           </form>
         </section>
 
-        <section className="panel" aria-label="TikTok Live Studio Output">
+        <section className="panel" aria-label="Dedicated Yuna Live Stage Window">
           <div className="panel-header">
             <div className="panel-title-group">
-              <span className="kicker">NO-BG LIVE BROWSER SOURCE</span>
-              <h2 className="panel-title">TikTok Live Studio Output</h2>
+              <span className="kicker">DEDICATED STAGE WINDOW · TIKTOK WINDOW CAPTURE</span>
+              <h2 className="panel-title">Cửa sổ Yuna riêng (Share TikTok)</h2>
             </div>
-            <span className="tag mint">{stageBg === 'transparent' ? 'PNG ALPHA=0' : stageBg.toUpperCase()}</span>
+            <span className={`tag ${stageStatus?.running ? 'mint' : ''}`}>
+              {stageStatus?.running
+                ? stageStatus.backend === 'tauri_transparent'
+                  ? 'Window Open · Tauri No-BG'
+                  : 'Window Open · App Mode'
+                : 'Closed'}
+            </span>
           </div>
           <div className="panel-body tiktok-output-body">
             <div className="tiktok-controls-row">
@@ -569,13 +626,13 @@ export function StudioMindView({
                   className="field-select"
                   value={stageBg}
                   onChange={(e) =>
-                    setStageBg(e.target.value as 'transparent' | 'chroma-green' | 'chroma-magenta')
+                    setStageBg(e.target.value as 'transparent' | 'chroma-magenta' | 'chroma-green')
                   }
                   aria-label="Output background mode"
                 >
-                  <option value="transparent">PNG No-BG</option>
-                  <option value="chroma-green">Chroma Green</option>
+                  <option value="transparent">No-BG (Trong suốt)</option>
                   <option value="chroma-magenta">Chroma Magenta</option>
+                  <option value="chroma-green">Chroma Green</option>
                 </select>
                 <select
                   className="field-select"
@@ -600,27 +657,43 @@ export function StudioMindView({
               <div className="tiktok-actions-row">
                 <button
                   type="button"
-                  className="icon-btn"
-                  onClick={() => void handleCopyStageUrl()}
-                  title="Copy transparent browser source link for TikTok Live Studio"
+                  className="btn-primary stage-launch-btn"
+                  onClick={() => void handleLaunchStageWindow()}
+                  disabled={stageBusy}
+                  title="Mở cửa sổ Yuna không nền riêng để chọn Window Capture trong TikTok Live Studio"
                 >
-                  {copiedStageUrl ? <Check size={13} /> : <Copy size={13} />}
-                  {copiedStageUrl ? 'Copied' : 'Copy TikTok Link'}
+                  <AppWindow size={14} />
+                  {stageBusy
+                    ? 'Đang xử lý...'
+                    : stageStatus?.running
+                      ? 'Cập Nhật Cửa Sổ'
+                      : 'Mở Cửa Sổ Yuna'}
                 </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => window.open(stageUrl, '_blank', 'noopener,noreferrer')}
-                  title="Open transparent VRM stage in new window"
-                >
-                  <ExternalLink size={13} />
-                  Open Stage
-                </button>
+                {stageStatus?.running && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => void handleCloseStageWindow()}
+                    disabled={stageBusy}
+                    title="Đóng cửa sổ Yuna riêng"
+                  >
+                    <X size={13} />
+                    Đóng Cửa Sổ
+                  </button>
+                )}
+                <label className="stage-checkbox-pill" title="Luôn nổi cửa sổ Yuna trên các ứng dụng khác">
+                  <input
+                    type="checkbox"
+                    checked={stageAlwaysOnTop}
+                    onChange={(e) => setStageAlwaysOnTop(e.target.checked)}
+                  />
+                  <span>Always on Top</span>
+                </label>
                 <button
                   type="button"
                   className="icon-btn"
                   onClick={() => void handleTestLipSync()}
-                  title="Broadcast live RMS lip-sync pulse to Studio and TikTok stage"
+                  title="Broadcast live RMS lip-sync pulse to Studio and YUNA Live Stage"
                 >
                   <Volume2 size={13} />
                   Test Voice
@@ -639,17 +712,29 @@ export function StudioMindView({
                   type="button"
                   className="icon-btn"
                   onClick={() => setPreviewPaused((v) => !v)}
-                  title="Pause preview renderer to save resources while streaming"
+                  title="Pause Studio preview renderer to save resources while streaming"
                 >
                   {previewPaused ? <PlayCircle size={13} /> : <PauseCircle size={13} />}
                   {previewPaused ? 'Resume' : 'Save VRAM'}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => void handleCopyStageUrl()}
+                  title="Copy loopback stage URL (for OBS Browser Source)"
+                >
+                  {copiedStageUrl ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedStageUrl ? 'Copied' : 'Copy Link'}
                 </button>
               </div>
             </div>
 
             {bargeInNote && <div className="barge-in-note">{bargeInNote}</div>}
+            {stageError && <div className="alert-inline">{stageError}</div>}
 
-            <div className="tiktok-url-preview">{stageUrl}</div>
+            <div className="stage-guide-note">
+              TikTok Live Studio: <strong>Thêm nguồn → Chụp cửa sổ (Window Capture) → chọn &quot;YUNA Live Stage&quot;</strong>. Nếu Windows Capture bị nền đen ở chế độ Trong suốt, chuyển sang <strong>Chroma Magenta</strong> và bật Chroma Key trong TikTok.
+            </div>
           </div>
         </section>
 

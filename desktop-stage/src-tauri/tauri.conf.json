@@ -14,14 +14,14 @@
     "windows": [
       {
         "label": "main",
-        "title": "YUNA Desktop Stage",
-        "width": 460,
-        "height": 640,
+        "title": "YUNA Live Stage",
+        "width": 540,
+        "height": 810,
         "minWidth": 360,
         "minHeight": 480,
         "transparent": true,
         "decorations": false,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "shadow": false,
         "resizable": true,
         "visible": true

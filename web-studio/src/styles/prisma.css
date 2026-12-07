@@ -1269,6 +1269,46 @@ button {
   color: var(--text-secondary);
 }
 
+.stage-launch-btn {
+  padding: 7px 13px;
+  font-size: 12px;
+}
+
+.stage-checkbox-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-sunken);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.stage-checkbox-pill input[type='checkbox'] {
+  accent-color: var(--accent-violet);
+  margin: 0;
+}
+
+.stage-guide-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 8px 11px;
+}
+
+.stage-guide-note strong {
+  color: var(--text-primary);
+  font-weight: 650;
+}
+
 @media (max-width: 1120px) {
   .hybrid-telemetry-cards {
     grid-template-columns: 1fr;

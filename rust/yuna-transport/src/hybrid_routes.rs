@@ -18,6 +18,7 @@ use yuna_world::game_engine::osu_state::{OsuGameplayState, OsuWindowState, Win32
 use crate::{
     Transport,
     local_inference::{LocalLlmError, LocalLlmState, LocalLlmStatus},
+    stage_window::StageLaunchRequest,
     unauthorized,
 };
 
@@ -625,6 +626,45 @@ pub(crate) async fn post_local_llm_unload(
         )
             .into_response(),
     }
+}
+
+pub(crate) async fn get_stage_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    Json(state.stage_window().status()).into_response()
+}
+
+pub(crate) async fn post_stage_launch(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    payload: Option<Json<StageLaunchRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let req = payload.map(|Json(v)| v).unwrap_or_default();
+    match state.stage_window().launch(&req) {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "running": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_stage_close(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    Json(state.stage_window().close()).into_response()
 }
 
 fn acp_disabled_response() -> Response {

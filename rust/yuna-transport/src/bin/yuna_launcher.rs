@@ -229,10 +229,15 @@ fn open_browser_url(url: &str) {
 }
 
 fn stop_services() -> ExitCode {
-    println!("Stopping YUNA Core, LLM Gateway, and llama-server...");
+    println!("Stopping YUNA Core, Live Stage, LLM Gateway, and llama-server...");
     #[cfg(windows)]
     {
-        for image in ["yuna-transport.exe", "yuna_llm.exe", "llama-server.exe"] {
+        for image in [
+            "yuna-desktop-stage.exe",
+            "yuna-transport.exe",
+            "yuna_llm.exe",
+            "llama-server.exe",
+        ] {
             let _ = Command::new("taskkill")
                 .args(["/F", "/IM", image])
                 .stdout(Stdio::null())
@@ -459,7 +464,25 @@ fn run_start(opts: &LauncherArgs) -> ExitCode {
 
     if !opts.no_browser {
         open_browser_url(STUDIO_URL);
-        if opts.open_stage {
+    }
+    if opts.open_stage {
+        if let Some(stage_exe) = yuna_transport::stage_window::resolve_tauri_stage_exe() {
+            let _ = spawn_detached(
+                &stage_exe,
+                &[
+                    "--url",
+                    TIKTOK_STAGE_URL,
+                    "--width",
+                    "540",
+                    "--height",
+                    "810",
+                    "--title",
+                    "YUNA Live Stage",
+                ],
+                &[("NO_PROXY", "127.0.0.1,localhost")],
+                &root,
+            );
+        } else {
             open_browser_url(TIKTOK_STAGE_URL);
         }
     }
