@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEMO_LIP_SYNC_TEXT, buildSpeechCadenceFrames } from './lipSync';
 import { createInitialRig25DState, humanBreathCurve, stepRig25D, stepSpring } from './rig25d';
 
 describe('rig25d Live2D-style physics engine', () => {
@@ -96,5 +97,54 @@ describe('rig25d Live2D-style physics engine', () => {
     expect(pose.blushAlpha).toBe(0);
     expect(pose.pitch).toBeGreaterThan(0.15);
     expect(Math.abs(pose.yaw)).toBeLessThan(0.15);
+  });
+
+  it('maintains smooth frame-to-frame motion without jitter across speech transitions', () => {
+    const state = createInitialRig25DState();
+    const deterministicRng = () => 0.5;
+    // Warm up past t = 45s so any modulus-wrap artifacts would be exposed.
+    let prev = stepRig25D(
+      state,
+      { dt: 1 / 30, pleasure: 0.3, arousal: 0.15, rms: 0, killActive: false },
+      deterministicRng,
+    );
+    for (let i = 0; i < 45 * 30; i += 1) {
+      prev = stepRig25D(
+        state,
+        { dt: 1 / 30, pleasure: 0.3, arousal: 0.15, rms: 0, killActive: false },
+        deterministicRng,
+      );
+    }
+
+    const speechFrames = buildSpeechCadenceFrames(DEMO_LIP_SYNC_TEXT, 20);
+    const rmsSeries = [...speechFrames, ...Array(30).fill(0)];
+    let maxBreathDelta = 0;
+    let maxHeadBreathDelta = 0;
+    let maxBodyRollDelta = 0;
+    let maxScaleYDelta = 0;
+    let maxRollDelta = 0;
+
+    for (const rms of rmsSeries) {
+      const next = stepRig25D(
+        state,
+        { dt: 1 / 50, pleasure: 0.3, arousal: 0.15, rms, killActive: false },
+        deterministicRng,
+      );
+      maxBreathDelta = Math.max(maxBreathDelta, Math.abs(next.breathY - prev.breathY));
+      maxHeadBreathDelta = Math.max(
+        maxHeadBreathDelta,
+        Math.abs(next.headBreathY - prev.headBreathY),
+      );
+      maxBodyRollDelta = Math.max(maxBodyRollDelta, Math.abs(next.bodyRollDeg - prev.bodyRollDeg));
+      maxScaleYDelta = Math.max(maxScaleYDelta, Math.abs(next.breathScaleY - prev.breathScaleY));
+      maxRollDelta = Math.max(maxRollDelta, Math.abs(next.rollDeg - prev.rollDeg));
+      prev = next;
+    }
+
+    expect(maxBreathDelta).toBeLessThan(0.45);
+    expect(maxHeadBreathDelta).toBeLessThan(0.55);
+    expect(maxBodyRollDelta).toBeLessThan(0.20);
+    expect(maxScaleYDelta).toBeLessThan(0.0015);
+    expect(maxRollDelta).toBeLessThan(0.70);
   });
 });

@@ -1,4 +1,11 @@
-# Current Task — Dedicated Frameless No-BG `YUNA Live Stage` Window & Studio Window-Capture Launcher — COMPLETE & VERIFIED (2026-12-07 08:13)
+# Current Task — 2.5D Rig Smooth Breath Phase & Anti-Jitter Speech Physics — COMPLETE & VERIFIED (2026-12-07 10:14)
+
+- **Physics Smoothness Fix ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts))**: Eliminated speech-time torso snaps & twitchy rocking by integrating `breathPhase` monotonically, filtering `speechPresence`/`smoothedRms` asymmetrically, gentling speech nod/roll, and decoupling `bodyRoll` onto a calm grounded spring.
+- **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`18/18` passed), `vite build` clean (`dist/` updated), and live Chrome CDP transparent stage SSE lip-sync check ([stage_smooth_speech.png](../web-studio/screenshots/stage_smooth_speech.png), `talk_open`, `0` console errors).
+
+---
+
+# Previous Task — Dedicated Frameless No-BG `YUNA Live Stage` Window & Studio Window-Capture Launcher — COMPLETE & VERIFIED (2026-12-07 08:13)
 
 - **Tauri v2 Frameless Window (`desktop-stage/src-tauri/`)**: Added loopback-validated `--url`, `--width`, `--height`, `--title` (`YUNA Live Stage`), `--always-on-top`, and tray toggle; rebuilt `yuna-desktop-stage.exe` (`--release`).
 - **Transport Stage API (`rust/yuna-transport/src/stage_window.rs`, `hybrid_routes.rs`, `lib.rs`, `main.rs`, `bin/yuna_launcher.rs`)**: Added `GET /api/stage/status`, `POST /api/stage/launch`, `POST /api/stage/close` managing `yuna-desktop-stage.exe` cleanly (with Chrome/Edge `--app` fallback), plus `STOP_YUNA.bat` cleanup.

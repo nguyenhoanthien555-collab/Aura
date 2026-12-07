@@ -1,3 +1,7 @@
+## 2026-12-07 10:14 — Smooth Phase-Accumulated 2.5D Speech & Breathing Physics
+
+- `Yuna2DAvatar` (`rig25d.ts`) uses continuous `breathPhase` integration, low-pass `speechPresence`/`smoothedRms`, and a dedicated grounded `bodyRoll` spring so speech never causes vertical torso jumps or jitter (`18/18` Vitest + live SSE CDP verified).
+
 ## 2026-12-07 08:13 — Dedicated `YUNA Live Stage` Window Capture Launcher for TikTok Live Studio
 
 - Yuna Studio (`/studio`) includes 1-click **`Mở Cửa Sổ Yuna`** / **`Đóng Cửa Sổ`** (`GET /api/stage/status`, `POST /api/stage/launch`, `POST /api/stage/close` in `stage_window.rs`) spawning the native frameless Tauri v2 window `yuna-desktop-stage.exe` titled `YUNA Live Stage` (`540x810`, `data-tauri-drag-region`, `2.5D Anime` / `3D VRM`, `No-BG` / `Chroma Magenta` / `Chroma Green`, `Always on Top`) so TikTok Live Studio captures Yuna directly via Window Capture without needing local browser-source URLs.

@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-07 10:14 — 2.5D Rig Smooth Breath Phase & Anti-Jitter Speech Physics
+
+- **Root Cause & Fix ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts))**:
+  - Replaced discontinuous `t % breathCycle` switching (`4.1 <-> 3.2`) with continuous monotonic `breathPhase` integration (`breathPhase += dt / breathCycle`) and asymmetric low-pass `speechPresence` (`tau = 0.14s / 0.55s`) + `smoothedRms` (`tau = 0.12s / 0.28s`), eliminating syllable-boundary vertical torso snaps.
+  - Lowered & smoothed conversational head emphasis (`speechNod`/`speechRoll`) and decoupled torso `bodyRoll` onto a calm independent spring (`stiffness=6.5, damping=4.8`) so the body stays grounded while talking.
+- **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`18/18` passed, including 45s+ speech-cadence frame-delta continuity test), `vite build` clean (`Yuna2DAvatar` `10.93 kB`), and live Chrome CDP SSE lip-sync capture ([stage_smooth_speech.png](../web-studio/screenshots/stage_smooth_speech.png), `talk_open`, `rgba(0,0,0,0)`, `0` errors).
+
 ## 2026-12-07 08:13 — Dedicated Frameless No-BG `YUNA Live Stage` Window & Studio Window-Capture Launcher
 
 - **Tauri v2 Frameless Stage (`desktop-stage/src-tauri/`)**: Upgraded `yuna-desktop-stage.exe` (`tauri.conf.json`, `stage.rs`, `lib.rs`) to accept `--url` (strictly validated loopback `127.0.0.1`/`localhost`), `--width`, `--height`, `--title` (default `YUNA Live Stage`), and `--always-on-top`, plus tray `"Toggle Always on Top"`.

@@ -29,9 +29,13 @@ export interface Rig25DPose {
 
 export interface Rig25DState {
   elapsed: number;
+  breathPhase: number;
+  speechPresence: number;
+  smoothedRms: number;
   yaw: SpringAxis;
   pitch: SpringAxis;
   roll: SpringAxis;
+  bodyRoll: SpringAxis;
   gazeX: SpringAxis;
   gazeY: SpringAxis;
   hairLag: SpringAxis;
@@ -75,12 +79,18 @@ export function stepSpring(
   };
 }
 
+function smoothApproach(current: number, target: number, tau: number, dt: number): number {
+  const safeTau = Math.max(0.001, tau);
+  const alpha = 1 - Math.exp(-dt / safeTau);
+  return current + (target - current) * alpha;
+}
+
 /**
- * Asymmetric resting human breathing curve in [-1..+1]:
- * ~40% smooth inhale -> gentle crest -> ~60% longer relaxed exhale (4.0s cycle = 15 BPM).
+ * Evaluates the asymmetric resting human breathing curve at normalized phase [0..1):
+ * ~40% smooth inhale -> gentle crest -> ~60% longer relaxed exhale.
  */
-export function humanBreathCurve(seconds: number, cycleSec = 4.0): number {
-  const phase = ((seconds % cycleSec) + cycleSec) % cycleSec / cycleSec;
+export function humanBreathCurvePhase(phase01: number): number {
+  const phase = ((phase01 % 1) + 1) % 1;
   if (phase < 0.40) {
     // Smooth cubic ease-in-out inhale (-1 -> +1)
     const u = phase / 0.40;
@@ -93,12 +103,24 @@ export function humanBreathCurve(seconds: number, cycleSec = 4.0): number {
   return 1 - 2 * eased;
 }
 
+/**
+ * Asymmetric resting human breathing curve in [-1..+1]:
+ * ~40% smooth inhale -> gentle crest -> ~60% longer relaxed exhale (4.0s cycle = 15 BPM).
+ */
+export function humanBreathCurve(seconds: number, cycleSec = 4.0): number {
+  return humanBreathCurvePhase(seconds / Math.max(0.1, cycleSec));
+}
+
 export function createInitialRig25DState(): Rig25DState {
   return {
     elapsed: 0,
+    breathPhase: 0,
+    speechPresence: 0,
+    smoothedRms: 0,
     yaw: { value: 0, velocity: 0 },
     pitch: { value: 0, velocity: 0 },
     roll: { value: 0, velocity: 0 },
+    bodyRoll: { value: 0, velocity: 0 },
     gazeX: { value: 0, velocity: 0 },
     gazeY: { value: 0, velocity: 0 },
     hairLag: { value: 0, velocity: 0 },
@@ -126,21 +148,30 @@ export function stepRig25D(
   const rms = clamp(input.rms, 0, 1);
   const isSpeaking = !input.killActive && rms >= 0.08;
 
+  // Smooth speech envelope so syllable gaps & pauses never snap breathing or torso motion
+  const speechTarget = isSpeaking ? 1 : 0;
+  const presenceTau = input.killActive ? 0.12 : speechTarget > state.speechPresence ? 0.14 : 0.55;
+  state.speechPresence = clamp(smoothApproach(state.speechPresence, speechTarget, presenceTau, dt), 0, 1);
+
+  const rmsTarget = input.killActive ? 0 : rms;
+  const rmsTau = rmsTarget > state.smoothedRms ? 0.12 : 0.28;
+  state.smoothedRms = clamp(smoothApproach(state.smoothedRms, rmsTarget, rmsTau, dt), 0, 1);
+
   // Periodic natural head pose & eye saccade shifts when not overridden
   if (!input.killActive && !input.override) {
     state.nextIdleShiftIn -= dt;
     if (state.nextIdleShiftIn <= 0) {
-      const energy = 0.65 + Math.max(0, arousal) * 0.45 + (isSpeaking ? 0.25 : 0);
+      const energy = 0.65 + Math.max(0, arousal) * 0.45 + state.speechPresence * 0.18;
       state.idleTarget.yaw = clamp((rng() * 2 - 1) * 0.72 * energy, -0.88, 0.88);
       state.idleTarget.pitch = clamp((rng() * 2 - 1) * 0.38 - pleasure * 0.14, -0.6, 0.55);
       state.idleTarget.roll = clamp((rng() * 2 - 1) * 0.78 * energy, -0.92, 0.92);
-      state.nextIdleShiftIn = 2.4 + rng() * 2.8 - (isSpeaking ? 0.6 : 0);
+      state.nextIdleShiftIn = 2.4 + rng() * 2.8 - state.speechPresence * 0.45;
     }
 
     state.nextGazeShiftIn -= dt;
     if (state.nextGazeShiftIn <= 0) {
       // While speaking, bias gaze more toward the viewer/camera; while idle, glance around naturally
-      const spread = isSpeaking ? 0.48 : 0.88;
+      const spread = 0.88 - state.speechPresence * 0.40;
       state.idleTarget.gazeX = clamp(
         state.idleTarget.yaw * 0.45 + (rng() * 2 - 1) * spread,
         -1,
@@ -151,12 +182,12 @@ export function stepRig25D(
     }
   }
 
-  // Speech-driven lively nod & head emphasis
-  if (isSpeaking) {
-    state.speechNodPhase += dt * (7.5 + rms * 5.0);
+  // Gentle conversational head emphasis driven smoothly by speechPresence & smoothedRms
+  if (!input.killActive && state.speechPresence > 0.001) {
+    state.speechNodPhase += dt * (3.2 + state.smoothedRms * 1.6) * state.speechPresence;
   }
-  const speechNod = isSpeaking ? Math.sin(state.speechNodPhase) * (0.14 + rms * 0.36) : 0;
-  const speechRoll = isSpeaking ? Math.cos(state.speechNodPhase * 0.55) * (0.12 + rms * 0.22) : 0;
+  const speechNod = Math.sin(state.speechNodPhase) * state.speechPresence * (0.06 + state.smoothedRms * 0.14);
+  const speechRoll = Math.cos(state.speechNodPhase * 0.52) * state.speechPresence * (0.05 + state.smoothedRms * 0.10);
 
   // Resolve target pose (Override > KillSwitch > Pointer Tracking > Organic Idle)
   let targetYaw = state.idleTarget.yaw;
@@ -164,6 +195,7 @@ export function stepRig25D(
   let targetRoll = state.idleTarget.roll + speechRoll;
   let targetGazeX = state.idleTarget.gazeX;
   let targetGazeY = state.idleTarget.gazeY;
+  let bodyRollTarget = state.idleTarget.roll * 0.55;
 
   if (input.killActive) {
     targetYaw = 0;
@@ -171,12 +203,14 @@ export function stepRig25D(
     targetRoll = -0.15;
     targetGazeX = 0;
     targetGazeY = 0.2;
+    bodyRollTarget = -0.08;
   } else if (input.override) {
     targetYaw = clamp(input.override.yaw ?? 0, -1, 1);
     targetPitch = clamp(input.override.pitch ?? 0, -1, 1);
     targetRoll = clamp(input.override.roll ?? 0, -1, 1);
     targetGazeX = clamp(input.override.gazeX ?? targetYaw * 0.85, -1, 1);
     targetGazeY = clamp(input.override.gazeY ?? targetPitch * 0.65, -1, 1);
+    bodyRollTarget = targetRoll * 0.55;
   } else if (input.pointer) {
     const px = clamp(input.pointer.x, -1, 1);
     const py = clamp(input.pointer.y, -1, 1);
@@ -185,14 +219,16 @@ export function stepRig25D(
     targetRoll = px * 0.48 + speechRoll * 0.5;
     targetGazeX = clamp(px * 1.15, -1, 1);
     targetGazeY = clamp(py * 0.95, -1, 1);
+    bodyRollTarget = px * 0.35;
   }
 
-  // Integrate springs (faster eye saccades, weighty organic head, trailing hair physics)
+  // Integrate springs (faster eye saccades, weighty organic head, grounded torso, trailing hair physics)
   const headStiff = input.override ? 160 : 22;
   const headDamp = input.override ? 22 : 6.2;
   state.yaw = stepSpring(state.yaw, targetYaw, headStiff, headDamp, dt);
   state.pitch = stepSpring(state.pitch, targetPitch, headStiff + 6, headDamp + 0.5, dt);
   state.roll = stepSpring(state.roll, targetRoll, headStiff - 3, headDamp - 0.4, dt);
+  state.bodyRoll = stepSpring(state.bodyRoll, bodyRollTarget, 6.5, 4.8, dt);
 
   const eyeStiff = input.override ? 220 : 95;
   const eyeDamp = input.override ? 26 : 13.5;
@@ -203,12 +239,17 @@ export function stepRig25D(
   const hairTarget = state.yaw.value * 0.65 + state.roll.value * 0.55;
   state.hairLag = stepSpring(state.hairLag, hairTarget, 15, 3.8, dt);
 
-  // Asymmetric human breathing (~15 BPM) with phase-lagged head float & subtle chest expansion
+  // Continuous phase-accumulated human breathing (~15 BPM) so cycle transitions never jump
   const t = input.killActive ? 0 : state.elapsed;
-  const breathCycle = isSpeaking ? 3.2 : 4.1 - Math.max(0, arousal) * 0.55;
-  const chestBreath = input.killActive ? 0 : humanBreathCurve(t, breathCycle);
-  const headBreath = input.killActive ? 0 : humanBreathCurve(t - 0.28, breathCycle);
-  const energyScale = 1 + Math.max(0, arousal) * 0.3 + (isSpeaking ? 0.18 : 0);
+  const breathCycle = 4.1 - Math.max(0, arousal) * 0.45 - state.speechPresence * 0.45;
+  if (!input.killActive) {
+    state.breathPhase = (state.breathPhase + dt / breathCycle) % 1;
+  }
+  const chestBreath = input.killActive ? 0 : humanBreathCurvePhase(state.breathPhase);
+  const headBreath = input.killActive
+    ? 0
+    : humanBreathCurvePhase(state.breathPhase - 0.28 / breathCycle);
+  const energyScale = 1 + Math.max(0, arousal) * 0.25 + state.speechPresence * 0.10;
 
   // Subtle multi-harmonic organic drift so idle feels calm & alive, never frozen or twitchy
   const microRoll = input.killActive ? 0 : Math.sin(t * 0.52) * 0.85 + Math.sin(t * 0.23) * 0.45;
@@ -221,7 +262,7 @@ export function stepRig25D(
 
   const blushAlpha = input.killActive
     ? 0
-    : clamp((pleasure - 0.15) * 0.55 + (isSpeaking ? 0.08 : 0), 0, 0.38);
+    : clamp((pleasure - 0.15) * 0.55 + state.speechPresence * 0.08, 0, 0.38);
 
   return {
     yaw: clamp(state.yaw.value, -1.1, 1.1),
@@ -231,7 +272,7 @@ export function stepRig25D(
     gazeY: clamp(state.gazeY.value, -1.1, 1.1),
     hairLagX: clamp(-state.hairLag.value * 7.5, -10, 10),
     hairLagDeg: clamp(state.hairLag.value * 4.5 + microRoll * 0.4, -6.5, 6.5),
-    bodyRollDeg: clamp(state.roll.value * 1.55 + Math.sin(t * 0.58) * 0.65, -3.2, 3.2),
+    bodyRollDeg: clamp(state.bodyRoll.value * 1.35 + Math.sin(t * 0.48) * 0.55, -3.2, 3.2),
     breathY,
     headBreathY,
     breathScaleX,
