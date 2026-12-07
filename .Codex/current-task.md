@@ -1,4 +1,13 @@
-# Current Task — Natural Anime Mouth Pacing & Anti-Chatter Lip-Sync Smoother — COMPLETE & VERIFIED (2026-12-07 10:24)
+# Current Task — Deterministic Rust osu! Beatmap Engine, Headless Playtest Harness & Studio Controls — COMPLETE & VERIFIED (2026-12-07 17:00)
+
+- **Headless-First osu! Setup (`rust/yuna-world/src/game_engine/`, `rust/yuna-transport/`, `web-studio/`)**:
+  - Implemented `.osu` v12–v14 beatmap parser + `512x384` viewport transform ([osu_beatmap.rs](../rust/yuna-world/src/game_engine/osu_beatmap.rs)), headless `MockOsuActuator` + viewport-clamped `Win32OsuActuator` ([osu_actuator.rs](../rust/yuna-world/src/game_engine/osu_actuator.rs)), and `HeadlessOsuRunner` ([osu_player.rs](../rust/yuna-world/src/game_engine/osu_player.rs)) verifying cursor trajectories, alternating `Z`/`X` hits, safety guard faults, and `GameEventSummarizer` brain prompts without launching osu! or emitting OS input.
+  - Added `OsuSessionService` ([osu_service.rs](../rust/yuna-transport/src/osu_service.rs)), authenticated endpoints (`GET /api/game/osu/status`, `POST /api/game/osu/{beatmap/load,simulate,stop}`, enhanced `/arm`), `hybrid_brain.rs` integration coverage (`16/16`), and the PRISMA Studio **osu! Gameplay Setup & Headless Test** panel in [NeuroTelemetryView.tsx](../web-studio/src/views/NeuroTelemetryView.tsx).
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --workspace` (`210` passed, `0` failed, `5` ignored), `web-studio` (`20/20` Vitest + `vite build`), release `yuna-transport.exe` + headless Chrome Playwright E2E ([studio_osu_headless.png](../web-studio/screenshots/studio_osu_headless.png), `100.0%`, `0` OS input, `0` console errors).
+
+---
+
+# Previous Task — Natural Anime Mouth Pacing & Anti-Chatter Lip-Sync Smoother — COMPLETE & VERIFIED (2026-12-07 10:24)
 
 - **Anti-Chatter Lip-Sync ([lipSync.ts](../web-studio/src/utils/lipSync.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [lipSync.test.ts](../web-studio/src/utils/lipSync.test.ts))**: Added asymmetric RMS smoothing (`0.045s / 0.095s`), hysteresis bands, `85ms` minimum mouth-shape hold (`<= 12` shapes/sec), and Vietnamese syllable-paced cadence (`~200–240ms/syllable`).
 - **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`19/19` passed), `vite build` clean (`dist/`), and live Chrome CDP SSE check ([stage_smooth_speech.png](../web-studio/screenshots/stage_smooth_speech.png), `talk_open`, `0` errors).

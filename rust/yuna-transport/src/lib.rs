@@ -16,6 +16,7 @@ pub mod local_inference;
 pub mod local_provider;
 pub mod mind_routes;
 pub mod neuro_routes;
+pub mod osu_service;
 mod protocol;
 mod provider_routing;
 pub mod resource_manager;
@@ -141,6 +142,7 @@ pub struct Transport {
     pub(crate) stage_window: Arc<stage_window::StageWindowManager>,
     pub(crate) mind: Arc<mind_routes::MindHub>,
     pub(crate) neuro: Arc<neuro_routes::NeuroHub>,
+    pub(crate) osu_service: Arc<osu_service::OsuSessionService>,
     slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
     started: Instant,
@@ -175,6 +177,7 @@ impl Transport {
                 yuna_agent::autonomy_dial::AutonomyLevel::L1,
             )),
             neuro: Arc::new(neuro_routes::NeuroHub::new()),
+            osu_service: Arc::new(osu_service::OsuSessionService::new()),
             shutdown: CancellationToken::new(),
         }
     }
@@ -534,6 +537,15 @@ impl Transport {
                 "/api/game/osu/arm",
                 post(hybrid_routes::arm_osu_controller),
             )
+            .route(
+                "/api/game/osu/beatmap/load",
+                post(hybrid_routes::post_osu_load_beatmap),
+            )
+            .route(
+                "/api/game/osu/simulate",
+                post(hybrid_routes::post_osu_simulate),
+            )
+            .route("/api/game/osu/stop", post(hybrid_routes::post_osu_stop))
             .route(
                 "/api/voice/barge-in",
                 post(hybrid_routes::post_voice_barge_in),

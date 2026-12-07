@@ -388,3 +388,93 @@ export interface StageWindowStatus {
   always_on_top: boolean;
   pid: number | null;
 }
+
+export interface OsuWindowState {
+  hwnd: number;
+  pid: number;
+  viewport: [number, number, number, number];
+  focused: boolean;
+  valid: boolean;
+}
+
+export interface OsuBeatmapSummary {
+  title: string;
+  artist: string;
+  creator: string;
+  version: string;
+  mode: number;
+  total_objects: number;
+  circles: number;
+  sliders: number;
+  spinners: number;
+  duration_ms: number;
+  cs: number;
+  ar: number;
+  od: number;
+  hp: number;
+}
+
+export interface OsuSafetyAudit {
+  disarmed_by_default: boolean;
+  kill_switch_checked: boolean;
+  window_focus_checked: boolean;
+  viewport_bound_checked: boolean;
+  cursor_within_viewport: boolean;
+  keys_released_on_exit: boolean;
+  zero_real_os_input: boolean;
+}
+
+export interface OsuSimulationReport {
+  beatmap: OsuBeatmapSummary;
+  completed: boolean;
+  aborted_reason: string | null;
+  hits_300: number;
+  hits_100: number;
+  hits_50: number;
+  misses: number;
+  max_combo: number;
+  final_combo: number;
+  score: number;
+  accuracy_pct: number;
+  cursor_moves: number;
+  key_presses: number;
+  key_releases: number;
+  simulated_duration_ms: number;
+  safety_audit: OsuSafetyAudit;
+  brain_prompts: string[];
+}
+
+export interface OsuStatusResponse {
+  armed: boolean;
+  kill_switch: boolean;
+  bound_window: {
+    hwnd: number;
+    pid: number;
+    viewport: [number, number, number, number];
+  } | null;
+  live_window: OsuWindowState;
+  mode: 'idle' | 'headless_ready' | 'armed_live' | 'stopped';
+  osu_install_detected: boolean;
+  osu_install_path: string | null;
+  guest_offline_confirmed: boolean;
+  loaded_source: string | null;
+  loaded_beatmap: OsuBeatmapSummary | null;
+  last_simulation: OsuSimulationReport | null;
+  recent_brain_events: string[];
+}
+
+export interface OsuLoadBeatmapRequest {
+  source?: 'demo';
+  content?: string;
+  path?: string;
+  label?: string;
+}
+
+export interface OsuSimulateRequest {
+  aim_jitter_px?: number;
+  timing_offset_ms?: number;
+  inject_fault?: 'none' | 'unfocus' | 'kill_switch' | 'stale_frame' | 'emergency_stop';
+  fault_at_ms?: number;
+  use_demo_if_empty?: boolean;
+  record_to_memory?: boolean;
+}

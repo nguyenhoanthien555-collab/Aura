@@ -18,6 +18,7 @@ use yuna_world::game_engine::osu_state::{OsuGameplayState, OsuWindowState, Win32
 use crate::{
     Transport,
     local_inference::{LocalLlmError, LocalLlmState, LocalLlmStatus},
+    osu_service::{OsuLoadBeatmapRequest, OsuSimulateRequest},
     stage_window::StageLaunchRequest,
     unauthorized,
 };
@@ -382,16 +383,27 @@ pub(crate) async fn get_osu_status(
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
-    let Some(cm) = &state.conversation_manager else {
-        return conversation_unavailable_response();
-    };
     let live_window = Win32OsuWindowReader::new().query_window();
-    let mut status = cm.osu_status_json().await;
+    let mut status = if let Some(cm) = &state.conversation_manager {
+        cm.osu_status_json().await
+    } else {
+        json!({
+            "armed": false,
+            "kill_switch": false,
+            "bound_window": null,
+        })
+    };
+    let service_snapshot = state.osu_service.status_snapshot().await;
     if let Some(obj) = status.as_object_mut() {
         obj.insert(
             "live_window".to_owned(),
             serde_json::to_value(live_window).unwrap_or(Value::Null),
         );
+        if let Some(svc_obj) = service_snapshot.as_object() {
+            for (k, v) in svc_obj {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
     }
     Json(status).into_response()
 }
@@ -401,6 +413,7 @@ pub(crate) struct OsuArmRequest {
     #[serde(default)]
     armed: bool,
     window: Option<OsuWindowState>,
+    guest_offline_confirmed: Option<bool>,
     approval_id: Option<String>,
     approval_fingerprint: Option<String>,
 }
@@ -413,6 +426,9 @@ pub(crate) async fn arm_osu_controller(
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
+    if let Some(confirmed) = body.guest_offline_confirmed {
+        state.osu_service.set_guest_offline_confirmed(confirmed).await;
+    }
     let Some(cm) = &state.conversation_manager else {
         return conversation_unavailable_response();
     };
@@ -420,6 +436,7 @@ pub(crate) async fn arm_osu_controller(
     if !body.armed {
         let mut ctrl = cm.osu_controller().lock().await;
         let _ = ctrl.disarm();
+        state.osu_service.mark_armed_live(false).await;
         return Json(json!({ "ok": true, "armed": false })).into_response();
     }
 
@@ -459,12 +476,15 @@ pub(crate) async fn arm_osu_controller(
         .unwrap_or_else(|| Win32OsuWindowReader::new().query_window());
     let mut ctrl = cm.osu_controller().lock().await;
     match ctrl.arm(&window) {
-        Ok(()) => Json(json!({
-            "ok": true,
-            "armed": ctrl.is_armed(),
-            "bound_window": ctrl.guard().bound_window,
-        }))
-        .into_response(),
+        Ok(()) => {
+            state.osu_service.mark_armed_live(ctrl.is_armed()).await;
+            Json(json!({
+                "ok": true,
+                "armed": ctrl.is_armed(),
+                "bound_window": ctrl.guard().bound_window,
+            }))
+            .into_response()
+        }
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
@@ -475,6 +495,96 @@ pub(crate) async fn arm_osu_controller(
         )
             .into_response(),
     }
+}
+
+pub(crate) async fn post_osu_load_beatmap(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<OsuLoadBeatmapRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+
+    let result = if body.source.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("demo")) {
+        state.osu_service.load_demo_beatmap().await
+    } else if let Some(content) = body.content.as_deref() {
+        state
+            .osu_service
+            .load_beatmap_content(content, body.label)
+            .await
+    } else if let Some(path) = body.path.as_deref() {
+        state.osu_service.load_beatmap_path(path).await
+    } else {
+        state.osu_service.load_demo_beatmap().await
+    };
+
+    match result {
+        Ok(beatmap) => Json(json!({ "ok": true, "beatmap": beatmap })).into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_simulate(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    body: Option<Json<OsuSimulateRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state.osu_service.run_headless_simulation(&req).await {
+        Ok(report) => {
+            if req.record_to_memory.unwrap_or(false)
+                && let Some(cm) = &state.conversation_manager
+            {
+                let summary = format!(
+                    "osu! headless simulation on \"{} - {} [{}]\": acc {:.1}%, max combo {}x, misses {}",
+                    report.beatmap.artist,
+                    report.beatmap.title,
+                    report.beatmap.version,
+                    report.accuracy_pct,
+                    report.max_combo,
+                    report.misses
+                );
+                let _ = cm
+                    .memory()
+                    .remember_episode(&summary, &["osu", "headless_test"], 0.5)
+                    .await;
+            }
+            Json(json!({ "ok": true, "report": report })).into_response()
+        }
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_stop(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    if let Some(cm) = &state.conversation_manager {
+        let mut ctrl = cm.osu_controller().lock().await;
+        let _ = ctrl.disarm();
+    }
+    state.osu_service.stop().await;
+    Json(json!({
+        "ok": true,
+        "armed": false,
+        "mode": "stopped",
+    }))
+    .into_response()
 }
 
 pub(crate) async fn post_voice_barge_in(

@@ -1,3 +1,7 @@
+## 2026-12-07 17:00 — Deterministic Rust osu! Beatmap Engine, Headless Playtest & Studio Controls
+
+- **osu! Gameplay Architecture (`rust/yuna-world/src/game_engine/`, `rust/yuna-transport/`, `web-studio/`)**: Pure-Rust `.osu` parser (`osu_beatmap.rs`), `OsuActuatorBackend` (`MockOsuActuator` + viewport-clamped `Win32OsuActuator`), `HeadlessOsuRunner` (`osu_player.rs`) with zero-OS-input fault-injection verification, `OsuSessionService` (`osu_service.rs`) + `/api/game/osu/{status,beatmap/load,simulate,stop,arm}` (`hybrid_routes.rs`), and Studio UI (`NeuroTelemetryView.tsx`) verified via `210` Rust tests (`0` Clippy warnings), `20/20` Vitest, and headless Chrome Playwright E2E (`studio_osu_headless.png`, `0` errors).
+
 ## 2026-12-07 10:24 — Natural Anime Mouth Pacing & Anti-Chatter Lip-Sync
 
 - `Yuna2DAvatar` (`lipSync.ts`) filters RMS lip-sync with asymmetric smoothing, hysteresis thresholds, and an `85ms` minimum shape-hold (`<= 12` transitions/sec) paired with syllable-level fallback cadence (`19/19` Vitest + live SSE CDP verified).

@@ -907,3 +907,112 @@ async fn on_demand_local_llm_lifecycle_budget_lease_idle_and_vram_verification()
     assert_eq!(router.audit_len(), 0);
     assert_eq!(LocalLlmState::Unloaded, LocalLlmState::Unloaded);
 }
+
+#[tokio::test]
+async fn osu_headless_beatmap_simulation_fault_abort_and_stop_lifecycle() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    let (transport, acp, _cm, memory) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app = transport.router();
+
+    // 1. Unauthenticated access must fail closed.
+    for (method, path, payload) in [
+        (Method::POST, "/api/game/osu/beatmap/load", Some(json!({ "source": "demo" }))),
+        (Method::POST, "/api/game/osu/simulate", Some(json!({ "inject_fault": "none" }))),
+        (Method::POST, "/api/game/osu/stop", None),
+    ] {
+        let (st, _) = send_json(&app, method, path, None, payload).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+
+    // 2. Load built-in demo beatmap cleanly.
+    let (status, load_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/beatmap/load",
+        Some("hybrid-secret"),
+        Some(json!({ "source": "demo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(load_resp["ok"], true);
+    assert_eq!(load_resp["beatmap"]["total_objects"], 18);
+    assert_eq!(load_resp["beatmap"]["circles"], 15);
+    assert_eq!(load_resp["beatmap"]["sliders"], 2);
+    assert_eq!(load_resp["beatmap"]["spinners"], 1);
+
+    // 3. Run full deterministic headless simulation (zero real OS input).
+    let (status, sim_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/simulate",
+        Some("hybrid-secret"),
+        Some(json!({ "inject_fault": "none", "record_to_memory": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sim_resp["ok"], true);
+    let report = &sim_resp["report"];
+    assert_eq!(report["completed"], true);
+    assert_eq!(report["misses"], 0);
+    assert!(report["accuracy_pct"].as_f64().unwrap_or(0.0) >= 99.0);
+    assert_eq!(report["max_combo"], 18);
+    assert_eq!(report["safety_audit"]["zero_real_os_input"], true);
+    assert_eq!(report["safety_audit"]["keys_released_on_exit"], true);
+    assert_eq!(report["safety_audit"]["cursor_within_viewport"], true);
+    assert!(report["brain_prompts"].as_array().is_some_and(|p| !p.is_empty()));
+
+    // Episode recorded in SQLite episodic memory when requested.
+    let (status, stats_resp) = send_json(
+        &app,
+        Method::GET,
+        "/api/memory/hybrid-stats",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        stats_resp["stats"]["episodes"].as_u64().unwrap_or(0) >= 1,
+        "expected >= 1 episodic memory from record_to_memory simulation"
+    );
+
+    // 4. Inject unfocus fault -> aborts immediately and releases all keys.
+    let (status, fault_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/simulate",
+        Some("hybrid-secret"),
+        Some(json!({ "inject_fault": "unfocus", "fault_at_ms": 2000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fault_resp["report"]["completed"], false);
+    assert!(fault_resp["report"]["aborted_reason"].as_str().is_some());
+    assert_eq!(fault_resp["report"]["safety_audit"]["keys_released_on_exit"], true);
+
+    // 5. Status reports loaded beatmap + last simulation + recent brain events, while still disarmed.
+    let (status, osu_status) =
+        send_json(&app, Method::GET, "/api/game/osu/status", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(osu_status["armed"], false);
+    assert_eq!(osu_status["mode"], "headless_ready");
+    assert_eq!(osu_status["loaded_beatmap"]["title"], "Rhythm Calibration");
+    assert!(osu_status["last_simulation"].is_object());
+
+    // 6. Stop sets mode to stopped and keeps input disarmed.
+    let (status, stop_resp) =
+        send_json(&app, Method::POST, "/api/game/osu/stop", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stop_resp["ok"], true);
+    assert_eq!(stop_resp["armed"], false);
+    assert_eq!(stop_resp["mode"], "stopped");
+
+    acp.shutdown().await.expect("shutdown acp");
+    memory.close().await;
+}

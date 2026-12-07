@@ -1,9 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Cpu, Gamepad2, Play, Radio, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  Cpu,
+  Gamepad2,
+  Music2,
+  Play,
+  Radio,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+} from 'lucide-react';
 import { ApiError, yunaApi } from '../api/client';
 import type {
   HealthResponse,
   NeuroHubSnapshot,
+  OsuSimulateRequest,
+  OsuSimulationReport,
+  OsuStatusResponse,
   ReadyResponse,
   RuntimeResponse,
 } from '../types/yuna';
@@ -17,6 +30,13 @@ export function NeuroTelemetryView({ token }: NeuroTelemetryViewProps) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [ready, setReady] = useState<ReadyResponse | null>(null);
   const [runtime, setRuntime] = useState<RuntimeResponse | null>(null);
+  const [osuStatus, setOsuStatus] = useState<OsuStatusResponse | null>(null);
+  const [osuReport, setOsuReport] = useState<OsuSimulationReport | null>(null);
+  const [osuFault, setOsuFault] = useState<NonNullable<OsuSimulateRequest['inject_fault']>>('none');
+  const [beatmapPath, setBeatmapPath] = useState('');
+  const [showPathLoader, setShowPathLoader] = useState(false);
+  const [osuBusy, setOsuBusy] = useState(false);
+  const [osuNotice, setOsuNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [actionName, setActionName] = useState('');
   const [argsJson, setArgsJson] = useState('{}');
@@ -27,14 +47,21 @@ export function NeuroTelemetryView({ token }: NeuroTelemetryViewProps) {
   const loadAll = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [n, h, rt] = await Promise.all([
+      const [n, h, rt, osu] = await Promise.all([
         yunaApi.getNeuroStatus(token).catch(() => null),
         yunaApi.getHealth(token).catch(() => null),
         yunaApi.getRuntime(token).catch(() => null),
+        yunaApi.getOsuStatus(token).catch(() => null),
       ]);
       setNeuro(n);
       setHealth(h);
       setRuntime(rt);
+      if (osu) {
+        setOsuStatus(osu);
+        if (osu.last_simulation) {
+          setOsuReport(osu.last_simulation);
+        }
+      }
       if (n && n.registered_actions.length > 0 && !actionName) {
         setActionName(n.registered_actions[0].name);
       }
@@ -54,6 +81,96 @@ export function NeuroTelemetryView({ token }: NeuroTelemetryViewProps) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleLoadDemoBeatmap = async () => {
+    setOsuBusy(true);
+    setOsuNotice(null);
+    try {
+      const res = await yunaApi.loadOsuBeatmap({ source: 'demo' }, token);
+      setOsuNotice({
+        ok: true,
+        text: `Loaded "${res.beatmap.artist} - ${res.beatmap.title} [${res.beatmap.version}]" (${res.beatmap.total_objects} objects)`,
+      });
+      await loadAll();
+    } catch (err) {
+      setOsuNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to load demo beatmap',
+      });
+    } finally {
+      setOsuBusy(false);
+    }
+  };
+
+  const handleLoadPathBeatmap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!beatmapPath.trim()) return;
+    setOsuBusy(true);
+    setOsuNotice(null);
+    try {
+      const res = await yunaApi.loadOsuBeatmap({ path: beatmapPath.trim() }, token);
+      setOsuNotice({
+        ok: true,
+        text: `Parsed .osu file: ${res.beatmap.title} (${res.beatmap.circles} circles, ${res.beatmap.sliders} sliders, ${res.beatmap.spinners} spinners)`,
+      });
+      setShowPathLoader(false);
+      await loadAll();
+    } catch (err) {
+      setOsuNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to parse .osu file path',
+      });
+    } finally {
+      setOsuBusy(false);
+    }
+  };
+
+  const handleRunHeadlessTest = async () => {
+    setOsuBusy(true);
+    setOsuNotice(null);
+    try {
+      const res = await yunaApi.runOsuSimulation(
+        {
+          inject_fault: osuFault,
+          fault_at_ms: 2000,
+          use_demo_if_empty: true,
+        },
+        token,
+      );
+      setOsuReport(res.report);
+      setOsuNotice({
+        ok: true,
+        text: res.report.completed
+          ? `Headless playtest passed (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x max combo · 0 real OS input)`
+          : `Safety guard aborted simulation as expected: ${res.report.aborted_reason ?? 'guard triggered'}`,
+      });
+      await loadAll();
+    } catch (err) {
+      setOsuNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Headless playtest failed',
+      });
+    } finally {
+      setOsuBusy(false);
+    }
+  };
+
+  const handleStopOsu = async () => {
+    setOsuBusy(true);
+    setOsuNotice(null);
+    try {
+      await yunaApi.stopOsuSession(token);
+      setOsuNotice({ ok: true, text: 'osu! controller disarmed & all keys released.' });
+      await loadAll();
+    } catch (err) {
+      setOsuNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to disarm osu! session',
+      });
+    } finally {
+      setOsuBusy(false);
+    }
+  };
 
   const handleDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -356,6 +473,253 @@ export function NeuroTelemetryView({ token }: NeuroTelemetryViewProps) {
               </div>
             </div>
           )}
+        </div>
+      </section>
+
+      {/* Bottom Full-Width: osu! Deterministic Rust Engine & Headless Test Harness */}
+      <section
+        className="panel"
+        aria-label="osu! Engine and Headless Test"
+        style={{ gridColumn: '1 / -1' }}
+      >
+        <div className="panel-header">
+          <div className="panel-title-group">
+            <span className="kicker">DETERMINISTIC RUST OSU! ENGINE · HEADLESS VERIFICATION</span>
+            <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Music2 size={17} color="#9CE2C1" />
+              osu! Gameplay Setup &amp; Headless Test
+            </h2>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className={`tag ${osuStatus?.osu_install_detected ? 'mint' : 'amber'}`}>
+              {osuStatus?.osu_install_detected ? 'osu!lazer Installed' : 'osu! Not Found'}
+            </span>
+            <span className={`tag ${osuStatus?.live_window?.focused ? 'violet' : ''}`}>
+              Window: {osuStatus?.live_window?.valid ? (osuStatus.live_window.focused ? 'Focused' : 'Detected') : 'Standby'}
+            </span>
+            <span className={`tag ${osuStatus?.armed ? 'sakura' : 'mint'}`}>
+              <ShieldCheck size={11} />
+              {osuStatus?.armed ? 'ARMED LIVE' : 'DISARMED (SAFE)'}
+            </span>
+          </div>
+        </div>
+
+        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Beatmap Summary + Headless Action Bar */}
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '12px 14px',
+              borderRadius: 12,
+              border: '1px solid var(--border-hairline)',
+              background: 'var(--bg-sunken)',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 240 }}>
+              <span className="kicker">LOADED BEATMAP</span>
+              {osuStatus?.loaded_beatmap ? (
+                <>
+                  <strong style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>
+                    {osuStatus.loaded_beatmap.artist} - {osuStatus.loaded_beatmap.title} [
+                    {osuStatus.loaded_beatmap.version}]
+                  </strong>
+                  <div className="thought-tags">
+                    <span className="tag violet">
+                      {osuStatus.loaded_beatmap.circles} Circles · {osuStatus.loaded_beatmap.sliders}{' '}
+                      Sliders · {osuStatus.loaded_beatmap.spinners} Spinner
+                    </span>
+                    <span className="tag">
+                      CS {osuStatus.loaded_beatmap.cs} · AR {osuStatus.loaded_beatmap.ar} · OD{' '}
+                      {osuStatus.loaded_beatmap.od}
+                    </span>
+                    <span className="tag sky">
+                      {(osuStatus.loaded_beatmap.duration_ms / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  No beatmap loaded yet (clicking Run Headless Playtest auto-loads the built-in calibration map).
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => void handleLoadDemoBeatmap()}
+                disabled={osuBusy}
+              >
+                Load Demo Beatmap
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setShowPathLoader((prev) => !prev)}
+                disabled={osuBusy}
+              >
+                {showPathLoader ? 'Hide .osu Path' : 'Load .osu Path'}
+              </button>
+              <select
+                className="field-select"
+                aria-label="Headless fault injection mode"
+                style={{ width: 'auto', minWidth: 190 }}
+                value={osuFault}
+                onChange={(e) =>
+                  setOsuFault(
+                    e.target.value as NonNullable<OsuSimulateRequest['inject_fault']>,
+                  )
+                }
+              >
+                <option value="none">Headless: Clean Full Run</option>
+                <option value="unfocus">Fault Test: Window Unfocus</option>
+                <option value="kill_switch">Fault Test: Kill-Switch</option>
+                <option value="stale_frame">Fault Test: Stale Frame (&gt;30ms)</option>
+                <option value="emergency_stop">Fault Test: Emergency F9/Esc</option>
+              </select>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void handleRunHeadlessTest()}
+                disabled={osuBusy}
+              >
+                <Play size={14} />
+                {osuBusy ? 'Running...' : 'Run Headless Playtest'}
+              </button>
+              <button
+                type="button"
+                className="icon-btn barge-in-btn"
+                onClick={() => void handleStopOsu()}
+                disabled={osuBusy}
+              >
+                <Square size={12} />
+                Disarm / Stop
+              </button>
+            </div>
+          </div>
+
+          {showPathLoader && (
+            <form
+              onSubmit={handleLoadPathBeatmap}
+              style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+            >
+              <input
+                type="text"
+                className="field-input mono"
+                placeholder="Path to a local .osu beatmap file (e.g., D:/osu-songs/map.osu)"
+                value={beatmapPath}
+                onChange={(e) => setBeatmapPath(e.target.value)}
+                aria-label="Local .osu file path"
+              />
+              <button
+                type="submit"
+                className="btn-secondary"
+                disabled={osuBusy || !beatmapPath.trim()}
+              >
+                Parse .osu
+              </button>
+            </form>
+          )}
+
+          {osuNotice && (
+            <div className={`alert-inline ${osuNotice.ok ? 'mint' : ''}`}>{osuNotice.text}</div>
+          )}
+
+          {osuReport && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="gauge-group-title">Headless Playtest Telemetry</div>
+                <div className="telemetry-kv">
+                  <div className="kv-cell">
+                    <span className="flag-label">Accuracy / Status</span>
+                    <span className="flag-val">
+                      {osuReport.accuracy_pct.toFixed(1)}% ·{' '}
+                      {osuReport.completed ? 'COMPLETED' : 'SAFE ABORT'}
+                    </span>
+                  </div>
+                  <div className="kv-cell">
+                    <span className="flag-label">Max Combo / Score</span>
+                    <span className="flag-val">
+                      {osuReport.max_combo}x · {osuReport.score.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="kv-cell">
+                    <span className="flag-label">Judgements (300/100/50/X)</span>
+                    <span className="flag-val">
+                      {osuReport.hits_300} / {osuReport.hits_100} / {osuReport.hits_50} /{' '}
+                      {osuReport.misses}
+                    </span>
+                  </div>
+                  <div className="kv-cell">
+                    <span className="flag-label">Cursor / Z-X Events</span>
+                    <span className="flag-val">
+                      {osuReport.cursor_moves} moves · {osuReport.key_presses}/
+                      {osuReport.key_releases} keys
+                    </span>
+                  </div>
+                </div>
+                <div className="thought-tags">
+                  <span className={`tag ${osuReport.safety_audit.zero_real_os_input ? 'mint' : 'amber'}`}>
+                    Zero Real OS Input: {osuReport.safety_audit.zero_real_os_input ? 'OK' : 'FAIL'}
+                  </span>
+                  <span className={`tag ${osuReport.safety_audit.cursor_within_viewport ? 'mint' : 'amber'}`}>
+                    Viewport Clamped: {osuReport.safety_audit.cursor_within_viewport ? 'OK' : 'FAIL'}
+                  </span>
+                  <span className={`tag ${osuReport.safety_audit.keys_released_on_exit ? 'mint' : 'amber'}`}>
+                    Keys Released: {osuReport.safety_audit.keys_released_on_exit ? 'OK' : 'FAIL'}
+                  </span>
+                  <span className={`tag ${osuReport.safety_audit.disarmed_by_default ? 'mint' : 'amber'}`}>
+                    Disarmed Default: {osuReport.safety_audit.disarmed_by_default ? 'OK' : 'FAIL'}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="gauge-group-title">
+                  Summarized Events &rarr; Yuna Cloud Brain ({osuReport.brain_prompts.length})
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    maxHeight: 168,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {osuReport.brain_prompts.map((prompt, idx) => (
+                    <div
+                      key={`${idx}-${prompt.slice(0, 24)}`}
+                      className="mono"
+                      style={{
+                        fontSize: 11.5,
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        background: 'var(--bg-sunken)',
+                        border: '1px solid var(--border-hairline)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {prompt}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="stage-guide-note">
+            <strong>Live Play Safety Note:</strong> Detected{' '}
+            <code>{osuStatus?.osu_install_path ?? 'osu!lazer'}</code>. When ready for live play,
+            open osu! in <strong>Guest / Offline</strong> mode only — pressing{' '}
+            <code>F9</code>, <code>Esc</code>, or <code>Ctrl+Shift+Y</code> immediately disarms
+            Yuna and releases Z/X keys.
+          </div>
         </div>
       </section>
     </div>

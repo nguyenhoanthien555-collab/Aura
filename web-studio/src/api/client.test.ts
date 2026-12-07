@@ -227,4 +227,106 @@ describe('YUNA Web Studio API client', () => {
     expect(closed.running).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it('loads beatmaps, runs headless osu! simulation, reads status, and stops safely', async () => {
+    const sampleBeatmap = {
+      title: 'Rhythm Calibration',
+      artist: 'Yuna Demo',
+      creator: 'Yuna',
+      version: 'Headless Test',
+      mode: 0,
+      total_objects: 18,
+      circles: 15,
+      sliders: 2,
+      spinners: 1,
+      duration_ms: 6320,
+      cs: 4,
+      ar: 9,
+      od: 7,
+      hp: 5,
+    };
+    const sampleReport = {
+      beatmap: sampleBeatmap,
+      completed: true,
+      aborted_reason: null,
+      hits_300: 18,
+      hits_100: 0,
+      hits_50: 0,
+      misses: 0,
+      max_combo: 18,
+      final_combo: 18,
+      score: 7995,
+      accuracy_pct: 100,
+      cursor_moves: 180,
+      key_presses: 18,
+      key_releases: 18,
+      simulated_duration_ms: 6320,
+      safety_audit: {
+        disarmed_by_default: true,
+        kill_switch_checked: true,
+        window_focus_checked: true,
+        viewport_bound_checked: true,
+        cursor_within_viewport: true,
+        keys_released_on_exit: true,
+        zero_real_os_input: true,
+      },
+      brain_prompts: ['[osu!] Map started: "Yuna Demo - Rhythm Calibration [Headless Test]"'],
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, beatmap: sampleBeatmap }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, report: sampleReport }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            armed: false,
+            kill_switch: false,
+            bound_window: null,
+            live_window: { hwnd: 0, pid: 0, viewport: [0, 0, 0, 0], focused: false, valid: false },
+            mode: 'headless_ready',
+            osu_install_detected: true,
+            osu_install_path: 'C:/Users/Hoan Thien/AppData/Local/osulazer/osu!.exe',
+            guest_offline_confirmed: false,
+            loaded_source: 'builtin:demo',
+            loaded_beatmap: sampleBeatmap,
+            last_simulation: sampleReport,
+            recent_brain_events: sampleReport.brain_prompts,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, armed: false, mode: 'stopped' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const loaded = await yunaApi.loadOsuBeatmap({ source: 'demo' }, 'osu-tok');
+    expect(loaded.beatmap.total_objects).toBe(18);
+
+    const sim = await yunaApi.runOsuSimulation({ inject_fault: 'none' }, 'osu-tok');
+    expect(sim.report.completed).toBe(true);
+    expect(sim.report.safety_audit.zero_real_os_input).toBe(true);
+
+    const st = await yunaApi.getOsuStatus('osu-tok');
+    expect(st.armed).toBe(false);
+    expect(st.osu_install_detected).toBe(true);
+
+    const stopped = await yunaApi.stopOsuSession('osu-tok');
+    expect(stopped.mode).toBe('stopped');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
 });

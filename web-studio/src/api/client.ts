@@ -15,6 +15,11 @@ import type {
   MindTickResponse,
   NeuroDispatchResponse,
   NeuroHubSnapshot,
+  OsuBeatmapSummary,
+  OsuLoadBeatmapRequest,
+  OsuSimulateRequest,
+  OsuSimulationReport,
+  OsuStatusResponse,
   ReadyResponse,
   RuntimeResponse,
   StageLaunchRequest,
@@ -301,5 +306,43 @@ export const yunaApi = {
 
   closeStageWindow(token?: string): Promise<StageWindowStatus> {
     return requestJson('/api/stage/close', { method: 'POST' }, token);
+  },
+
+  getOsuStatus(token?: string): Promise<OsuStatusResponse> {
+    return requestJson('/api/game/osu/status', { method: 'GET' }, token);
+  },
+
+  loadOsuBeatmap(
+    payload: OsuLoadBeatmapRequest,
+    token?: string,
+  ): Promise<{ ok: boolean; beatmap: OsuBeatmapSummary }> {
+    return requestJson(
+      '/api/game/osu/beatmap/load',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  runOsuSimulation(
+    payload: OsuSimulateRequest = {},
+    token?: string,
+  ): Promise<{ ok: boolean; report: OsuSimulationReport }> {
+    return requestJson(
+      '/api/game/osu/simulate',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    );
+  },
+
+  stopOsuSession(
+    token?: string,
+  ): Promise<{ ok: boolean; armed: boolean; mode: string }> {
+    return requestJson('/api/game/osu/stop', { method: 'POST' }, token);
   },
 };

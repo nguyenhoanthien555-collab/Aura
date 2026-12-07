@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-07 17:00 — Deterministic Rust osu! Beatmap Engine, Headless Playtest Harness & Studio Controls
+
+- **Pure-Rust osu! Engine (`rust/yuna-world/src/game_engine/`)**:
+  - Added [osu_beatmap.rs](../rust/yuna-world/src/game_engine/osu_beatmap.rs): `.osu` v12–v14 parser (circles, Linear/Bezier/Perfect/Catmull sliders with timing-point SV & repeat path evaluation, spinners), `OsuPlayfieldTransform` (`512x384` 4:3 letterboxed viewport mapping clamped to window bounds), and built-in `SAMPLE_DEMO_OSU_V14` calibration beatmap (`18` objects: `15` circles, `2` sliders, `1` spinner; `4` unit tests).
+  - Added [osu_actuator.rs](../rust/yuna-world/src/game_engine/osu_actuator.rs): `OsuActuatorBackend` abstraction with 100% headless `MockOsuActuator` and viewport-clamped `Win32OsuActuator` (`SendInput` absolute mouse + strictly `VK_Z`/`VK_X` + `F9`/`Esc` emergency stop polling; `2` unit tests).
+  - Added [osu_player.rs](../rust/yuna-world/src/game_engine/osu_player.rs) & updated [mod.rs](../rust/yuna-world/src/game_engine/mod.rs): deterministic `HeadlessOsuRunner` using minimum-jerk cursor interpolation, `OsuTimingPlanner::plan_note` alternating `Z`/`X` actuation, `OsuInputGuard` fault injection (`UnfocusAtMs`, `KillSwitchAtMs`, `StaleFrameAtMs`, `EmergencyStopAtMs`), `OsuSafetyAudit`, and rate-limited `GameEventSummarizer` brain event output (`3` unit tests).
+- **Transport osu! Session Service & Headless API (`rust/yuna-transport/`)**:
+  - Added [osu_service.rs](../rust/yuna-transport/src/osu_service.rs) and wired `OsuSessionService` into [lib.rs](../rust/yuna-transport/src/lib.rs) and [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs) (`GET /api/game/osu/status`, `POST /api/game/osu/beatmap/load`, `POST /api/game/osu/simulate`, `POST /api/game/osu/stop`, enhanced `POST /api/game/osu/arm` with `guest_offline_confirmed`), keeping `#![forbid(unsafe_code)]` intact.
+  - Added `osu_headless_beatmap_simulation_fault_abort_and_stop_lifecycle` integration test in [hybrid_brain.rs](../rust/yuna-transport/tests/hybrid_brain.rs) (`16/16` passing).
+- **PRISMA Studio osu! Headless Panel (`web-studio/`)**:
+  - Updated [yuna.ts](../web-studio/src/types/yuna.ts), [client.ts](../web-studio/src/api/client.ts), [client.test.ts](../web-studio/src/api/client.test.ts), and [NeuroTelemetryView.tsx](../web-studio/src/views/NeuroTelemetryView.tsx) with the **osu! Gameplay Setup & Headless Test** panel (`osu!lazer` install detection, disarmed-by-default badge, demo/`.osu` loader, fault injection selector, 1-click **Run Headless Playtest**, safety audit pills, and summarized brain event viewer).
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace --quiet` (`210` passed, `0` failed, `5` ignored), `pnpm --dir D:\YUNA\web-studio test` (`20/20` passed), `tsc -b && vite build` clean, release `yuna-transport.exe` + Chrome Playwright E2E headless verification (`100.0%` acc, `18x` max combo, `410` moves, `18/18` keys, `0` real OS input, unfocus fault safe abort, `0` browser console errors, [studio_osu_headless.png](../web-studio/screenshots/studio_osu_headless.png)).
+
 ## 2026-12-07 10:24 — Natural Anime Mouth Pacing & Anti-Chatter Lip-Sync Smoother
 
 - **Lip-Sync Smoother & Syllable Cadence ([lipSync.ts](../web-studio/src/utils/lipSync.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [lipSync.test.ts](../web-studio/src/utils/lipSync.test.ts))**:
