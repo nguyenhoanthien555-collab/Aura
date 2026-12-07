@@ -1,3 +1,7 @@
+## 2026-12-07 10:24 — Natural Anime Mouth Pacing & Anti-Chatter Lip-Sync
+
+- `Yuna2DAvatar` (`lipSync.ts`) filters RMS lip-sync with asymmetric smoothing, hysteresis thresholds, and an `85ms` minimum shape-hold (`<= 12` transitions/sec) paired with syllable-level fallback cadence (`19/19` Vitest + live SSE CDP verified).
+
 ## 2026-12-07 10:14 — Smooth Phase-Accumulated 2.5D Speech & Breathing Physics
 
 - `Yuna2DAvatar` (`rig25d.ts`) uses continuous `breathPhase` integration, low-pass `speechPresence`/`smoothedRms`, and a dedicated grounded `bodyRoll` spring so speech never causes vertical torso jumps or jitter (`18/18` Vitest + live SSE CDP verified).

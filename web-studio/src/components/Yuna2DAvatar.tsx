@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   type SpriteKey,
   buildSpeechCadenceFrames,
+  createInitialMouthSmootherState,
   sanitizeLipSyncEnvelope,
-  selectAvatarSprite,
+  selectSpriteFromMouthLevel,
+  stepMouthSmoother,
 } from '../utils/lipSync';
 import {
   type Rig25DTargets,
@@ -218,6 +220,7 @@ export function Yuna2DAvatar({
     if (!headCtx || !eyeCtx) return;
 
     const rigState = createInitialRig25DState();
+    const mouthState = createInitialMouthSmootherState();
     let rafId = 0;
     let lastTime = performance.now();
     let lastRendered = 0;
@@ -309,7 +312,14 @@ export function Yuna2DAvatar({
         }
       }
 
-      const nextSprite = selectAvatarSprite(activeRms, blinking, cur.killActive);
+      const mouthLevel = stepMouthSmoother(
+        mouthState,
+        activeRms,
+        dt,
+        cur.killActive,
+        typeof ov?.mouthRms === 'number',
+      );
+      const nextSprite = selectSpriteFromMouthLevel(mouthLevel, blinking, cur.killActive);
       if (nextSprite !== currentSprite) {
         currentSprite = nextSprite;
         document.documentElement.dataset.avatarSprite = nextSprite;
@@ -348,8 +358,8 @@ export function Yuna2DAvatar({
         drawClippedIris(assets.irisRight, assets.eyeMaskRight, EYE_R, irisDx, irisDy);
       }
 
-      if (!cur.killActive && activeRms >= 0.08) {
-        const mouthImg = activeRms >= 0.24 ? assets.mouthOpen : assets.mouthMid;
+      if (!cur.killActive && mouthLevel > 0) {
+        const mouthImg = mouthLevel === 2 ? assets.mouthOpen : assets.mouthMid;
         const mx = MOUTH_BOX.x + pose.yaw * 2.2;
         const my = MOUTH_BOX.y + pose.pitch * 1.5;
         headCtx.drawImage(mouthImg, mx, my);

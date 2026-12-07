@@ -1,4 +1,11 @@
-# Current Task — 2.5D Rig Smooth Breath Phase & Anti-Jitter Speech Physics — COMPLETE & VERIFIED (2026-12-07 10:14)
+# Current Task — Natural Anime Mouth Pacing & Anti-Chatter Lip-Sync Smoother — COMPLETE & VERIFIED (2026-12-07 10:24)
+
+- **Anti-Chatter Lip-Sync ([lipSync.ts](../web-studio/src/utils/lipSync.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [lipSync.test.ts](../web-studio/src/utils/lipSync.test.ts))**: Added asymmetric RMS smoothing (`0.045s / 0.095s`), hysteresis bands, `85ms` minimum mouth-shape hold (`<= 12` shapes/sec), and Vietnamese syllable-paced cadence (`~200–240ms/syllable`).
+- **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`19/19` passed), `vite build` clean (`dist/`), and live Chrome CDP SSE check ([stage_smooth_speech.png](../web-studio/screenshots/stage_smooth_speech.png), `talk_open`, `0` errors).
+
+---
+
+# Previous Task — 2.5D Rig Smooth Breath Phase & Anti-Jitter Speech Physics — COMPLETE & VERIFIED (2026-12-07 10:14)
 
 - **Physics Smoothness Fix ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts))**: Eliminated speech-time torso snaps & twitchy rocking by integrating `breathPhase` monotonically, filtering `speechPresence`/`smoothedRms` asymmetrically, gentling speech nod/roll, and decoupling `bodyRoll` onto a calm grounded spring.
 - **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`18/18` passed), `vite build` clean (`dist/` updated), and live Chrome CDP transparent stage SSE lip-sync check ([stage_smooth_speech.png](../web-studio/screenshots/stage_smooth_speech.png), `talk_open`, `0` console errors).

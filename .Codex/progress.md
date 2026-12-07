@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-07 10:24 — Natural Anime Mouth Pacing & Anti-Chatter Lip-Sync Smoother
+
+- **Lip-Sync Smoother & Syllable Cadence ([lipSync.ts](../web-studio/src/utils/lipSync.ts), [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [lipSync.test.ts](../web-studio/src/utils/lipSync.test.ts))**:
+  - Added `stepMouthSmoother` (`attackTau = 0.045s`, `releaseTau = 0.095s`), hysteresis thresholds (`open: >= 0.24 / < 0.17`, `mid: >= 0.085 / < 0.05`), and `85ms` minimum shape-hold window (`<= 12` shapes/sec) so noisy 20ms RMS never chatters the mouth.
+  - Upgraded `buildSpeechCadenceFrames` from per-character jitter to natural Vietnamese syllable envelopes (`~200–240ms` per syllable, `OPEN_VOWELS` / `CLOSE_VOWELS` distinction + punctuation pauses).
+- **Verified**: `pnpm --dir D:\YUNA\web-studio test` (`19/19` passed), `tsc -b && vite build` clean, and live Chrome CDP SSE lip-sync verified ([stage_smooth_speech.png](../web-studio/screenshots/stage_smooth_speech.png), `talk_open`, `0` console errors).
+
 ## 2026-12-07 10:14 — 2.5D Rig Smooth Breath Phase & Anti-Jitter Speech Physics
 
 - **Root Cause & Fix ([rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts))**:

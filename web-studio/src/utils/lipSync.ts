@@ -1,4 +1,13 @@
 export type SpriteKey = 'idle' | 'blink' | 'talk_mid' | 'talk_open' | 'blink_talk';
+export type MouthLevel = 0 | 1 | 2;
+
+export interface MouthSmootherState {
+  smoothedRms: number;
+  level: MouthLevel;
+  holdElapsed: number;
+}
+
+const MIN_MOUTH_HOLD_SEC = 0.085;
 
 export interface LipSyncEnvelope {
   frames: number[];
@@ -27,6 +36,90 @@ const CLOSE_VOWELS = new Set([
 export const DEMO_LIP_SYNC_TEXT =
   'Chào mọi người nha! Yuna lên sóng rồi nè, cùng chơi với mình nhé!';
 
+export function createInitialMouthSmootherState(): MouthSmootherState {
+  return {
+    smoothedRms: 0,
+    level: 0,
+    holdElapsed: MIN_MOUTH_HOLD_SEC,
+  };
+}
+
+export function selectSpriteFromMouthLevel(
+  mouthLevel: MouthLevel,
+  blinking: boolean,
+  killActive: boolean,
+): SpriteKey {
+  if (killActive) {
+    return 'blink';
+  }
+  if (blinking) {
+    return mouthLevel > 0 ? 'blink_talk' : 'blink';
+  }
+  if (mouthLevel === 2) return 'talk_open';
+  if (mouthLevel === 1) return 'talk_mid';
+  return 'idle';
+}
+
+/**
+ * Smooths raw 20ms RMS audio envelopes with asymmetric attack/release,
+ * hysteresis thresholds, and an 85ms minimum shape-hold window so anime mouth
+ * movements stay natural (~8-11 shapes/s) instead of chattering every frame.
+ */
+export function stepMouthSmoother(
+  state: MouthSmootherState,
+  rawRms: number,
+  dt: number,
+  killActive: boolean,
+  immediate = false,
+): MouthLevel {
+  const safeRms = Number.isFinite(rawRms) ? Math.max(0, Math.min(1, rawRms)) : 0;
+  const safeDt = Number.isFinite(dt) ? Math.max(0.001, Math.min(0.1, dt)) : 1 / 30;
+
+  if (killActive) {
+    state.smoothedRms = 0;
+    state.level = 0;
+    state.holdElapsed = 0;
+    return 0;
+  }
+
+  if (immediate) {
+    state.smoothedRms = safeRms;
+    state.level = safeRms >= 0.24 ? 2 : safeRms >= 0.08 ? 1 : 0;
+    state.holdElapsed = MIN_MOUTH_HOLD_SEC;
+    return state.level;
+  }
+
+  const tau = safeRms > state.smoothedRms ? 0.045 : 0.095;
+  const alpha = 1 - Math.exp(-safeDt / tau);
+  state.smoothedRms = state.smoothedRms + (safeRms - state.smoothedRms) * alpha;
+  state.holdElapsed += safeDt;
+
+  let desired: MouthLevel = state.level;
+  if (state.level === 2) {
+    if (state.smoothedRms < 0.05) {
+      desired = 0;
+    } else if (state.smoothedRms < 0.17) {
+      desired = 1;
+    }
+  } else if (state.level === 1) {
+    if (state.smoothedRms >= 0.24) {
+      desired = 2;
+    } else if (state.smoothedRms < 0.05) {
+      desired = 0;
+    }
+  } else if (state.smoothedRms >= 0.24) {
+    desired = 2;
+  } else if (state.smoothedRms >= 0.085) {
+    desired = 1;
+  }
+
+  if (desired !== state.level && state.holdElapsed >= MIN_MOUTH_HOLD_SEC) {
+    state.level = desired;
+    state.holdElapsed = 0;
+  }
+  return state.level;
+}
+
 /**
  * Maps a normalized audio RMS amplitude [0..1] + blink + killSwitch state to the
  * exact 2D sprite frame. Keeps mouth closed whenever killActive is true.
@@ -36,17 +129,9 @@ export function selectAvatarSprite(
   blinking: boolean,
   killActive: boolean,
 ): SpriteKey {
-  if (killActive) {
-    return 'blink';
-  }
   const safeRms = Number.isFinite(rms) && rms > 0 ? rms : 0;
-  const mouthLevel = safeRms >= 0.24 ? 2 : safeRms >= 0.08 ? 1 : 0;
-  if (blinking) {
-    return mouthLevel > 0 ? 'blink_talk' : 'blink';
-  }
-  if (mouthLevel === 2) return 'talk_open';
-  if (mouthLevel === 1) return 'talk_mid';
-  return 'idle';
+  const mouthLevel: MouthLevel = safeRms >= 0.24 ? 2 : safeRms >= 0.08 ? 1 : 0;
+  return selectSpriteFromMouthLevel(mouthLevel, blinking, killActive);
 }
 
 /**
@@ -73,9 +158,9 @@ export function sanitizeLipSyncEnvelope(
 }
 
 /**
- * Generates a deterministic vowel/syllable-weighted RMS envelope from spoken text
+ * Generates a deterministic Vietnamese syllable-paced RMS envelope from spoken text
  * when real audio PCM RMS frames are not attached (e.g. text-only mind ticks).
- * Never uses synthetic Math.sin waves; produces natural syllable peaks & punctuation pauses.
+ * Never uses synthetic Math.sin waves; produces ~180-240ms syllable envelopes & punctuation pauses.
  */
 export function buildSpeechCadenceFrames(text: string, frameMs = 20): number[] {
   const cleaned = text.trim().toLowerCase();
@@ -86,27 +171,52 @@ export function buildSpeechCadenceFrames(text: string, frameMs = 20): number[] {
   const pushCount = (out: number[], val: number, baseFrames: number) => {
     const count = Math.max(1, Math.round(baseFrames * scale));
     for (let i = 0; i < count; i += 1) {
+      if (out.length >= 298) break;
       out.push(val);
     }
   };
 
+  const tokens = cleaned.match(/[a-zđà-ỹ0-9]+|[.!?,;:—-]+/g) ?? [];
   const frames: number[] = [];
-  for (const ch of cleaned) {
-    if (frames.length >= 300) break;
-    if (OPEN_VOWELS.has(ch)) {
-      pushCount(frames, 0.32, 2);
-      pushCount(frames, 0.17, 1);
-    } else if (CLOSE_VOWELS.has(ch)) {
-      pushCount(frames, 0.18, 2);
-    } else if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
-      pushCount(frames, 0.0, 6);
-    } else if (ch === ',' || ch === ';' || ch === ':' || ch === '—' || ch === '-') {
-      pushCount(frames, 0.0, 3);
-    } else if (/\s/.test(ch)) {
-      pushCount(frames, 0.03, 1);
-    } else if (/[a-zđ0-9]/.test(ch)) {
-      pushCount(frames, 0.11, 1);
+
+  for (const token of tokens) {
+    if (frames.length >= 298) break;
+    if (/^[.!?…]+$/.test(token)) {
+      pushCount(frames, 0.0, 9);
+      continue;
     }
+    if (/^[,;:—-]+$/.test(token)) {
+      pushCount(frames, 0.0, 5);
+      continue;
+    }
+
+    let hasOpenVowel = false;
+    let hasCloseVowel = false;
+    for (const ch of token) {
+      if (OPEN_VOWELS.has(ch)) {
+        hasOpenVowel = true;
+        break;
+      }
+      if (CLOSE_VOWELS.has(ch)) {
+        hasCloseVowel = true;
+      }
+    }
+
+    // Smooth syllable-level curve (~200-240ms): mid onset -> vowel sustain -> mid release -> brief dip
+    if (hasOpenVowel) {
+      pushCount(frames, 0.14, 2);
+      pushCount(frames, 0.31, 5);
+      pushCount(frames, 0.15, 2);
+    } else if (hasCloseVowel) {
+      pushCount(frames, 0.13, 2);
+      pushCount(frames, 0.20, 4);
+      pushCount(frames, 0.12, 2);
+    } else {
+      pushCount(frames, 0.12, 2);
+      pushCount(frames, 0.16, 3);
+      pushCount(frames, 0.10, 2);
+    }
+    pushCount(frames, 0.03, 2);
   }
 
   // Smooth release tail back to closed mouth
