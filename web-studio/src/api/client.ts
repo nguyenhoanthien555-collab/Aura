@@ -26,6 +26,7 @@ import type {
   OsuPlayRequest,
   OsuSimulateRequest,
   OsuSimulationReport,
+  OsuSoftStopResponse,
   OsuSongRequestItem,
   OsuStatusResponse,
   ReadyResponse,
@@ -34,6 +35,7 @@ import type {
   StageLaunchRequest,
   StageWindowStatus,
   TemporalGraphResponse,
+  TikTokBridgeStatus,
   VoiceBargeInResponse,
 } from '../types/yuna';
 
@@ -364,6 +366,31 @@ export const yunaApi = {
     token?: string,
   ): Promise<{ ok: boolean; armed: boolean; mode: string }> {
     return requestJson('/api/game/osu/stop', { method: 'POST' }, token);
+  },
+
+  softStopOsuForOutro(token?: string): Promise<OsuSoftStopResponse> {
+    return requestJson('/api/game/osu/soft-stop', { method: 'POST' }, token);
+  },
+
+  getTikTokBridgeStatus(token?: string): Promise<TikTokBridgeStatus> {
+    return requestJson('/api/stream/tiktok/status', { method: 'GET' }, token);
+  },
+
+  connectTikTokBridge(
+    username: string,
+    token?: string,
+  ): Promise<TikTokBridgeStatus & { ok?: boolean; status?: TikTokBridgeStatus }> {
+    return requestJson(
+      '/api/stream/tiktok/connect',
+      { method: 'POST', body: JSON.stringify({ username }) },
+      token,
+    );
+  },
+
+  disconnectTikTokBridge(
+    token?: string,
+  ): Promise<TikTokBridgeStatus & { ok?: boolean; status?: TikTokBridgeStatus }> {
+    return requestJson('/api/stream/tiktok/disconnect', { method: 'POST' }, token);
   },
 
   searchOsuSongs(

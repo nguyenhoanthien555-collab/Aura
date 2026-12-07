@@ -559,4 +559,84 @@ describe('YUNA Web Studio API client', () => {
     expect(approvedRes.item?.status).toBe('queued');
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+
+  it('triggers F9 soft-stop outro without activating kill-switch', async () => {
+    const outroPayload = {
+      ok: true,
+      soft_stopped: true,
+      kill_switch_active: false,
+      tts_and_agy_alive: true,
+      outro_prompt: '[GAME_SOFT_STOPPED_OUTRO] Đã nghỉ game osu! để nói chuyện chào viewers.',
+      outro_spoken_vi:
+        'Yuna tạm cất chuột nghỉ osu! nha mọi người, mình ngồi nói chuyện thêm chút rồi chào tạm biệt nè!',
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(outroPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await yunaApi.softStopOsuForOutro('outro-tok');
+    expect(res).toEqual(outroPayload);
+    expect(res.kill_switch_active).toBe(false);
+    expect(res.tts_and_agy_alive).toBe(true);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/game/osu/soft-stop');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Headers).get('Authorization')).toBe('Bearer outro-tok');
+  });
+
+  it('checks status, connects, and disconnects the TikTok Live chat bridge', async () => {
+    const idleStatus = { running: false, username: null, script_available: true };
+    const connectedStatus = { ok: true, running: true, username: 'yuna_live', script_available: true };
+    const disconnectedStatus = { ok: true, running: false, username: null, script_available: true };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(idleStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(connectedStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(disconnectedStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const st = await yunaApi.getTikTokBridgeStatus('tt-tok');
+    expect(st.running).toBe(false);
+    expect(st.script_available).toBe(true);
+
+    const conn = await yunaApi.connectTikTokBridge('@yuna_live', 'tt-tok');
+    expect(conn.running).toBe(true);
+    expect(conn.username).toBe('yuna_live');
+
+    const [connUrl, connInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(connUrl).toBe('/api/stream/tiktok/connect');
+    expect(connInit.method).toBe('POST');
+    expect(connInit.body).toBe(JSON.stringify({ username: '@yuna_live' }));
+    expect((connInit.headers as Headers).get('Authorization')).toBe('Bearer tt-tok');
+
+    const disc = await yunaApi.disconnectTikTokBridge('tt-tok');
+    expect(disc.running).toBe(false);
+    expect(disc.username).toBeNull();
+
+    const [discUrl, discInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(discUrl).toBe('/api/stream/tiktok/disconnect');
+    expect(discInit.method).toBe('POST');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });

@@ -395,6 +395,25 @@ export interface OsuWindowState {
   viewport: [number, number, number, number];
   focused: boolean;
   valid: boolean;
+  minimized?: boolean;
+}
+
+export type OsuSkillTier = 'casual_5_star' | 'expert_7_to_8_star' | 'challenge_8_plus';
+export type OsuPlayOutcomeKind = 'passed' | 'clutch_passed' | 'failed' | 'aborted';
+
+export interface TikTokBridgeStatus {
+  running: boolean;
+  username: string | null;
+  script_available: boolean;
+}
+
+export interface OsuSoftStopResponse {
+  ok: boolean;
+  soft_stopped: boolean;
+  kill_switch_active: boolean;
+  tts_and_agy_alive: boolean;
+  outro_prompt: string;
+  outro_spoken_vi: string;
 }
 
 export interface OsuBeatmapSummary {
@@ -412,6 +431,7 @@ export interface OsuBeatmapSummary {
   ar: number;
   od: number;
   hp: number;
+  star_rating?: number;
 }
 
 export interface OsuSafetyAudit {
@@ -442,6 +462,11 @@ export interface OsuSimulationReport {
   simulated_duration_ms: number;
   safety_audit: OsuSafetyAudit;
   brain_prompts: string[];
+  outcome?: OsuPlayOutcomeKind;
+  min_hp_pct?: number;
+  final_hp_pct?: number;
+  star_rating?: number;
+  skill_tier?: OsuSkillTier;
 }
 
 export type OsuPlayMode = 'headless' | 'live';
@@ -534,6 +559,13 @@ export interface OsuStatusResponse {
   loaded_beatmap: OsuBeatmapSummary | null;
   last_simulation: OsuSimulationReport | null;
   recent_brain_events: string[];
+  skill_tier?: OsuSkillTier;
+  humanize_enabled?: boolean;
+  auto_play_enabled?: boolean;
+  live_playing?: boolean;
+  f9_soft_stopped?: boolean;
+  last_outro_message?: string | null;
+  tiktok_bridge?: TikTokBridgeStatus;
 }
 
 export interface OsuActivateRequest {
@@ -547,6 +579,9 @@ export interface OsuActivateRequest {
   auto_accept_max_secs?: number;
   hesitate_min_secs?: number;
   busy_queue_threshold?: number;
+  skill_tier?: OsuSkillTier;
+  humanize_enabled?: boolean;
+  auto_play_enabled?: boolean;
 }
 
 export interface OsuInGameImportStatus {
@@ -590,6 +625,13 @@ export interface OsuPlayRequest {
   inject_fault?: 'none' | 'unfocus' | 'kill_switch' | 'stale_frame' | 'emergency_stop';
   fault_at_ms?: number;
   record_to_memory?: boolean;
+  skill_tier?: OsuSkillTier;
+  humanize?: boolean;
+  auto_focus_window?: boolean;
+  search_in_game?: boolean;
+  start_delay_ms?: number;
+  mood?: string;
+  social_energy?: number;
 }
 
 export interface OsuLoadBeatmapRequest {

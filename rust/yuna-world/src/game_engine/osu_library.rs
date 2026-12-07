@@ -226,7 +226,7 @@ impl OsuCatalogEntry {
             circles: summary.circles,
             sliders: summary.sliders,
             spinners: summary.spinners,
-            star_rating: None,
+            star_rating: Some(summary.star_rating),
             tags,
         }
     }
@@ -383,19 +383,25 @@ impl OsuLibraryIndex {
                     .to_string_lossy()
                     .replace('\\', "/");
                 let id = format!("local:{:016x}", stable_fnv1a64(&clean_path));
+                let summary = parsed.summary();
                 let mut tags = vec!["local".to_owned()];
-                if parsed.difficulty.overall_difficulty <= 6.2 {
+                if summary.star_rating >= 6.5 {
+                    tags.push("expert_7_8".to_owned());
+                } else if summary.star_rating <= 4.2 {
                     tags.push("chill".to_owned());
-                } else if parsed.difficulty.approach_rate >= 9.0 {
-                    tags.push("energetic".to_owned());
                 } else {
                     tags.push("focused".to_owned());
+                }
+                let duration_secs = (summary.duration_ms as f64 / 1000.0).max(1.0);
+                let density_nps = summary.total_objects as f64 / duration_secs;
+                if summary.ar >= 9.0 || density_nps >= 4.5 || summary.star_rating >= 5.8 {
+                    tags.push("energetic".to_owned());
                 }
                 let entry = OsuCatalogEntry::from_summary(
                     id,
                     OsuCatalogSource::LocalFile,
                     Some(clean_path),
-                    &parsed.summary(),
+                    &summary,
                     tags,
                 );
                 if self.insert_entry(entry) {
@@ -506,6 +512,105 @@ impl OsuLibraryIndex {
             return Some((*local).clone());
         }
         pool.first().map(|e| (*e).clone())
+    }
+
+    /// Mood-driven beatmap auto-picker preferring unplayed local `.osu` files inside
+    /// `min_star..=max_star`, within `max_duration_secs`, and matching mood tags.
+    /// Gracefully falls back across criteria so it never returns `None` on a non-empty library.
+    pub fn auto_pick_for_mood(
+        &self,
+        recently_played: &[String],
+        mood: &str,
+        min_star: f32,
+        max_star: f32,
+        max_duration_secs: Option<u64>,
+    ) -> Option<OsuCatalogEntry> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let recent_set: HashSet<&str> = recently_played.iter().map(String::as_str).collect();
+        let lo = min_star.min(max_star);
+        let hi = min_star.max(max_star);
+        let mid_star = (lo + hi) * 0.5;
+        let mood_folded = fold_for_search(mood);
+        let preferred_tags = mood_preferred_tags(&mood_folded);
+
+        let mut best: Option<(i64, usize, &OsuCatalogEntry)> = None;
+
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let mut score: i64 = 0;
+
+            if !recent_set.contains(entry.id.as_str()) {
+                score += 1_000;
+            }
+            if entry.source == OsuCatalogSource::LocalFile {
+                score += 260;
+            }
+
+            let sr = entry.star_rating.unwrap_or(4.5);
+            if sr >= lo && sr <= hi {
+                score += 460;
+                // Gentle tie-breaker favoring star rating near the center of the requested band.
+                let center_dist = ((sr - mid_star).abs() * 10.0).round() as i64;
+                score -= center_dist.min(40);
+            } else {
+                let band_dist = if sr < lo { lo - sr } else { sr - hi };
+                score -= ((band_dist * 65.0).round() as i64).min(360);
+            }
+
+            if let Some(max_secs) = max_duration_secs {
+                let dur_secs = entry.duration_ms.div_ceil(1000);
+                if dur_secs <= max_secs {
+                    score += 340;
+                } else {
+                    let over_mins = dur_secs.saturating_sub(max_secs).div_ceil(60) as i64;
+                    score -= (over_mins * 35).min(240);
+                }
+            }
+
+            if !mood_folded.is_empty() {
+                let exact_match = entry
+                    .tags
+                    .iter()
+                    .any(|t| fold_for_search(t) == mood_folded)
+                    || fold_for_search(&entry.version).contains(&mood_folded);
+                let mapped_match = entry.tags.iter().any(|t| {
+                    let folded = fold_for_search(t);
+                    preferred_tags.contains(&folded.as_str())
+                });
+                if exact_match {
+                    score += 180;
+                } else if mapped_match {
+                    score += 120;
+                }
+            }
+
+            let replace = match best {
+                None => true,
+                Some((best_score, best_idx, _)) => {
+                    score > best_score || (score == best_score && idx < best_idx)
+                }
+            };
+            if replace {
+                best = Some((score, idx, entry));
+            }
+        }
+
+        best.map(|(_, _, entry)| entry.clone())
+    }
+}
+
+fn mood_preferred_tags(mood_folded: &str) -> &'static [&'static str] {
+    match mood_folded {
+        "sleepy" | "tired" | "chill" | "cozy" | "relaxed" => &["chill", "warmup", "easy"],
+        "focused" | "serious" | "competitive" | "tryhard" | "expert" => {
+            &["expert_7_8", "focused", "tech", "balanced"]
+        }
+        "happy" | "excited" | "energetic" | "playful" | "teasing" => {
+            &["energetic", "expert_7_8", "jump", "arcade", "speed"]
+        }
+        "curious" => &["tech", "focused", "energetic"],
+        _ => &["focused", "expert_7_8", "balanced"],
     }
 }
 
@@ -628,6 +733,86 @@ mod tests {
         assert_eq!(added, 2);
         assert_eq!(lib.len(), 7);
         assert_eq!(lib.search("Lazer Hash", 5)[0].title, "Lazer Hash Map");
+        assert!(lib.search("Lazer Hash", 5)[0].star_rating.is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_pick_for_mood_prefers_unplayed_local_maps_in_star_and_duration_band_with_fallback() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("yuna_osu_mood_pick_{unique}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let mut expert_map = String::from(
+            "osu file format v14\n[General]\nMode: 0\n[Metadata]\nTitle:Freedom Spark\nArtist:Yuna Local\nVersion:Expert 7.5\n[Difficulty]\nHPDrainRate:6\nCircleSize:4.2\nOverallDifficulty:9\nApproachRate:9.6\nSliderMultiplier:1.8\nSliderTickRate:1\n[TimingPoints]\n0,300,4,2,0,100,1,0\n[HitObjects]\n",
+        );
+        for i in 0..64u64 {
+            let (x, y) = match i % 4 {
+                0 => (96, 80),
+                1 => (416, 110),
+                2 => (120, 310),
+                _ => (400, 290),
+            };
+            expert_map.push_str(&format!("{x},{y},{},1,0\n", 500 + i * 150));
+        }
+
+        let mut chill_map = String::from(
+            "osu file format v14\n[General]\nMode: 0\n[Metadata]\nTitle:Midnight Rain\nArtist:Yuna Local\nVersion:Chill\n[Difficulty]\nHPDrainRate:3.5\nCircleSize:3.5\nOverallDifficulty:5\nApproachRate:7.5\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,500,4,2,0,100,1,0\n[HitObjects]\n",
+        );
+        for i in 0..24u64 {
+            let x = 180 + (i % 4) * 40;
+            let y = 170 + ((i / 4) % 2) * 35;
+            chill_map.push_str(&format!("{x},{y},{},1,0\n", 500 + i * 260));
+        }
+
+        fs::write(dir.join("freedom_spark.osu"), expert_map).expect("write expert");
+        fs::write(dir.join("midnight_rain.osu"), chill_map).expect("write chill");
+
+        let mut lib = OsuLibraryIndex::new_with_builtins();
+        let added = lib.scan_directory(&dir, 50);
+        assert_eq!(added, 2);
+
+        let expert_entry = lib.search("Freedom Spark", 5).pop().expect("expert entry");
+        assert!(expert_entry.tags.contains(&"expert_7_8".to_owned()));
+        assert!(expert_entry.star_rating.unwrap_or(0.0) >= 6.5);
+
+        let chill_entry = lib.search("Midnight Rain", 5).pop().expect("chill entry");
+        assert!(chill_entry.tags.contains(&"chill".to_owned()));
+        assert!(chill_entry.star_rating.unwrap_or(9.9) <= 4.2);
+
+        // Focused 7-8★ pick chooses unplayed local 7.5★ map.
+        let picked_expert = lib
+            .auto_pick_for_mood(&[], "focused", 6.5, 8.5, Some(300))
+            .expect("expert pick");
+        assert_eq!(picked_expert.id, expert_entry.id);
+
+        // Sleepy / chill 1-4.2★ pick chooses unplayed local chill map.
+        let picked_chill = lib
+            .auto_pick_for_mood(&[], "sleepy", 1.0, 4.2, Some(300))
+            .expect("chill pick");
+        assert_eq!(picked_chill.id, chill_entry.id);
+
+        // Recently played avoidance: once expert_entry is played, next pick avoids it.
+        let picked_next = lib
+            .auto_pick_for_mood(
+                std::slice::from_ref(&expert_entry.id),
+                "focused",
+                6.5,
+                8.5,
+                Some(300),
+            )
+            .expect("fallback next pick");
+        assert_ne!(picked_next.id, expert_entry.id);
+
+        // Graceful fallback: even if EVERY entry is recently played and band is 11.5..12.0★,
+        // auto_pick_for_mood still returns Some(...) on a non-empty library.
+        let all_ids: Vec<String> = lib.entries().iter().map(|e| e.id.clone()).collect();
+        let fallback = lib.auto_pick_for_mood(&all_ids, "energetic", 11.5, 12.0, Some(1));
+        assert!(fallback.is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

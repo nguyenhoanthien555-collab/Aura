@@ -1500,3 +1500,269 @@ async fn osu_mood_and_queue_duration_filter_governs_long_songs() {
     acp.shutdown().await.expect("shutdown acp");
     memory.close().await;
 }
+
+#[tokio::test]
+async fn osu_humanized_7_8_star_mood_autopick_and_f9_soft_stop_outro() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    let (transport, acp, _cm, memory) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app = transport.router();
+
+    // 1. New endpoints must fail closed without auth.
+    for (method, path, payload) in [
+        (Method::POST, "/api/game/osu/soft-stop", None),
+        (Method::GET, "/api/stream/tiktok/status", None),
+        (
+            Method::POST,
+            "/api/stream/tiktok/connect",
+            Some(json!({ "username": "@demo_streamer" })),
+        ),
+        (Method::POST, "/api/stream/tiktok/disconnect", None),
+    ] {
+        let (st, _) = send_json(&app, method.clone(), path, None, payload).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {path} must require auth");
+    }
+
+    // 2. Scan a local directory containing a high-star (~7★-8★) expert beatmap.
+    let songs_dir = dir.path().join("expert_songs");
+    fs::create_dir_all(&songs_dir).expect("expert songs dir");
+    let mut expert_osu = String::from(
+        "osu file format v14\n\n\
+         [General]\nAudioFilename: galaxy_burst.mp3\nMode: 0\n\n\
+         [Metadata]\nTitle:Galaxy Burst Overdrive\nArtist:Yuna Expert\nCreator:Yuna\nVersion:Expert 7.8\nBeatmapID:9907\n\n\
+         [Difficulty]\nHPDrainRate:6.5\nCircleSize:4.5\nOverallDifficulty:9.0\nApproachRate:9.8\nSliderMultiplier:2.2\nSliderTickRate:1\n\n\
+         [TimingPoints]\n0,285.714,4,2,0,100,1,0\n\n\
+         [HitObjects]\n",
+    );
+    // 48 high-velocity jump & burst circles (~140ms spacing across full playfield).
+    let coords = [
+        (80, 90),
+        (430, 300),
+        (110, 310),
+        (420, 85),
+        (256, 192),
+        (450, 192),
+        (70, 192),
+        (256, 65),
+    ];
+    for i in 0..48usize {
+        let (x, y) = coords[i % coords.len()];
+        let t_ms = 500 + (i as u64) * 125;
+        let obj_type = if i % 8 == 0 { 5 } else { 1 };
+        expert_osu.push_str(&format!("{x},{y},{t_ms},{obj_type},0\n"));
+    }
+    fs::write(songs_dir.join("galaxy_burst_expert.osu"), expert_osu).expect("write expert .osu");
+
+    let (status, scan_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/library/scan",
+        Some("hybrid-secret"),
+        Some(json!({ "dir": songs_dir.to_string_lossy() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(scan_resp["newly_added"].as_u64().unwrap_or(0) >= 1);
+
+    // 3. Activate Headless mode with Expert 7-8★ skill tier & humanize enabled.
+    let (status, act_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/activate",
+        Some("hybrid-secret"),
+        Some(json!({
+            "active": true,
+            "mode": "headless",
+            "skill_tier": "expert_7_to_8_star",
+            "humanize_enabled": true,
+            "auto_play_enabled": false,
+            "auto_pick_enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(act_resp["status"]["skill_tier"], "expert_7_to_8_star");
+    assert_eq!(act_resp["status"]["humanize_enabled"], true);
+    assert_eq!(act_resp["status"]["auto_play_enabled"], false);
+
+    // 4. Mood-driven auto-pick in `focused` mood selects a map with star_rating populated.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/brain/mood",
+        Some("hybrid-secret"),
+        Some(json!({ "mood": "focused" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, pick_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/queue/auto-pick",
+        Some("hybrid-secret"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let picked = &pick_resp["item"]["matched"];
+    assert!(picked["title"].as_str().is_some_and(|t| !t.is_empty()));
+    assert!(
+        picked["star_rating"].as_f64().is_some_and(|sr| sr > 0.0),
+        "expected positive star_rating on auto-picked map: {picked}"
+    );
+
+    // 5. Find and play the scanned Expert map with humanized 7-8★ profile (100% headless).
+    let (status, search_resp) = send_json(
+        &app,
+        Method::GET,
+        "/api/game/osu/songs/search?q=Galaxy%20Burst&online=false",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let expert_id = search_resp["results"][0]["id"]
+        .as_str()
+        .expect("expert song id")
+        .to_owned();
+
+    let (status, play_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/play",
+        Some("hybrid-secret"),
+        Some(json!({
+            "song_id": expert_id,
+            "mode": "headless",
+            "skill_tier": "expert_7_to_8_star",
+            "humanize": true,
+            "mood": "focused",
+            "social_energy": 0.85
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "humanized play failed: {play_resp}");
+    let report = &play_resp["report"];
+    let outcome = report["outcome"].as_str().expect("outcome string");
+    assert!(
+        matches!(outcome, "passed" | "clutch_passed" | "failed"),
+        "unexpected humanized outcome: {outcome}"
+    );
+    assert_eq!(report["skill_tier"], "expert_7_to_8_star");
+    assert!(
+        report["star_rating"].as_f64().unwrap_or(0.0) > 0.0,
+        "expected positive star_rating in report: {report}"
+    );
+    let min_hp = report["min_hp_pct"].as_f64().expect("min_hp_pct");
+    let final_hp = report["final_hp_pct"].as_f64().expect("final_hp_pct");
+    assert!((0.0..=100.0).contains(&min_hp), "min_hp_pct out of range: {min_hp}");
+    assert!((0.0..=100.0).contains(&final_hp), "final_hp_pct out of range: {final_hp}");
+    assert_eq!(report["safety_audit"]["zero_real_os_input"], true);
+    assert_eq!(report["safety_audit"]["keys_released_on_exit"], true);
+
+    // 6. POST /api/game/osu/soft-stop stops gameplay gracefully while keeping AGY + TTS alive.
+    let mut lip_rx = transport.mind().subscribe_lip_sync();
+    let (status, soft_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/soft-stop",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(soft_resp["ok"], true);
+    assert_eq!(soft_resp["soft_stopped"], true);
+    assert_eq!(soft_resp["kill_switch_active"], false);
+    assert_eq!(soft_resp["tts_and_agy_alive"], true);
+    assert!(
+        soft_resp["outro_prompt"]
+            .as_str()
+            .is_some_and(|p| p.contains("[GAME_SOFT_STOPPED_OUTRO]")),
+        "expected [GAME_SOFT_STOPPED_OUTRO] in outro_prompt: {soft_resp}"
+    );
+    let spoken = soft_resp["outro_spoken_vi"]
+        .as_str()
+        .expect("outro_spoken_vi");
+    assert!(!spoken.trim().is_empty());
+
+    // Lip-sync broadcast fired for YUNA Live Stage outro animation.
+    let lip_msg = lip_rx.try_recv().expect("expected outro lip-sync broadcast");
+    assert_eq!(lip_msg.source, "osu_soft_stop_outro");
+    assert!(!lip_msg.frames.is_empty());
+
+    // Global KillSwitch on MindHub must remain untouched (inactive).
+    let (status, mind_state) = send_json(
+        &app,
+        Method::GET,
+        "/api/brain/mind-state",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mind_state["kill_switch"]["active"], false);
+
+    // Status snapshot exposes all new runtime telemetry fields.
+    let (status, osu_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/game/osu/status",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(osu_status["skill_tier"], "expert_7_to_8_star");
+    assert_eq!(osu_status["humanize_enabled"], true);
+    assert_eq!(osu_status["auto_play_enabled"], false);
+    assert_eq!(osu_status["live_playing"], false);
+    assert_eq!(osu_status["f9_soft_stopped"], true);
+    assert_eq!(osu_status["last_outro_message"], spoken);
+    assert!(osu_status["tiktok_bridge"].is_object());
+
+    // 7. TikTok Live Chat Bridge status & strict username validation (zero real network).
+    let (status, tt_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/stream/tiktok/status",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tt_status["running"], false);
+    assert!(tt_status["username"].is_null());
+    assert!(tt_status["script_available"].is_boolean());
+
+    let (status, tt_bad) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/tiktok/connect",
+        Some("hybrid-secret"),
+        Some(json!({ "username": "bad user!@#" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(tt_bad["ok"], false);
+
+    let (status, tt_disc) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/tiktok/disconnect",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tt_disc["running"], false);
+
+    acp.shutdown().await.expect("shutdown acp");
+    memory.close().await;
+}

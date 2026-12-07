@@ -3,23 +3,34 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
-    process::{Command as StdCommand, Stdio},
-    sync::Arc,
+    process::{Child, Command as StdCommand, Stdio},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{process::Command, sync::Mutex};
+use yuna_autonomy::arbiter::{Impulse, ImpulsePriority};
 use yuna_world::game_engine::{
+    osu_actuator::is_f9_pressed,
     osu_beatmap::{OsuBeatmap, OsuBeatmapSummary, SAMPLE_DEMO_OSU_V14},
+    osu_input::KillSwitch as OsuKillSwitch,
     osu_library::{OsuCatalogEntry, OsuCatalogSource, OsuLibraryIndex},
-    osu_player::{HeadlessOsuRunner, OsuAimProfile, OsuFaultInjection, OsuSimulationReport},
+    osu_player::{
+        HeadlessOsuRunner, LiveOsuPlaybackConfig, OsuAimProfile, OsuFaultInjection,
+        OsuPlayOutcomeKind, OsuSimulationReport, OsuSkillProfile, OsuSkillTier, run_live_playback,
+    },
     osu_queue::{
         OsuSongQueue, SongFilterConfig, SongFilterDecision, SongFilterVerdict, SongRequestItem,
         SongRequestStatus, YunaMoodSnapshot, evaluate_song_filter, parse_song_request,
     },
 };
+
+use crate::mind_routes::{LipSyncBroadcast, MindHub};
 
 const MAX_BEATMAP_FILE_BYTES: u64 = 1_048_576;
 const MIN_OSZ_BYTES: u64 = 64;
@@ -77,6 +88,9 @@ pub struct OsuActivateRequest {
     pub auto_accept_max_secs: Option<u64>,
     pub hesitate_min_secs: Option<u64>,
     pub busy_queue_threshold: Option<usize>,
+    pub skill_tier: Option<OsuSkillTier>,
+    pub humanize_enabled: Option<bool>,
+    pub auto_play_enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -123,6 +137,13 @@ pub struct OsuPlayRequest {
     pub inject_fault: Option<String>,
     pub fault_at_ms: Option<u64>,
     pub record_to_memory: Option<bool>,
+    pub skill_tier: Option<OsuSkillTier>,
+    pub humanize: Option<bool>,
+    pub auto_focus_window: Option<bool>,
+    pub search_in_game: Option<bool>,
+    pub start_delay_ms: Option<u64>,
+    pub mood: Option<String>,
+    pub social_energy: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -175,6 +196,13 @@ pub struct OsuPlayOutcome {
     pub report: OsuSimulationReport,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TikTokBridgeStatus {
+    pub running: bool,
+    pub username: Option<String>,
+    pub script_available: bool,
+}
+
 struct OsuServiceInner {
     mode: OsuSessionMode,
     play_mode: OsuPlayMode,
@@ -183,6 +211,18 @@ struct OsuServiceInner {
     viewer_requests_enabled: bool,
     auto_pick_enabled: bool,
     auto_download_enabled: bool,
+    skill_tier: OsuSkillTier,
+    humanize_enabled: bool,
+    auto_play_enabled: bool,
+    live_playing: bool,
+    f9_soft_stopped: bool,
+    last_outro_message: Option<String>,
+    live_stop_flag: Arc<AtomicBool>,
+    live_kill_switch: OsuKillSwitch,
+    auto_play_generation: u64,
+    f9_watcher_generation: u64,
+    tiktok_bridge_username: Option<String>,
+    tiktok_bridge_child: Option<Child>,
     mirror_base_url: String,
     data_dir: PathBuf,
     downloaded_sets: Vec<u64>,
@@ -194,6 +234,16 @@ struct OsuServiceInner {
     scanned_dirs: Vec<String>,
     queue: OsuSongQueue,
     filter_config: SongFilterConfig,
+}
+
+impl Drop for OsuServiceInner {
+    fn drop(&mut self) {
+        self.live_stop_flag.store(true, Ordering::SeqCst);
+        if let Some(mut child) = self.tiktok_bridge_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 impl Default for OsuServiceInner {
@@ -217,6 +267,18 @@ impl Default for OsuServiceInner {
             viewer_requests_enabled: true,
             auto_pick_enabled: true,
             auto_download_enabled: false,
+            skill_tier: OsuSkillTier::Expert7To8Star,
+            humanize_enabled: true,
+            auto_play_enabled: false,
+            live_playing: false,
+            f9_soft_stopped: false,
+            last_outro_message: None,
+            live_stop_flag: Arc::new(AtomicBool::new(false)),
+            live_kill_switch: OsuKillSwitch::new(),
+            auto_play_generation: 0,
+            f9_watcher_generation: 0,
+            tiktok_bridge_username: None,
+            tiktok_bridge_child: None,
             mirror_base_url,
             data_dir,
             downloaded_sets: Vec::new(),
@@ -309,10 +371,11 @@ impl OsuSessionService {
                 return Err(format!("directory does not exist: {raw}"));
             }
             dirs_to_scan.push(candidate);
-        }
-        for default_dir in Self::default_song_dirs(&data_dir) {
-            if default_dir.is_dir() && !dirs_to_scan.contains(&default_dir) {
-                dirs_to_scan.push(default_dir);
+        } else {
+            for default_dir in Self::default_song_dirs(&data_dir) {
+                if default_dir.is_dir() && !dirs_to_scan.contains(&default_dir) {
+                    dirs_to_scan.push(default_dir);
+                }
             }
         }
 
@@ -325,7 +388,7 @@ impl OsuSessionService {
             let mut lib = existing;
             let mut total_added = 0usize;
             for dir in &dirs_to_scan {
-                total_added += lib.scan_directory(dir, 400);
+                total_added += lib.scan_directory(dir, 10_000);
             }
             (lib, total_added)
         })
@@ -681,9 +744,21 @@ impl OsuSessionService {
     ) -> Result<SongRequestItem, String> {
         let mut guard = self.inner.lock().await;
         let recent = guard.queue.recently_played_ids();
+        let effective_mood = mood_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("neutral");
+        let (min_star, max_star, max_duration_secs) =
+            mood_star_band(effective_mood, guard.skill_tier);
         let entry = guard
             .library
-            .auto_pick(&recent, mood_hint)
+            .auto_pick_for_mood(
+                &recent,
+                effective_mood,
+                min_star,
+                max_star,
+                max_duration_secs,
+            )
             .ok_or_else(|| "no beatmaps available in library".to_owned())?;
         let who = requester
             .map(str::trim)
@@ -723,82 +798,334 @@ impl OsuSessionService {
     }
 
     pub async fn activate(&self, req: &OsuActivateRequest) -> Result<Value, String> {
-        let mut guard = self.inner.lock().await;
-        if let Some(vr) = req.viewer_requests_enabled {
-            guard.viewer_requests_enabled = vr;
-        }
-        if let Some(ap) = req.auto_pick_enabled {
-            guard.auto_pick_enabled = ap;
-        }
-        if let Some(ad) = req.auto_download_enabled {
-            guard.auto_download_enabled = ad;
-        }
-        if let Some(mf) = req.mood_filter_enabled {
-            guard.filter_config.enabled = mf;
-        }
-        if let Some(max_s) = req.auto_accept_max_secs {
-            guard.filter_config.auto_accept_max_secs = max_s.max(30);
-        }
-        if let Some(min_s) = req.hesitate_min_secs {
-            guard.filter_config.hesitate_min_secs =
-                min_s.max(guard.filter_config.auto_accept_max_secs);
-        }
-        if let Some(threshold) = req.busy_queue_threshold {
-            guard.filter_config.busy_queue_threshold = threshold.max(1);
-        }
-        if let Some(confirmed) = req.guest_offline_confirmed {
-            guard.guest_offline_confirmed = confirmed;
-        }
+        self.activate_with_mind(req, None).await
+    }
 
-        let target_mode = req.mode.unwrap_or(guard.play_mode);
-        if !req.active {
-            guard.game_mode_active = false;
-            guard.mode = OsuSessionMode::Stopped;
-        } else if target_mode == OsuPlayMode::Live {
-            if !guard.guest_offline_confirmed {
-                return Err(
-                    "Vui lòng xác nhận chế độ Guest / Offline trên osu!lazer trước khi bật Live Play."
-                        .to_owned(),
-                );
+    pub async fn activate_with_mind(
+        &self,
+        req: &OsuActivateRequest,
+        mind: Option<Arc<MindHub>>,
+    ) -> Result<Value, String> {
+        let mut spawn_f9_watcher: Option<(Arc<AtomicBool>, u64)> = None;
+        let mut spawn_auto_play: Option<(Arc<AtomicBool>, u64, OsuPlayMode)> = None;
+
+        let response = {
+            let mut guard = self.inner.lock().await;
+            if let Some(vr) = req.viewer_requests_enabled {
+                guard.viewer_requests_enabled = vr;
             }
-            guard.play_mode = OsuPlayMode::Live;
-            guard.game_mode_active = true;
-            guard.mode = OsuSessionMode::ArmedLive;
-        } else {
-            guard.play_mode = OsuPlayMode::Headless;
-            guard.game_mode_active = true;
-            guard.mode = OsuSessionMode::HeadlessReady;
+            if let Some(ap) = req.auto_pick_enabled {
+                guard.auto_pick_enabled = ap;
+            }
+            if let Some(ad) = req.auto_download_enabled {
+                guard.auto_download_enabled = ad;
+            }
+            if let Some(mf) = req.mood_filter_enabled {
+                guard.filter_config.enabled = mf;
+            }
+            if let Some(max_s) = req.auto_accept_max_secs {
+                guard.filter_config.auto_accept_max_secs = max_s.max(30);
+            }
+            if let Some(min_s) = req.hesitate_min_secs {
+                guard.filter_config.hesitate_min_secs =
+                    min_s.max(guard.filter_config.auto_accept_max_secs);
+            }
+            if let Some(threshold) = req.busy_queue_threshold {
+                guard.filter_config.busy_queue_threshold = threshold.max(1);
+            }
+            if let Some(confirmed) = req.guest_offline_confirmed {
+                guard.guest_offline_confirmed = confirmed;
+            }
+            if let Some(tier) = req.skill_tier {
+                guard.skill_tier = tier;
+            }
+            if let Some(humanize) = req.humanize_enabled {
+                guard.humanize_enabled = humanize;
+            }
+
+            let target_mode = req.mode.unwrap_or(guard.play_mode);
+            if !req.active {
+                guard.live_stop_flag.store(true, Ordering::SeqCst);
+                guard.auto_play_enabled = false;
+                guard.auto_play_generation = guard.auto_play_generation.wrapping_add(1);
+                guard.f9_watcher_generation = guard.f9_watcher_generation.wrapping_add(1);
+                guard.game_mode_active = false;
+                guard.live_playing = false;
+                guard.mode = OsuSessionMode::Stopped;
+            } else if target_mode == OsuPlayMode::Live {
+                if !guard.guest_offline_confirmed {
+                    return Err(
+                        "Vui lòng xác nhận chế độ Guest / Offline trên osu!lazer trước khi bật Live Play."
+                            .to_owned(),
+                    );
+                }
+                if req.auto_play_enabled.is_some() || !guard.game_mode_active {
+                    // Cancel any prior loop/watcher via the previous stop flag, then swap in a fresh flag.
+                    guard.live_stop_flag.store(true, Ordering::SeqCst);
+                    guard.live_stop_flag = Arc::new(AtomicBool::new(false));
+                }
+                guard.play_mode = OsuPlayMode::Live;
+                guard.game_mode_active = true;
+                guard.f9_soft_stopped = false;
+                guard.mode = OsuSessionMode::ArmedLive;
+                if let Some(auto_play) = req.auto_play_enabled {
+                    guard.auto_play_enabled = auto_play;
+                }
+                guard.f9_watcher_generation = guard.f9_watcher_generation.wrapping_add(1);
+                spawn_f9_watcher = Some((
+                    Arc::clone(&guard.live_stop_flag),
+                    guard.f9_watcher_generation,
+                ));
+                if req.auto_play_enabled == Some(true) {
+                    guard.auto_play_generation = guard.auto_play_generation.wrapping_add(1);
+                    spawn_auto_play = Some((
+                        Arc::clone(&guard.live_stop_flag),
+                        guard.auto_play_generation,
+                        OsuPlayMode::Live,
+                    ));
+                } else if req.auto_play_enabled == Some(false) {
+                    guard.auto_play_generation = guard.auto_play_generation.wrapping_add(1);
+                }
+            } else {
+                if req.auto_play_enabled.is_some() || !guard.game_mode_active {
+                    guard.live_stop_flag.store(true, Ordering::SeqCst);
+                    guard.live_stop_flag = Arc::new(AtomicBool::new(false));
+                }
+                guard.play_mode = OsuPlayMode::Headless;
+                guard.game_mode_active = true;
+                guard.f9_soft_stopped = false;
+                guard.mode = OsuSessionMode::HeadlessReady;
+                guard.f9_watcher_generation = guard.f9_watcher_generation.wrapping_add(1);
+                if let Some(auto_play) = req.auto_play_enabled {
+                    guard.auto_play_enabled = auto_play;
+                }
+                if req.auto_play_enabled == Some(true) {
+                    guard.auto_play_generation = guard.auto_play_generation.wrapping_add(1);
+                    spawn_auto_play = Some((
+                        Arc::clone(&guard.live_stop_flag),
+                        guard.auto_play_generation,
+                        OsuPlayMode::Headless,
+                    ));
+                } else if req.auto_play_enabled == Some(false) {
+                    guard.auto_play_generation = guard.auto_play_generation.wrapping_add(1);
+                }
+            }
+
+            json!({
+                "active": guard.game_mode_active,
+                "play_mode": guard.play_mode,
+                "mode": guard.mode,
+                "guest_offline_confirmed": guard.guest_offline_confirmed,
+                "viewer_requests_enabled": guard.viewer_requests_enabled,
+                "auto_pick_enabled": guard.auto_pick_enabled,
+                "auto_download_enabled": guard.auto_download_enabled,
+                "skill_tier": guard.skill_tier,
+                "humanize_enabled": guard.humanize_enabled,
+                "auto_play_enabled": guard.auto_play_enabled,
+                "live_playing": guard.live_playing,
+                "f9_soft_stopped": guard.f9_soft_stopped,
+                "filter_config": guard.filter_config,
+            })
+        };
+
+        if let Some((stop_flag, watcher_gen)) = spawn_f9_watcher {
+            self.spawn_f9_watcher(stop_flag, watcher_gen, mind.clone());
+        }
+        if let Some((stop_flag, loop_gen, loop_mode)) = spawn_auto_play {
+            self.spawn_auto_play_loop(stop_flag, loop_gen, loop_mode, mind);
         }
 
-        Ok(json!({
-            "active": guard.game_mode_active,
-            "play_mode": guard.play_mode,
-            "mode": guard.mode,
-            "guest_offline_confirmed": guard.guest_offline_confirmed,
-            "viewer_requests_enabled": guard.viewer_requests_enabled,
-            "auto_pick_enabled": guard.auto_pick_enabled,
-            "auto_download_enabled": guard.auto_download_enabled,
-            "filter_config": guard.filter_config,
-        }))
+        Ok(response)
+    }
+
+    fn spawn_f9_watcher(
+        &self,
+        stop_flag: Arc<AtomicBool>,
+        watcher_gen: u64,
+        mind: Option<Arc<MindHub>>,
+    ) {
+        let weak_inner: Weak<Mutex<OsuServiceInner>> = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Some(inner_arc) = weak_inner.upgrade() else {
+                    break;
+                };
+                let should_watch = {
+                    let guard = inner_arc.lock().await;
+                    guard.f9_watcher_generation == watcher_gen
+                        && (guard.game_mode_active || guard.live_playing)
+                };
+                if !should_watch {
+                    break;
+                }
+                if is_f9_pressed() {
+                    let svc = OsuSessionService { inner: inner_arc };
+                    let mood = if let Some(ref hub) = mind {
+                        hub.snapshot().await.mood
+                    } else {
+                        "neutral".to_owned()
+                    };
+                    let outro = svc.soft_stop_for_outro(&mood).await;
+                    if let Some(ref hub) = mind {
+                        let spoken = outro["outro_spoken_vi"].as_str().unwrap_or("");
+                        let prompt = outro["outro_prompt"].as_str().unwrap_or("");
+                        Self::broadcast_outro_to_mind(hub, spoken, prompt).await;
+                    }
+                    break;
+                }
+            }
+        });
+    }
+
+    fn spawn_auto_play_loop(
+        &self,
+        stop_flag: Arc<AtomicBool>,
+        loop_gen: u64,
+        loop_mode: OsuPlayMode,
+        mind: Option<Arc<MindHub>>,
+    ) {
+        let weak_inner: Weak<Mutex<OsuServiceInner>> = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                if loop_mode == OsuPlayMode::Live && is_f9_pressed() {
+                    break;
+                }
+                let Some(inner_arc) = weak_inner.upgrade() else {
+                    break;
+                };
+                let svc = OsuSessionService {
+                    inner: Arc::clone(&inner_arc),
+                };
+
+                let (still_active, has_queued, can_auto_pick, live_busy) = {
+                    let guard = inner_arc.lock().await;
+                    (
+                        guard.auto_play_generation == loop_gen
+                            && guard.auto_play_enabled
+                            && guard.game_mode_active
+                            && !guard.f9_soft_stopped,
+                        guard.queue.next_queued().is_some(),
+                        guard.auto_pick_enabled,
+                        guard.live_playing,
+                    )
+                };
+                if !still_active {
+                    break;
+                }
+                if live_busy {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+
+                let (live_mood, live_energy) = if let Some(ref hub) = mind {
+                    let snap = hub.snapshot().await;
+                    (snap.mood, snap.affect.drives.social_energy as f32)
+                } else {
+                    ("neutral".to_owned(), 0.75)
+                };
+
+                if !has_queued {
+                    if !can_auto_pick {
+                        if !sleep_cancellable(Duration::from_millis(2_500), &stop_flag, &weak_inner)
+                            .await
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    if svc
+                        .auto_pick_song(Some(&live_mood), Some("Yuna"))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+
+                let play_req = OsuPlayRequest {
+                    next_in_queue: Some(true),
+                    mode: Some(loop_mode),
+                    mood: Some(live_mood),
+                    social_energy: Some(live_energy),
+                    auto_focus_window: Some(loop_mode == OsuPlayMode::Live),
+                    search_in_game: Some(loop_mode == OsuPlayMode::Live),
+                    ..OsuPlayRequest::default()
+                };
+
+                match svc.play_song(&play_req).await {
+                    Ok(outcome) => {
+                        if stop_flag.load(Ordering::SeqCst)
+                            || outcome.report.outcome == OsuPlayOutcomeKind::Aborted
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let mut guard = inner_arc.lock().await;
+                        if guard.auto_play_generation == loop_gen {
+                            guard.auto_play_enabled = false;
+                        }
+                        break;
+                    }
+                }
+
+                // In Headless mode, avoid infinite busy loops in tests when queue drains.
+                if loop_mode == OsuPlayMode::Headless {
+                    let has_more_queued = {
+                        let guard = inner_arc.lock().await;
+                        guard.queue.next_queued().is_some()
+                    };
+                    if !has_more_queued {
+                        let mut guard = inner_arc.lock().await;
+                        if guard.auto_play_generation == loop_gen {
+                            guard.auto_play_enabled = false;
+                        }
+                        break;
+                    }
+                }
+
+                if !sleep_cancellable(Duration::from_millis(2_500), &stop_flag, &weak_inner).await {
+                    break;
+                }
+            }
+        });
     }
 
     pub async fn play_song(&self, req: &OsuPlayRequest) -> Result<OsuPlayOutcome, String> {
-        let req_mode = req.mode.unwrap_or(OsuPlayMode::Headless);
-        if req_mode == OsuPlayMode::Live {
-            let guard = self.inner.lock().await;
-            if !guard.guest_offline_confirmed {
-                return Err(
-                    "Chế độ Live Play yêu cầu xác nhận Guest / Offline trên osu!lazer.".to_owned(),
-                );
-            }
-            return Err(
-                "Đang bật chế độ test headless: không tự điều khiển cửa sổ Live trong phase test."
-                    .to_owned(),
-            );
-        }
-
-        let (entry, request_id, beatmap) = {
+        let (entry, request_id, beatmap, req_mode, profile, live_ctx) = {
             let mut guard = self.inner.lock().await;
+            let req_mode = req.mode.unwrap_or(guard.play_mode);
+            if req_mode == OsuPlayMode::Live {
+                if !guard.guest_offline_confirmed {
+                    return Err(
+                        "Chế độ Live Play yêu cầu xác nhận Guest / Offline trên osu!lazer."
+                            .to_owned(),
+                    );
+                }
+                if guard.live_playing {
+                    return Err(
+                        "Yuna đang chơi Live một bài khác — hãy đợi xong hoặc bấm F9 để nghỉ game."
+                            .to_owned(),
+                    );
+                }
+            }
+
+            let effective_mood = req
+                .mood
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("neutral")
+                .to_owned();
+            let skill_tier = req.skill_tier.unwrap_or(guard.skill_tier);
+
             let mut resolved_req_id: Option<String> = None;
             let mut resolved_entry: Option<OsuCatalogEntry> = None;
 
@@ -825,7 +1152,15 @@ impl OsuSessionService {
                     resolved_entry = next_item.matched;
                 } else if guard.auto_pick_enabled {
                     let recent = guard.queue.recently_played_ids();
-                    if let Some(picked) = guard.library.auto_pick(&recent, None) {
+                    let (min_star, max_star, max_dur) =
+                        mood_star_band(&effective_mood, skill_tier);
+                    if let Some(picked) = guard.library.auto_pick_for_mood(
+                        &recent,
+                        &effective_mood,
+                        min_star,
+                        max_star,
+                        max_dur,
+                    ) {
                         let q = picked.title.clone();
                         let created = guard.queue.enqueue(
                             "Yuna",
@@ -868,41 +1203,103 @@ impl OsuSessionService {
             };
 
             let parsed = OsuBeatmap::parse(&raw_osu).map_err(|e| e.to_string())?;
+            let humanize = req.humanize.unwrap_or(guard.humanize_enabled);
+            let social_energy = req.social_energy.unwrap_or(0.75).clamp(0.0, 1.0);
+            let seed = compute_play_seed(&entry.title, now_unix_ms());
+            let profile = OsuAimProfile {
+                skill: OsuSkillProfile {
+                    tier: skill_tier,
+                    mood: effective_mood,
+                    social_energy,
+                    seed,
+                    humanize,
+                },
+                ..OsuAimProfile::default()
+            };
+
             guard.loaded_beatmap = Some(parsed.clone());
             guard.loaded_source = Some(entry.id.clone());
             guard.game_mode_active = true;
-            guard.play_mode = OsuPlayMode::Headless;
-            guard.mode = OsuSessionMode::HeadlessReady;
+            guard.play_mode = req_mode;
+
+            let live_ctx = if req_mode == OsuPlayMode::Live {
+                guard.mode = OsuSessionMode::ArmedLive;
+                guard.live_playing = true;
+                guard.live_stop_flag.store(false, Ordering::SeqCst);
+                guard.f9_soft_stopped = false;
+                guard.live_kill_switch.reset();
+                Some((
+                    Arc::clone(&guard.live_stop_flag),
+                    guard.live_kill_switch.clone(),
+                ))
+            } else {
+                guard.mode = OsuSessionMode::HeadlessReady;
+                None
+            };
+
             if let Some(ref rid) = resolved_req_id {
                 guard.queue.mark_active(rid);
             }
-            (entry, resolved_req_id, parsed)
+            (entry, resolved_req_id, parsed, req_mode, profile, live_ctx)
         };
 
-        let fault_at = req.fault_at_ms.unwrap_or(2_000);
-        let fault = parse_fault_mode(req.inject_fault.as_deref(), fault_at)?;
-        let report = tokio::task::spawn_blocking(move || {
-            HeadlessOsuRunner::run(&beatmap, &OsuAimProfile::default(), fault)
-        })
-        .await
-        .map_err(|e| format!("headless gameplay task failed: {e}"))?;
+        let report_result: Result<OsuSimulationReport, String> = if req_mode == OsuPlayMode::Live {
+            let (stop_flag, kill_switch) =
+                live_ctx.expect("live context must be initialized for Live mode");
+            let cfg = LiveOsuPlaybackConfig {
+                profile,
+                auto_focus_window: req.auto_focus_window.unwrap_or(true),
+                start_delay_ms: req.start_delay_ms.unwrap_or(1_200),
+                search_and_enter_title: req
+                    .search_in_game
+                    .unwrap_or(true)
+                    .then(|| entry.title.clone()),
+            };
+            match tokio::task::spawn_blocking(move || {
+                run_live_playback(&beatmap, &cfg, &stop_flag, &kill_switch)
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(e) => Err(format!("live gameplay task failed: {e}")),
+            }
+        } else {
+            let fault_at = req.fault_at_ms.unwrap_or(2_000);
+            let fault = parse_fault_mode(req.inject_fault.as_deref(), fault_at)?;
+            tokio::task::spawn_blocking(move || HeadlessOsuRunner::run(&beatmap, &profile, fault))
+                .await
+                .map_err(|e| format!("headless gameplay task failed: {e}"))
+        };
 
         let mut guard = self.inner.lock().await;
-        if let Some(ref rid) = request_id {
-            if report.completed {
-                guard.queue.mark_completed(rid);
-            } else {
-                guard.queue.skip(rid);
+        if req_mode == OsuPlayMode::Live {
+            guard.live_playing = false;
+        }
+        match report_result {
+            Ok(report) => {
+                if let Some(ref rid) = request_id {
+                    if report.completed {
+                        guard.queue.mark_completed(rid);
+                    } else {
+                        guard.queue.skip(rid);
+                    }
+                }
+                push_recent_prompts(&mut guard.recent_brain_events, &report.brain_prompts);
+                guard.last_simulation = Some(report.clone());
+
+                Ok(OsuPlayOutcome {
+                    played_entry: entry,
+                    request_id,
+                    report,
+                })
+            }
+            Err(err) => {
+                if let Some(ref rid) = request_id {
+                    guard.queue.skip(rid);
+                }
+                Err(err)
             }
         }
-        push_recent_prompts(&mut guard.recent_brain_events, &report.brain_prompts);
-        guard.last_simulation = Some(report.clone());
-
-        Ok(OsuPlayOutcome {
-            played_entry: entry,
-            request_id,
-            report,
-        })
     }
 
     pub async fn load_demo_beatmap(&self) -> Result<OsuBeatmapSummary, String> {
@@ -1020,13 +1417,159 @@ impl OsuSessionService {
 
     pub async fn stop(&self) {
         let mut guard = self.inner.lock().await;
+        guard.live_stop_flag.store(true, Ordering::SeqCst);
+        guard.live_kill_switch.trigger();
+        guard.auto_play_enabled = false;
+        guard.auto_play_generation = guard.auto_play_generation.wrapping_add(1);
+        guard.f9_watcher_generation = guard.f9_watcher_generation.wrapping_add(1);
         guard.game_mode_active = false;
+        guard.live_playing = false;
         guard.mode = OsuSessionMode::Stopped;
+    }
+
+    /// Gracefully stops osu! gameplay (`F9` soft-stop) so Yuna can chat & say goodbye
+    /// while AGY ACP and TTS remain 100% live (NEVER triggers Global `KillSwitch`).
+    pub async fn soft_stop_for_outro(&self, current_mood: &str) -> Value {
+        let mut guard = self.inner.lock().await;
+        guard.live_stop_flag.store(true, Ordering::SeqCst);
+        guard.auto_play_enabled = false;
+        guard.auto_play_generation = guard.auto_play_generation.wrapping_add(1);
+        guard.f9_watcher_generation = guard.f9_watcher_generation.wrapping_add(1);
+        guard.game_mode_active = false;
+        guard.live_playing = false;
+        guard.mode = OsuSessionMode::Stopped;
+        guard.f9_soft_stopped = true;
+
+        let mood_clean = {
+            let trimmed = current_mood.trim();
+            if trimmed.is_empty() {
+                "neutral"
+            } else {
+                trimmed
+            }
+        };
+
+        let (outro_prompt, outro_spoken_vi) = if let Some(ref rep) = guard.last_simulation {
+            let song_label = format!("{} - {}", rep.beatmap.artist, rep.beatmap.title);
+            let (outcome_tag, outcome_vi) = match rep.outcome {
+                OsuPlayOutcomeKind::Passed => ("Pass", "pass khá gọn"),
+                OsuPlayOutcomeKind::ClutchPassed => ("Clutch", "suýt fail nhưng clutch cực căng"),
+                OsuPlayOutcomeKind::Failed => ("Fail", "tạch giữa chừng hơi cay nhưng vui"),
+                OsuPlayOutcomeKind::Aborted => ("Stopped", "tạm dừng giữa chừng"),
+            };
+            let spoken = format!(
+                "Mình vừa nghỉ tay sau bài {} ({}, acc {:.1}%) rồi nha mọi người. Cảm ơn mấy bạn đã request bài và cổ vũ, giờ tụi mình tám chuyện thêm xíu trước khi chào tạm biệt nhé!",
+                rep.beatmap.title, outcome_vi, rep.accuracy_pct
+            );
+            let prompt = format!(
+                "[GAME_SOFT_STOPPED_OUTRO] Host pressed F9 to stop osu! gameplay gracefully (mood={mood_clean}, last_song=\"{song_label}\", outcome={outcome_tag}, acc={:.1}%, min_hp={:.1}%). Stop talking about or picking next maps; chat warmly about the session, thank viewers and requesters, and smoothly guide toward saying goodbye while AGY ACP and TTS stay live.",
+                rep.accuracy_pct, rep.min_hp_pct
+            );
+            (prompt, spoken)
+        } else {
+            let spoken = "Mình vừa tạm nghỉ tay chơi osu! rồi nha mọi người. Cảm ơn mấy bạn đã ở lại xem cùng mình, giờ tụi mình trò chuyện thêm một lát trước khi kết thúc stream nhé!".to_owned();
+            let prompt = format!(
+                "[GAME_SOFT_STOPPED_OUTRO] Host pressed F9 to stop osu! gameplay gracefully (mood={mood_clean}, last_song=none). Stop talking about or picking next maps; chat warmly with viewers, thank everyone for hanging out, and smoothly guide toward saying goodbye while AGY ACP and TTS stay live."
+            );
+            (prompt, spoken)
+        };
+
+        guard.last_outro_message = Some(outro_spoken_vi.clone());
+        push_recent_prompts(&mut guard.recent_brain_events, std::slice::from_ref(&outro_prompt));
+
+        json!({
+            "ok": true,
+            "soft_stopped": true,
+            "kill_switch_active": false,
+            "tts_and_agy_alive": true,
+            "outro_prompt": outro_prompt,
+            "outro_spoken_vi": outro_spoken_vi,
+        })
+    }
+
+    pub(crate) async fn broadcast_outro_to_mind(
+        mind: &MindHub,
+        outro_spoken_vi: &str,
+        outro_prompt: &str,
+    ) {
+        let lip_sync = build_outro_lip_sync(outro_spoken_vi);
+        let _ = mind.publish_lip_sync(lip_sync);
+        if !outro_prompt.trim().is_empty() {
+            let impulse = Impulse::new(
+                "game_soft_stopped_outro",
+                "osu_soft_stop",
+                ImpulsePriority::High,
+                outro_prompt,
+                now_unix_ms() as i64,
+            );
+            let _ = mind.submit_impulse(impulse).await;
+        }
+    }
+
+    pub async fn tiktok_bridge_status(&self) -> TikTokBridgeStatus {
+        let mut guard = self.inner.lock().await;
+        refresh_tiktok_bridge_status(&mut guard)
+    }
+
+    pub async fn connect_tiktok_bridge(
+        &self,
+        raw_username: &str,
+        transport_url: &str,
+        auth_token: Option<&str>,
+    ) -> Result<TikTokBridgeStatus, String> {
+        let username = validate_tiktok_username(raw_username)?;
+        let script_path = locate_tiktok_bridge_script().ok_or_else(|| {
+            "Không tìm thấy scripts/tiktok_chat_bridge.py để kết nối chat TikTok Live.".to_owned()
+        })?;
+        let python_bin = env::var("YUNA_PYTHON_EXE")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "python".to_owned());
+
+        let mut guard = self.inner.lock().await;
+        terminate_tiktok_bridge(&mut guard);
+
+        let mut cmd = StdCommand::new(&python_bin);
+        cmd.arg(&script_path)
+            .arg("--username")
+            .arg(&username)
+            .arg("--transport")
+            .arg(transport_url);
+        if let Some(tok) = auth_token.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.arg("--token").arg(tok);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let child = cmd.spawn().map_err(|e| {
+            format!(
+                "Không khởi chạy được TikTok chat bridge ({python_bin} {}): {e}",
+                script_path.display()
+            )
+        })?;
+
+        guard.tiktok_bridge_username = Some(username);
+        guard.tiktok_bridge_child = Some(child);
+        Ok(refresh_tiktok_bridge_status(&mut guard))
+    }
+
+    pub async fn disconnect_tiktok_bridge(&self) -> TikTokBridgeStatus {
+        let mut guard = self.inner.lock().await;
+        terminate_tiktok_bridge(&mut guard);
+        guard.tiktok_bridge_username = None;
+        TikTokBridgeStatus {
+            running: false,
+            username: None,
+            script_available: locate_tiktok_bridge_script().is_some(),
+        }
     }
 
     pub async fn status_snapshot(&self) -> Value {
         let install_path = Self::detect_osu_install();
-        let guard = self.inner.lock().await;
+        let mut guard = self.inner.lock().await;
+        let tiktok_bridge = refresh_tiktok_bridge_status(&mut guard);
         let downloads_dir = guard
             .data_dir
             .join("osu_downloads")
@@ -1043,6 +1586,13 @@ impl OsuSessionService {
             "viewer_requests_enabled": guard.viewer_requests_enabled,
             "auto_pick_enabled": guard.auto_pick_enabled,
             "auto_download_enabled": guard.auto_download_enabled,
+            "skill_tier": guard.skill_tier,
+            "humanize_enabled": guard.humanize_enabled,
+            "auto_play_enabled": guard.auto_play_enabled,
+            "live_playing": guard.live_playing,
+            "f9_soft_stopped": guard.f9_soft_stopped,
+            "last_outro_message": guard.last_outro_message,
+            "tiktok_bridge": tiktok_bridge,
             "filter_config": guard.filter_config,
             "downloaded_count": guard.downloaded_sets.len(),
             "downloads_dir": downloads_dir,
@@ -1055,6 +1605,169 @@ impl OsuSessionService {
             "last_simulation": guard.last_simulation,
             "recent_brain_events": guard.recent_brain_events,
         })
+    }
+}
+
+pub fn mood_star_band(mood: &str, tier: OsuSkillTier) -> (f32, f32, Option<u64>) {
+    let normalized = mood.trim().to_ascii_lowercase();
+    let (mut min_star, mut max_star, max_duration_secs) = match normalized.as_str() {
+        "focused" => (6.5_f32, 8.2_f32, None),
+        "happy" | "teasing" | "energetic" => (5.0_f32, 7.8_f32, None),
+        "curious" => (4.5_f32, 8.0_f32, None),
+        "sleepy" | "chill" => (1.0_f32, 4.5_f32, Some(300)),
+        _ => (4.0_f32, 7.5_f32, None),
+    };
+    match tier {
+        OsuSkillTier::Casual5Star => {
+            max_star = max_star.min(5.5);
+            min_star = min_star.min((max_star - 1.5).max(1.0));
+        }
+        OsuSkillTier::Expert7To8Star => {}
+        OsuSkillTier::Challenge8Plus => {
+            min_star = 7.5;
+            max_star = 9.5;
+        }
+    }
+    (min_star, max_star, max_duration_secs)
+}
+
+fn compute_play_seed(title: &str, now_ms: u64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ now_ms;
+    for byte in title.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if hash == 0 { 1 } else { hash }
+}
+
+async fn sleep_cancellable(
+    total: Duration,
+    stop_flag: &AtomicBool,
+    weak_inner: &Weak<Mutex<OsuServiceInner>>,
+) -> bool {
+    let step = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < total {
+        if stop_flag.load(Ordering::SeqCst) || weak_inner.strong_count() == 0 {
+            return false;
+        }
+        let chunk = (total - elapsed).min(step);
+        tokio::time::sleep(chunk).await;
+        elapsed += chunk;
+    }
+    !stop_flag.load(Ordering::SeqCst) && weak_inner.strong_count() > 0
+}
+
+fn build_outro_lip_sync(spoken_text: &str) -> LipSyncBroadcast {
+    const FRAME_MS: u32 = 20;
+    let mut frames = Vec::new();
+    for word in spoken_text.split_whitespace() {
+        let word_len = word.chars().count().clamp(1, 8);
+        let active_frames = (word_len.div_ceil(2) + 1).clamp(2, 5);
+        for idx in 0..active_frames {
+            let phase = (idx as f32 + 1.0) / (active_frames as f32 + 1.0);
+            let env = (phase * std::f32::consts::PI).sin().clamp(0.18, 0.85);
+            frames.push((env * 0.78).clamp(0.0, 1.0));
+        }
+        let ends_sentence = word.ends_with(['.', '!', '?', '…']);
+        let pause_frames = if ends_sentence { 4 } else { 1 };
+        frames.extend(std::iter::repeat_n(0.05, pause_frames));
+        if frames.len() >= 220 {
+            break;
+        }
+    }
+    if frames.is_empty() {
+        frames.extend([0.25, 0.55, 0.72, 0.48, 0.22, 0.05]);
+    }
+    frames.truncate(220);
+    let duration_ms = frames.len() as u64 * u64::from(FRAME_MS);
+    LipSyncBroadcast {
+        frames,
+        frame_ms: FRAME_MS,
+        duration_ms,
+        source: "osu_soft_stop_outro".to_owned(),
+    }
+}
+
+pub fn validate_tiktok_username(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    if stripped.is_empty() || stripped.len() > 48 {
+        return Err(
+            "Tên kênh TikTok không hợp lệ (cần 1–48 ký tự gồm chữ, số, '_' hoặc '.').".to_owned(),
+        );
+    }
+    if !stripped
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+    {
+        return Err(
+            "Tên kênh TikTok chỉ được chứa chữ không dấu, số, '_' hoặc '.'.".to_owned(),
+        );
+    }
+    Ok(stripped.to_owned())
+}
+
+pub fn locate_tiktok_bridge_script() -> Option<PathBuf> {
+    if let Some(explicit) = env::var_os("YUNA_TIKTOK_BRIDGE_SCRIPT") {
+        let candidate = PathBuf::from(explicit);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        let mut cursor = Some(cwd.as_path());
+        for _ in 0..4 {
+            let Some(dir) = cursor else { break };
+            let candidate = dir.join("scripts").join("tiktok_chat_bridge.py");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            cursor = dir.parent();
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        let mut cursor = exe.parent();
+        for _ in 0..5 {
+            let Some(dir) = cursor else { break };
+            let candidate = dir.join("scripts").join("tiktok_chat_bridge.py");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            cursor = dir.parent();
+        }
+    }
+    None
+}
+
+fn terminate_tiktok_bridge(inner: &mut OsuServiceInner) {
+    if let Some(mut child) = inner.tiktok_bridge_child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn refresh_tiktok_bridge_status(inner: &mut OsuServiceInner) -> TikTokBridgeStatus {
+    let script_available = locate_tiktok_bridge_script().is_some();
+    let running = if let Some(child) = inner.tiktok_bridge_child.as_mut() {
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) | Err(_) => {
+                inner.tiktok_bridge_child = None;
+                false
+            }
+        }
+    } else {
+        false
+    };
+    TikTokBridgeStatus {
+        running,
+        username: if running {
+            inner.tiktok_bridge_username.clone()
+        } else {
+            None
+        },
+        script_available,
     }
 }
 

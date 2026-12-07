@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Coffee,
   Download,
   ExternalLink,
   FolderSearch,
@@ -10,22 +11,29 @@ import {
   Music2,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   ShieldCheck,
   SkipForward,
   Sparkles,
   Square,
+  Star,
   Trash2,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
 import type {
   MindSnapshotPayload,
   OsuCatalogEntry,
   OsuPlayMode,
+  OsuPlayOutcomeKind,
   OsuSimulationReport,
+  OsuSkillTier,
   OsuStatusResponse,
   SongFilterDecision,
+  TikTokBridgeStatus,
 } from '../types/yuna';
 
 interface OsuGameDeckViewProps {
@@ -51,6 +59,39 @@ const MOOD_PRESETS: Array<{ id: string; label: string }> = [
   { id: 'neutral', label: 'Bình thường' },
   { id: 'sleepy', label: 'Buồn ngủ' },
 ];
+
+const SKILL_TIER_PRESETS: Array<{ id: OsuSkillTier; label: string }> = [
+  { id: 'casual_5_star', label: '5★ Giải trí' },
+  { id: 'expert_7_to_8_star', label: '7★–8★ Cao thủ' },
+  { id: 'challenge_8_plus', label: '8★+ Thử thách' },
+];
+
+function formatStarRating(starRating?: number | null): string | null {
+  if (typeof starRating !== 'number' || !Number.isFinite(starRating) || starRating <= 0) {
+    return null;
+  }
+  return `${starRating.toFixed(2)}★`;
+}
+
+function outcomeBadge(
+  outcome?: OsuPlayOutcomeKind,
+  completed?: boolean,
+): { text: string; tone: string } {
+  switch (outcome) {
+    case 'passed':
+      return { text: 'PASS', tone: 'mint' };
+    case 'clutch_passed':
+      return { text: 'SUÝT FAIL · CLUTCH!', tone: 'sakura' };
+    case 'failed':
+      return { text: 'FAIL', tone: 'danger' };
+    case 'aborted':
+      return { text: 'NGẮT AN TOÀN', tone: 'amber' };
+    default:
+      return completed
+        ? { text: 'PASS', tone: 'mint' }
+        : { text: 'NGẮT AN TOÀN', tone: 'amber' };
+  }
+}
 
 function formatDurationMmSs(ms: number): string {
   const secs = Math.max(0, Math.ceil(ms / 1000));
@@ -78,11 +119,20 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
   const [status, setStatus] = useState<OsuStatusResponse | null>(null);
   const [mindState, setMindState] = useState<MindSnapshotPayload | null>(null);
   const [selectedMode, setSelectedMode] = useState<OsuPlayMode>('headless');
+  const [skillTier, setSkillTier] = useState<OsuSkillTier>('expert_7_to_8_star');
+  const [humanizeEnabled, setHumanizeEnabled] = useState(true);
+  const [autoPlayEnabled, setAutoPlayEnabled] = useState(false);
   const [guestConfirmed, setGuestConfirmed] = useState(false);
   const [viewerReqEnabled, setViewerReqEnabled] = useState(true);
   const [autoPickEnabled, setAutoPickEnabled] = useState(true);
   const [autoDownloadEnabled, setAutoDownloadEnabled] = useState(false);
   const [moodFilterEnabled, setMoodFilterEnabled] = useState(true);
+  const [outroNotice, setOutroNotice] = useState<{
+    spoken: string;
+    ttsAndAgyAlive: boolean;
+  } | null>(null);
+  const [tiktokBridge, setTiktokBridge] = useState<TikTokBridgeStatus | null>(null);
+  const [tiktokUsername, setTiktokUsername] = useState('');
   const [declinedOffer, setDeclinedOffer] = useState<{
     requester: string;
     query: string;
@@ -110,10 +160,11 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     async (queryOverride?: string, onlineOverride?: boolean) => {
       const q = queryOverride !== undefined ? queryOverride : searchQuery;
       const onl = onlineOverride !== undefined ? onlineOverride : includeOnline;
-      const [st, found, mind] = await Promise.all([
+      const [st, found, mind, ttStatus] = await Promise.all([
         yunaApi.getOsuStatus(token).catch(() => null),
         yunaApi.searchOsuSongs(q, onl, 14, token).catch(() => null),
         yunaApi.getMindState(token).catch(() => null),
+        yunaApi.getTikTokBridgeStatus(token).catch(() => null),
       ]);
       if (mind) {
         setMindState(mind);
@@ -121,13 +172,34 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
       if (st) {
         setStatus(st);
         setSelectedMode(st.play_mode);
+        if (st.skill_tier) {
+          setSkillTier(st.skill_tier);
+        }
+        if (typeof st.humanize_enabled === 'boolean') {
+          setHumanizeEnabled(st.humanize_enabled);
+        }
+        if (typeof st.auto_play_enabled === 'boolean') {
+          setAutoPlayEnabled(st.auto_play_enabled);
+        }
         setGuestConfirmed(st.guest_offline_confirmed);
         setViewerReqEnabled(st.viewer_requests_enabled);
         setAutoPickEnabled(st.auto_pick_enabled);
         setAutoDownloadEnabled(st.auto_download_enabled);
         setMoodFilterEnabled(st.filter_config?.enabled ?? true);
+        if (st.f9_soft_stopped && st.last_outro_message) {
+          setOutroNotice((prev) =>
+            prev ?? { spoken: st.last_outro_message!, ttsAndAgyAlive: true },
+          );
+        }
         if (st.last_simulation) {
           setReport(st.last_simulation);
+        }
+      }
+      const bridge = st?.tiktok_bridge ?? ttStatus;
+      if (bridge) {
+        setTiktokBridge(bridge);
+        if (bridge.username) {
+          setTiktokUsername((prev) => prev || `@${bridge.username!.replace(/^@+/, '')}`);
         }
       }
       if (found) {
@@ -142,22 +214,38 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  const buildActivatePayload = (
+    overrides?: Partial<{
+      active: boolean;
+      mode: OsuPlayMode;
+      guest_offline_confirmed: boolean;
+      viewer_requests_enabled: boolean;
+      auto_pick_enabled: boolean;
+      auto_download_enabled: boolean;
+      mood_filter_enabled: boolean;
+      skill_tier: OsuSkillTier;
+      humanize_enabled: boolean;
+      auto_play_enabled: boolean;
+    }>,
+  ) => ({
+    active: overrides?.active ?? status?.game_mode_active ?? false,
+    mode: overrides?.mode ?? selectedMode,
+    guest_offline_confirmed: overrides?.guest_offline_confirmed ?? guestConfirmed,
+    viewer_requests_enabled: overrides?.viewer_requests_enabled ?? viewerReqEnabled,
+    auto_pick_enabled: overrides?.auto_pick_enabled ?? autoPickEnabled,
+    auto_download_enabled: overrides?.auto_download_enabled ?? autoDownloadEnabled,
+    mood_filter_enabled: overrides?.mood_filter_enabled ?? moodFilterEnabled,
+    skill_tier: overrides?.skill_tier ?? skillTier,
+    humanize_enabled: overrides?.humanize_enabled ?? humanizeEnabled,
+    auto_play_enabled: overrides?.auto_play_enabled ?? autoPlayEnabled,
+  });
+
   const handleActivate = async () => {
     setBusy(true);
     setNotice(null);
+    setOutroNotice(null);
     try {
-      await yunaApi.activateOsuMode(
-        {
-          active: true,
-          mode: selectedMode,
-          guest_offline_confirmed: guestConfirmed,
-          viewer_requests_enabled: viewerReqEnabled,
-          auto_pick_enabled: autoPickEnabled,
-          auto_download_enabled: autoDownloadEnabled,
-          mood_filter_enabled: moodFilterEnabled,
-        },
-        token,
-      );
+      await yunaApi.activateOsuMode(buildActivatePayload({ active: true }), token);
       setNotice({
         ok: true,
         text:
@@ -190,21 +278,68 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     }
   };
 
+  const handleSoftStopForOutro = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.softStopOsuForOutro(token);
+      setOutroNotice({
+        spoken:
+          res.outro_spoken_vi ||
+          'Yuna tạm cất chuột nghỉ game osu! nha mọi người, mình ngồi nói chuyện thêm chút rồi chào tạm biệt nhé!',
+        ttsAndAgyAlive: res.tts_and_agy_alive,
+      });
+      await refreshAll();
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể kích hoạt F9 nghỉ game.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetSkillTier = async (tier: OsuSkillTier) => {
+    setSkillTier(tier);
+    await yunaApi.activateOsuMode(buildActivatePayload({ skill_tier: tier }), token).catch(() => null);
+    const label = SKILL_TIER_PRESETS.find((t) => t.id === tier)?.label ?? tier;
+    setNotice({ ok: true, text: `Đã chọn trình độ Yuna: ${label}.` });
+    await refreshAll();
+  };
+
+  const handleToggleHumanize = async (checked: boolean) => {
+    setHumanizeEnabled(checked);
+    await yunaApi
+      .activateOsuMode(buildActivatePayload({ humanize_enabled: checked }), token)
+      .catch(() => null);
+    setNotice({
+      ok: true,
+      text: checked
+        ? 'Đã bật chế độ chơi như người thật (Pass / Suýt Fail / Fail theo HP thực).'
+        : 'Đã chuyển về chế độ chuẩn xác tuyệt đối (deterministic).',
+    });
+    await refreshAll();
+  };
+
+  const handleToggleAutoPlay = async (checked: boolean) => {
+    setAutoPlayEnabled(checked);
+    await yunaApi
+      .activateOsuMode(buildActivatePayload({ auto_play_enabled: checked }), token)
+      .catch(() => null);
+    setNotice({
+      ok: true,
+      text: checked
+        ? 'Đã bật Auto-Play theo Mood (tự nối bài trong hàng chờ hoặc tự chọn bài phù hợp).'
+        : 'Đã tắt Auto-Play tự động.',
+    });
+    await refreshAll();
+  };
+
   const handleToggleViewerReq = async (checked: boolean) => {
     setViewerReqEnabled(checked);
     await yunaApi
-      .activateOsuMode(
-        {
-          active: status?.game_mode_active ?? false,
-          mode: selectedMode,
-          guest_offline_confirmed: guestConfirmed,
-          viewer_requests_enabled: checked,
-          auto_pick_enabled: autoPickEnabled,
-          auto_download_enabled: autoDownloadEnabled,
-          mood_filter_enabled: moodFilterEnabled,
-        },
-        token,
-      )
+      .activateOsuMode(buildActivatePayload({ viewer_requests_enabled: checked }), token)
       .catch(() => null);
     await refreshAll();
   };
@@ -212,18 +347,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
   const handleToggleAutoDownload = async (checked: boolean) => {
     setAutoDownloadEnabled(checked);
     await yunaApi
-      .activateOsuMode(
-        {
-          active: status?.game_mode_active ?? false,
-          mode: selectedMode,
-          guest_offline_confirmed: guestConfirmed,
-          viewer_requests_enabled: viewerReqEnabled,
-          auto_pick_enabled: autoPickEnabled,
-          auto_download_enabled: checked,
-          mood_filter_enabled: moodFilterEnabled,
-        },
-        token,
-      )
+      .activateOsuMode(buildActivatePayload({ auto_download_enabled: checked }), token)
       .catch(() => null);
     await refreshAll();
   };
@@ -231,18 +355,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
   const handleToggleMoodFilter = async (checked: boolean) => {
     setMoodFilterEnabled(checked);
     await yunaApi
-      .activateOsuMode(
-        {
-          active: status?.game_mode_active ?? false,
-          mode: selectedMode,
-          guest_offline_confirmed: guestConfirmed,
-          viewer_requests_enabled: viewerReqEnabled,
-          auto_pick_enabled: autoPickEnabled,
-          auto_download_enabled: autoDownloadEnabled,
-          mood_filter_enabled: checked,
-        },
-        token,
-      )
+      .activateOsuMode(buildActivatePayload({ mood_filter_enabled: checked }), token)
       .catch(() => null);
     setNotice({
       ok: true,
@@ -251,6 +364,61 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         : 'Đã tạm tắt lọc bài theo Mood (nhận thẳng mọi độ dài).',
     });
     await refreshAll();
+  };
+
+  const handleConnectTikTok = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = tiktokUsername.trim().replace(/^@+/, '');
+    if (!cleaned) {
+      setNotice({ ok: false, text: 'Vui lòng nhập @tiktok_id của kênh đang phát trực tiếp.' });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.connectTikTokBridge(cleaned, token);
+      const nextBridge: TikTokBridgeStatus = res.status ?? {
+        running: res.running,
+        username: res.username ?? cleaned,
+        script_available: res.script_available ?? true,
+      };
+      setTiktokBridge(nextBridge);
+      setNotice({
+        ok: true,
+        text: `Đã kết nối chat TikTok Live thật với @${nextBridge.username ?? cleaned}.`,
+      });
+      await refreshAll();
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể kết nối cầu chat TikTok Live.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisconnectTikTok = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.disconnectTikTokBridge(token);
+      const nextBridge: TikTokBridgeStatus = res.status ?? {
+        running: res.running,
+        username: res.username ?? null,
+        script_available: res.script_available ?? true,
+      };
+      setTiktokBridge(nextBridge);
+      setNotice({ ok: true, text: 'Đã ngắt kết nối chat TikTok Live.' });
+      await refreshAll();
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể ngắt kết nối TikTok Live.',
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSetMood = async (moodId: string) => {
@@ -498,27 +666,44 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     }
   };
 
-  const handlePlay = async (opts: { songId?: string; requestId?: string; nextInQueue?: boolean }) => {
+  const handlePlay = async (opts: {
+    songId?: string;
+    requestId?: string;
+    nextInQueue?: boolean;
+    modeOverride?: OsuPlayMode;
+  }) => {
     setBusy(true);
     setNotice(null);
+    const effectiveMode = opts.modeOverride ?? selectedMode;
     try {
       const res = await yunaApi.playOsuSong(
         {
           song_id: opts.songId,
           request_id: opts.requestId,
           next_in_queue: opts.nextInQueue,
-          mode: 'headless',
-          inject_fault: faultMode,
+          mode: effectiveMode,
+          skill_tier: skillTier,
+          humanize: humanizeEnabled,
+          auto_focus_window: true,
+          search_in_game: effectiveMode === 'live',
+          mood: mindState?.mood,
+          social_energy: mindState?.affect.drives.social_energy,
+          inject_fault: effectiveMode === 'headless' ? faultMode : 'none',
           fault_at_ms: 2000,
         },
         token,
       );
       setReport(res.report);
+      const badge = outcomeBadge(res.report.outcome, res.report.completed);
+      const modeText = effectiveMode === 'live' ? 'Live osu!lazer' : 'Headless · 0 Input OS';
       setNotice({
-        ok: res.report.completed,
-        text: res.report.completed
-          ? `Yuna chơi xong "${res.played_entry.title}" (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · 0 Input OS)`
-          : `Guard đã ngắt an toàn khi chơi "${res.played_entry.title}": ${res.report.aborted_reason}`,
+        ok: res.report.completed && res.report.outcome !== 'failed',
+        text:
+          res.report.outcome === 'failed'
+            ? `Yuna bị FAIL "${res.played_entry.title}" (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
+            : res.report.completed
+              ? `Yuna chơi xong "${res.played_entry.title}" [${badge.text}] (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
+              : `Guard đã ngắt an toàn khi chơi "${res.played_entry.title}": ${res.report.aborted_reason ?? 'stopped'}`,
       });
       await refreshAll();
     } catch (err) {
@@ -618,6 +803,21 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               </button>
               <button
                 type="button"
+                className="btn-secondary"
+                style={{
+                  borderColor: 'rgba(122, 208, 167, 0.48)',
+                  background: 'rgba(122, 208, 167, 0.12)',
+                  color: '#cbffea',
+                }}
+                onClick={() => void handleSoftStopForOutro()}
+                disabled={busy}
+                title="Dừng game mềm (F9) để Yuna nghỉ chơi, trò chuyện và chào tạm biệt viewers — KHÔNG tắt AGY hay TTS"
+              >
+                <Coffee size={13} />
+                F9 · Nghỉ Game &amp; Chào Viewers
+              </button>
+              <button
+                type="button"
                 className="icon-btn barge-in-btn"
                 onClick={() => void handleStop()}
                 disabled={busy}
@@ -625,6 +825,77 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 <Square size={12} />
                 Dừng &amp; Ngắt Phím (F9 / Esc)
               </button>
+            </div>
+          </div>
+
+          {/* Skill Tier, Humanize & Auto-Play Controls */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: 10,
+              borderRadius: 10,
+              border: '1px solid var(--border-hairline)',
+              background: 'var(--bg-sunken)',
+            }}
+            aria-label="Trình độ Yuna và tùy chọn chơi tự nhiên"
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Star size={13} color="#E8BA78" />
+                Trình độ Yuna:
+              </span>
+              <div className="osu-mode-toggle" role="group" aria-label="Chọn trình độ Yuna">
+                {SKILL_TIER_PRESETS.map((tier) => (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    className={`osu-mode-pill ${skillTier === tier.id ? 'active' : ''}`}
+                    onClick={() => void handleSetSkillTier(tier.id)}
+                    disabled={busy}
+                  >
+                    {tier.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <label
+                className="stage-checkbox-pill"
+                title="Mô phỏng độ rung tay, thể lực và thanh HP thật: có thể Pass, Suýt Fail (Clutch) hoặc Fail ở map 8★+"
+              >
+                <input
+                  type="checkbox"
+                  checked={humanizeEnabled}
+                  onChange={(e) => void handleToggleHumanize(e.target.checked)}
+                />
+                <span>Chơi như người thật (Pass/Suýt Fail/Fail)</span>
+              </label>
+              <label
+                className="stage-checkbox-pill"
+                title="Tự động nối bài tiếp theo trong hàng đợi hoặc tự chọn bài phù hợp Mood Yuna"
+              >
+                <input
+                  type="checkbox"
+                  checked={autoPlayEnabled}
+                  onChange={(e) => void handleToggleAutoPlay(e.target.checked)}
+                />
+                <span>Auto-Play theo Mood</span>
+              </label>
+              {status?.live_playing && <span className="tag sakura">ĐANG CHƠI LIVE</span>}
             </div>
           </div>
 
@@ -642,6 +913,24 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 Quét Ngay
               </button>
             </form>
+          )}
+
+          {outroNotice && (
+            <div
+              className="alert-inline mint"
+              style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+              role="status"
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong>F9 Nghỉ Game Mềm · Yuna Outro:</strong>
+                <span className="tag mint">
+                  {outroNotice.ttsAndAgyAlive
+                    ? 'AGY Brain + TTS vẫn đang sống · Chat Viewers bình thường'
+                    : 'Đã dừng game an toàn'}
+                </span>
+              </div>
+              <span>&ldquo;{outroNotice.spoken}&rdquo;</span>
+            </div>
           )}
 
           {notice && <div className={`alert-inline ${notice.ok ? 'mint' : ''}`}>{notice.text}</div>}
@@ -708,6 +997,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 ) : (
                   searchResults.map((song) => {
                     const src = sourceLabel(song.source);
+                    const starText = formatStarRating(song.star_rating);
                     return (
                       <div key={song.id} className="song-row">
                         <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -715,6 +1005,12 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                             <strong style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>
                               {song.artist} - {song.title} [{song.version}]
                             </strong>
+                            {starText && (
+                              <span className="tag amber" title="Độ khó ước lượng (Star Rating)">
+                                <Star size={10} />
+                                {starText}
+                              </span>
+                            )}
                             <span className={`tag ${src.tone}`}>{src.text}</span>
                           </div>
                           <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -774,7 +1070,11 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                                 style={{ padding: '6px 11px', fontSize: 12 }}
                                 onClick={() => void handlePlay({ songId: song.id })}
                                 disabled={busy}
-                                title="Chạy bài này ở chế độ Headless"
+                                title={
+                                  selectedMode === 'live'
+                                    ? 'Chơi bài này trực tiếp trên osu!lazer (Live Mode)'
+                                    : 'Chạy bài này ở chế độ Headless'
+                                }
                               >
                                 <Play size={12} />
                                 Chơi
@@ -834,6 +1134,87 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
             </div>
 
             <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {/* Real TikTok Live Chat Bridge Bar */}
+              <form
+                onSubmit={handleConnectTikTok}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  padding: 10,
+                  borderRadius: 10,
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-sunken)',
+                }}
+                aria-label="Kết nối chat TikTok Live thật"
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Radio size={14} color={tiktokBridge?.running ? '#9CE2C1' : '#D99BBE'} />
+                  <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+                    Kết Nối Chat TikTok Live Thật
+                  </strong>
+                  <span
+                    className={`tag ${
+                      tiktokBridge?.running
+                        ? 'mint'
+                        : tiktokBridge && !tiktokBridge.script_available
+                          ? 'amber'
+                          : ''
+                    }`}
+                  >
+                    {tiktokBridge?.running ? (
+                      <>
+                        <Wifi size={10} />
+                        LIVE · @{tiktokBridge.username}
+                      </>
+                    ) : tiktokBridge && !tiktokBridge.script_available ? (
+                      'Chưa thấy bridge script'
+                    ) : (
+                      <>
+                        <WifiOff size={10} />
+                        Chưa kết nối
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: '1 1 260px', justifyContent: 'flex-end' }}>
+                  <input
+                    type="text"
+                    className="field-input mono"
+                    style={{ maxWidth: 210, padding: '6px 10px', fontSize: 12 }}
+                    value={tiktokUsername}
+                    onChange={(e) => setTiktokUsername(e.target.value)}
+                    placeholder="@tiktok_id"
+                    aria-label="TikTok ID kênh livestream"
+                    disabled={busy || tiktokBridge?.running}
+                  />
+                  {tiktokBridge?.running ? (
+                    <button
+                      type="button"
+                      className="icon-btn barge-in-btn"
+                      onClick={() => void handleDisconnectTikTok()}
+                      disabled={busy}
+                    >
+                      <WifiOff size={12} />
+                      Ngắt kết nối
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      style={{ padding: '6px 12px', fontSize: 12 }}
+                      disabled={busy || !tiktokUsername.trim()}
+                    >
+                      <Wifi size={12} />
+                      Kết nối TikTok
+                    </button>
+                  )}
+                </div>
+              </form>
+
               {/* Mood & Queue Duration Filter Strip */}
               <div
                 style={{
@@ -974,6 +1355,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                     const durationText = item.matched?.duration_ms
                       ? formatDurationMmSs(item.matched.duration_ms)
                       : null;
+                    const starText = formatStarRating(item.matched?.star_rating);
                     return (
                       <div key={item.id} className="queue-row">
                         <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -985,6 +1367,12 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                             <strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
                               {item.matched ? item.matched.title : item.raw_query}
                             </strong>
+                            {starText && (
+                              <span className="tag amber" title="Độ khó ước lượng (Star Rating)">
+                                <Star size={10} />
+                                {starText}
+                              </span>
+                            )}
                             {durationText && (
                               <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                                 ({durationText})
@@ -1116,7 +1504,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => void handlePlay({ nextInQueue: true })}
+                onClick={() => void handlePlay({ nextInQueue: true, modeOverride: 'headless' })}
                 disabled={busy}
               >
                 <Play size={13} />
@@ -1126,12 +1514,68 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
 
             {report ? (
               <>
+                {(() => {
+                  const outcome = outcomeBadge(report.outcome, report.completed);
+                  const reportStar = formatStarRating(
+                    report.star_rating ?? report.beatmap.star_rating,
+                  );
+                  const minHpText =
+                    typeof report.min_hp_pct === 'number' && Number.isFinite(report.min_hp_pct)
+                      ? `${report.min_hp_pct.toFixed(0)}%`
+                      : null;
+                  const finalHpText =
+                    typeof report.final_hp_pct === 'number' && Number.isFinite(report.final_hp_pct)
+                      ? `${report.final_hp_pct.toFixed(0)}%`
+                      : null;
+                  return (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        border: '1px solid var(--border-hairline)',
+                        background: 'var(--bg-sunken)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span className={`tag ${outcome.tone}`} style={{ fontWeight: 700 }}>
+                          {outcome.text}
+                        </span>
+                        {reportStar && (
+                          <span className="tag amber">
+                            <Star size={10} />
+                            {reportStar}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {minHpText && (
+                          <span
+                            className={`tag ${
+                              (report.min_hp_pct ?? 100) < 20 ? 'sakura' : 'mint'
+                            }`}
+                          >
+                            Min HP: {minHpText}
+                          </span>
+                        )}
+                        {finalHpText && (
+                          <span className="tag sky">Final HP: {finalHpText}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="telemetry-kv">
                   <div className="kv-cell">
                     <span className="flag-label">Accuracy / Trạng thái</span>
                     <span className="flag-val">
                       {report.accuracy_pct.toFixed(1)}% ·{' '}
-                      {report.completed ? 'COMPLETED' : 'SAFE ABORT'}
+                      {outcomeBadge(report.outcome, report.completed).text}
                     </span>
                   </div>
                   <div className="kv-cell">

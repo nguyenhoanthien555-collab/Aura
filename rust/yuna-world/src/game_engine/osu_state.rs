@@ -24,11 +24,13 @@ pub struct OsuWindowState {
     pub viewport: (i32, i32, i32, i32),
     pub focused: bool,
     pub valid: bool,
+    #[serde(default)]
+    pub minimized: bool,
 }
 
 impl OsuWindowState {
     pub const fn is_ready_for_input(&self) -> bool {
-        self.valid && self.focused && self.hwnd != 0 && self.pid != 0
+        !self.minimized && self.valid && self.focused && self.hwnd != 0 && self.pid != 0
     }
 }
 
@@ -116,6 +118,7 @@ impl Win32OsuWindowReader {
                 l_param: isize,
             ) -> i32;
             fn IsWindowVisible(hwnd: isize) -> i32;
+            fn IsIconic(hwnd: isize) -> i32;
             fn GetWindowTextLengthW(hwnd: isize) -> i32;
             fn GetWindowTextW(hwnd: isize, lpstring: *mut u16, nmaxcount: i32) -> i32;
             fn GetWindowThreadProcessId(hwnd: isize, lpdwprocessid: *mut u32) -> u32;
@@ -150,27 +153,38 @@ impl Win32OsuWindowReader {
 
                 let mut pid: u32 = 0;
                 GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid == 0 {
+                    return 1;
+                }
+                let minimized = IsIconic(hwnd) != 0;
                 let mut rect = Rect {
                     left: 0,
                     top: 0,
                     right: 0,
                     bottom: 0,
                 };
-                if GetWindowRect(hwnd, &mut rect) == 0 {
-                    return 1;
-                }
-                let width = rect.right.saturating_sub(rect.left);
-                let height = rect.bottom.saturating_sub(rect.top);
-                if pid == 0 || width <= 0 || height <= 0 {
+                let got_rect = GetWindowRect(hwnd, &mut rect) != 0;
+                let width = if got_rect {
+                    rect.right.saturating_sub(rect.left)
+                } else {
+                    0
+                };
+                let height = if got_rect {
+                    rect.bottom.saturating_sub(rect.top)
+                } else {
+                    0
+                };
+                if !minimized && (width <= 0 || height <= 0) {
                     return 1;
                 }
 
                 state.found = Some(OsuWindowState {
                     hwnd: hwnd as u64,
                     pid,
-                    viewport: (rect.left, rect.top, width, height),
-                    focused: hwnd == state.fg_hwnd,
+                    viewport: (rect.left, rect.top, width.max(0), height.max(0)),
+                    focused: !minimized && hwnd == state.fg_hwnd,
                     valid: true,
+                    minimized,
                 });
                 0
             }
@@ -190,6 +204,41 @@ impl Win32OsuWindowReader {
     #[cfg(not(windows))]
     pub fn query_window(&self) -> OsuWindowState {
         OsuWindowState::default()
+    }
+
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    pub fn restore_and_focus_window(hwnd: u64) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        const SW_RESTORE: i32 = 9;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn IsWindow(hwnd: isize) -> i32;
+            fn IsIconic(hwnd: isize) -> i32;
+            fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+            fn SetForegroundWindow(hwnd: isize) -> i32;
+            fn GetForegroundWindow() -> isize;
+        }
+        let h = hwnd as isize;
+        // SAFETY: Validated `hwnd != 0` and checked with `IsWindow` before invoking `ShowWindow` / `SetForegroundWindow`.
+        unsafe {
+            if IsWindow(h) == 0 {
+                return false;
+            }
+            if IsIconic(h) != 0 {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let focused = SetForegroundWindow(h) != 0;
+            focused || GetForegroundWindow() == h
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn restore_and_focus_window(hwnd: u64) -> bool {
+        let _ = hwnd;
+        false
     }
 }
 
@@ -247,5 +296,34 @@ mod tests {
         assert!(is_osu_window_title("osu!  - xi - FREEDOM DiVE"));
         assert!(!is_osu_window_title("osu! - Google Chrome"));
         assert!(!is_osu_window_title("Visual Studio Code"));
+    }
+
+    #[test]
+    fn minimized_window_blocks_input_readiness_and_serde_defaults_false() {
+        let ready = OsuWindowState {
+            hwnd: 0x1000,
+            pid: 4242,
+            viewport: (0, 0, 1920, 1080),
+            focused: true,
+            valid: true,
+            minimized: false,
+        };
+        assert!(ready.is_ready_for_input());
+
+        let minimized = OsuWindowState {
+            minimized: true,
+            ..ready
+        };
+        assert!(!minimized.is_ready_for_input());
+
+        // Legacy JSON missing `minimized` deserializes cleanly with `minimized: false`.
+        let legacy_json =
+            r#"{"hwnd":4096,"pid":4242,"viewport":[0,0,1920,1080],"focused":true,"valid":true}"#;
+        let parsed: OsuWindowState =
+            serde_json::from_str(legacy_json).expect("deserialize legacy window state");
+        assert!(!parsed.minimized);
+        assert!(parsed.is_ready_for_input());
+
+        assert!(!Win32OsuWindowReader::restore_and_focus_window(0));
     }
 }

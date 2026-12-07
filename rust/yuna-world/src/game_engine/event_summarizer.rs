@@ -29,6 +29,20 @@ pub enum GameSummaryEvent {
         accuracy: f32,
         timestamp_ms: u64,
     },
+    ClutchSave {
+        beatmap_title: String,
+        lowest_hp_pct: f32,
+        combo: u32,
+        timestamp_ms: u64,
+    },
+    MapFailed {
+        beatmap_title: String,
+        progress_pct: f32,
+        max_combo: u32,
+        misses: u32,
+        accuracy: f32,
+        timestamp_ms: u64,
+    },
 }
 
 impl GameSummaryEvent {
@@ -70,6 +84,30 @@ impl GameSummaryEvent {
                 let title = display_map_title(beatmap_title);
                 format!(
                     "[osu!] Map finished: \"{title}\" (score {score}, max combo {max_combo}x, misses {misses}, acc {accuracy:.1}%)"
+                )
+            }
+            Self::ClutchSave {
+                beatmap_title,
+                lowest_hp_pct,
+                combo,
+                ..
+            } => {
+                let title = display_map_title(beatmap_title);
+                format!(
+                    "[osu!] Clutch save on \"{title}\" (survived at {lowest_hp_pct:.1}% HP, {combo}x combo)"
+                )
+            }
+            Self::MapFailed {
+                beatmap_title,
+                progress_pct,
+                max_combo,
+                misses,
+                accuracy,
+                ..
+            } => {
+                let title = display_map_title(beatmap_title);
+                format!(
+                    "[osu!] Map failed: \"{title}\" at {progress_pct:.1}% (max combo {max_combo}x, misses {misses}, acc {accuracy:.1}%)"
                 )
             }
         }
@@ -271,6 +309,7 @@ mod tests {
                 viewport: (0, 0, 1920, 1080),
                 focused: true,
                 valid: true,
+                minimized: false,
             },
             beatmap_title: "xi - FREEDOM DiVE [FOUR DIMENSIONS]".into(),
             combo,
@@ -354,5 +393,38 @@ mod tests {
         assert!(brain_text.contains("Map finished"));
         assert!(brain_text.contains("987654"));
         assert!(!brain_text.contains("rgb"));
+    }
+
+    #[test]
+    fn formats_clutch_save_and_map_failed_events_for_brain() {
+        let clutch = GameSummaryEvent::ClutchSave {
+            beatmap_title: "xi - FREEDOM DiVE [FOUR DIMENSIONS]".into(),
+            lowest_hp_pct: 9.4,
+            combo: 245,
+            timestamp_ms: 42_000,
+        };
+        let clutch_text = clutch.format_for_brain();
+        assert!(clutch_text.contains("Clutch save"));
+        assert!(clutch_text.contains("9.4% HP"));
+        assert!(clutch_text.contains("245x"));
+
+        let failed = GameSummaryEvent::MapFailed {
+            beatmap_title: "xi - FREEDOM DiVE [FOUR DIMENSIONS]".into(),
+            progress_pct: 63.5,
+            max_combo: 312,
+            misses: 9,
+            accuracy: 91.2,
+            timestamp_ms: 58_000,
+        };
+        let fail_text = failed.format_for_brain();
+        assert!(fail_text.contains("Map failed"));
+        assert!(fail_text.contains("63.5%"));
+        assert!(fail_text.contains("312x"));
+        assert!(fail_text.contains("misses 9"));
+
+        let roundtrip: GameSummaryEvent =
+            serde_json::from_str(&serde_json::to_string(&failed).expect("ser"))
+                .expect("de");
+        assert_eq!(roundtrip, failed);
     }
 }

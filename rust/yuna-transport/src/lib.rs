@@ -203,6 +203,10 @@ impl Transport {
         &self.osu_service
     }
 
+    pub(crate) fn auth_token(&self) -> Option<&str> {
+        self.config.auth_token.as_deref()
+    }
+
     pub fn with_local_llm(mut self, local_llm: Arc<local_inference::OnDemandLocalLlm>) -> Self {
         self.local_llm = Some(local_llm);
         self
@@ -550,6 +554,22 @@ impl Transport {
                 post(hybrid_routes::post_osu_simulate),
             )
             .route("/api/game/osu/stop", post(hybrid_routes::post_osu_stop))
+            .route(
+                "/api/game/osu/soft-stop",
+                post(hybrid_routes::post_osu_soft_stop),
+            )
+            .route(
+                "/api/stream/tiktok/status",
+                get(hybrid_routes::get_tiktok_bridge_status),
+            )
+            .route(
+                "/api/stream/tiktok/connect",
+                post(hybrid_routes::post_tiktok_bridge_connect),
+            )
+            .route(
+                "/api/stream/tiktok/disconnect",
+                post(hybrid_routes::post_tiktok_bridge_disconnect),
+            )
             .route(
                 "/api/game/osu/songs/search",
                 get(hybrid_routes::get_osu_song_search),

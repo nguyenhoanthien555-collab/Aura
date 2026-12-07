@@ -243,7 +243,7 @@ impl OsuInputGuard {
         if !window.valid || window.hwnd == 0 || window.pid == 0 {
             return Err(InputGuardRejection::WindowInvalid);
         }
-        if !window.focused {
+        if !window.focused || window.minimized {
             return Err(InputGuardRejection::WindowUnfocused);
         }
         self.bound_window = Some(BoundOsuWindow {
@@ -275,7 +275,7 @@ impl OsuInputGuard {
         if !window.valid || window.hwnd == 0 || window.pid == 0 {
             return Err(InputGuardRejection::WindowInvalid);
         }
-        if !window.focused {
+        if !window.focused || window.minimized {
             return Err(InputGuardRejection::WindowUnfocused);
         }
         let Some(bound) = self.bound_window else {
@@ -626,6 +626,7 @@ mod tests {
             viewport: (0, 0, 1920, 1080),
             focused: true,
             valid: true,
+            minimized: false,
         }
     }
 

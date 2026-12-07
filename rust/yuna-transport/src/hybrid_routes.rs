@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -21,7 +23,7 @@ use crate::{
     osu_service::{
         OsuActivateRequest, OsuAutoPickRequest, OsuDownloadRequest, OsuEnqueueOutcome,
         OsuLibraryScanRequest, OsuLoadBeatmapRequest, OsuOpenInGameRequest, OsuPlayRequest,
-        OsuQueueRequestBody, OsuSimulateRequest,
+        OsuQueueRequestBody, OsuSessionService, OsuSimulateRequest,
     },
     stage_window::StageLaunchRequest,
     unauthorized,
@@ -591,6 +593,112 @@ pub(crate) async fn post_osu_stop(
     .into_response()
 }
 
+pub(crate) async fn post_osu_soft_stop(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    if let Some(cm) = &state.conversation_manager {
+        let mut ctrl = cm.osu_controller().lock().await;
+        let _ = ctrl.disarm();
+    }
+    let mind_snap = state.mind.snapshot().await;
+    let mut payload = state.osu_service.soft_stop_for_outro(&mind_snap.mood).await;
+    let spoken = payload["outro_spoken_vi"].as_str().unwrap_or("").to_owned();
+    let prompt = payload["outro_prompt"].as_str().unwrap_or("").to_owned();
+    OsuSessionService::broadcast_outro_to_mind(&state.mind, &spoken, &prompt).await;
+    let kill_active = state.mind.kill_switch().is_triggered();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("kill_switch_active".to_owned(), json!(kill_active));
+        obj.insert("tts_and_agy_alive".to_owned(), json!(!kill_active));
+    }
+    Json(payload).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TikTokConnectRequest {
+    username: String,
+}
+
+pub(crate) async fn get_tiktok_bridge_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let st = state.osu_service.tiktok_bridge_status().await;
+    Json(st).into_response()
+}
+
+pub(crate) async fn post_tiktok_bridge_connect(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<TikTokConnectRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let port = resolve_transport_port(&headers);
+    let transport_url = format!("http://127.0.0.1:{port}");
+    match state
+        .osu_service
+        .connect_tiktok_bridge(&body.username, &transport_url, state.auth_token())
+        .await
+    {
+        Ok(st) => Json(json!({
+            "ok": true,
+            "running": st.running,
+            "username": st.username,
+            "script_available": st.script_available,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "ok": false,
+                "running": false,
+                "error": err,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_tiktok_bridge_disconnect(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let st = state.osu_service.disconnect_tiktok_bridge().await;
+    Json(json!({
+        "ok": true,
+        "running": st.running,
+        "username": st.username,
+        "script_available": st.script_available,
+    }))
+    .into_response()
+}
+
+fn resolve_transport_port(headers: &HeaderMap) -> u16 {
+    if let Some(host_val) = headers.get(header::HOST).and_then(|v| v.to_str().ok())
+        && let Some((_, port_str)) = host_val.rsplit_once(':')
+        && let Ok(parsed) = port_str.trim().parse::<u16>()
+        && parsed > 0
+    {
+        return parsed;
+    }
+    std::env::var("YUNA_TRANSPORT_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or(8012)
+}
+
 #[derive(Deserialize, Default)]
 pub(crate) struct OsuSearchQuery {
     #[serde(default)]
@@ -724,9 +832,19 @@ pub(crate) async fn post_osu_auto_pick(
         return unauthorized(reason);
     }
     let req = body.map(|b| b.0).unwrap_or_default();
+    let live_mood = if req
+        .mood_hint
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        req.mood_hint.clone()
+    } else {
+        Some(state.mind.snapshot().await.mood)
+    };
     match state
         .osu_service
-        .auto_pick_song(req.mood_hint.as_deref(), req.requester.as_deref())
+        .auto_pick_song(live_mood.as_deref(), req.requester.as_deref())
         .await
     {
         Ok(item) => Json(json!({ "ok": true, "item": item })).into_response(),
@@ -788,7 +906,11 @@ pub(crate) async fn post_osu_activate(
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
-    match state.osu_service.activate(&body).await {
+    match state
+        .osu_service
+        .activate_with_mind(&body, Some(Arc::clone(&state.mind)))
+        .await
+    {
         Ok(status) => Json(json!({ "ok": true, "status": status })).into_response(),
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -806,7 +928,16 @@ pub(crate) async fn post_osu_play(
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
-    let req = body.map(|b| b.0).unwrap_or_default();
+    let mut req = body.map(|b| b.0).unwrap_or_default();
+    if req.mood.is_none() || req.social_energy.is_none() {
+        let mind_snap = state.mind.snapshot().await;
+        if req.mood.is_none() {
+            req.mood = Some(mind_snap.mood);
+        }
+        if req.social_energy.is_none() {
+            req.social_energy = Some(mind_snap.affect.drives.social_energy as f32);
+        }
+    }
     match state.osu_service.play_song(&req).await {
         Ok(outcome) => {
             if req.record_to_memory.unwrap_or(false)

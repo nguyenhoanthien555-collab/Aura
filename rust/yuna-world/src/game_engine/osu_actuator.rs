@@ -141,6 +141,42 @@ impl Win32OsuActuator {
     pub const fn bound_viewport(&self) -> Option<(i32, i32, i32, i32)> {
         self.bound_viewport
     }
+
+    /// Sends Unicode characters for `query` followed by `VK_RETURN` via `SendInput`.
+    /// Refuses to emit any OS input unless `bound_viewport` is set.
+    pub fn send_search_and_enter(&mut self, query: &str) -> io::Result<()> {
+        if self.bound_viewport.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing Win32 search input without bound osu! viewport",
+            ));
+        }
+
+        #[cfg(windows)]
+        {
+            win32_mouse_and_hotkey::send_unicode_search_and_enter(query)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = query;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Win32OsuActuator is only supported on Windows",
+            ))
+        }
+    }
+}
+
+/// Polls ONLY `VK_F9` (`0x78`) via `GetAsyncKeyState` on Windows (`false` on non-Windows).
+pub fn is_f9_pressed() -> bool {
+    #[cfg(windows)]
+    {
+        win32_mouse_and_hotkey::is_f9_key_down()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -149,15 +185,19 @@ mod win32_mouse_and_hotkey {
     use std::io;
 
     const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
     const MOUSEEVENTF_MOVE: u32 = 0x0001;
     const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
 
     const SM_XVIRTUALSCREEN: i32 = 76;
     const SM_YVIRTUALSCREEN: i32 = 77;
     const SM_CXVIRTUALSCREEN: i32 = 78;
     const SM_CYVIRTUALSCREEN: i32 = 79;
 
+    const VK_RETURN: u16 = 0x0D;
     const VK_ESCAPE: i32 = 0x1B;
     const VK_F9: i32 = 0x78;
 
@@ -253,12 +293,107 @@ mod win32_mouse_and_hotkey {
         Ok(())
     }
 
+    pub fn is_f9_key_down() -> bool {
+        // SAFETY: Read-only Win32 async key state polling for VK_F9 (0x78) only.
+        unsafe { (GetAsyncKeyState(VK_F9) as u16 & 0x8000) != 0 }
+    }
+
     pub fn is_emergency_stop_key_down() -> bool {
         // SAFETY: Read-only Win32 async key state polling for F9 or Esc.
         unsafe {
             (GetAsyncKeyState(VK_F9) as u16 & 0x8000) != 0
                 || (GetAsyncKeyState(VK_ESCAPE) as u16 & 0x8000) != 0
         }
+    }
+
+    pub fn send_unicode_search_and_enter(query: &str) -> io::Result<()> {
+        let sanitized: String = query
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(96)
+            .collect();
+
+        if !sanitized.is_empty() {
+            let mut inputs: Vec<Input> = Vec::with_capacity(sanitized.len() * 2);
+            for unit in sanitized.encode_utf16() {
+                inputs.push(Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: 0,
+                            w_scan: unit,
+                            dw_flags: KEYEVENTF_UNICODE,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                });
+                inputs.push(Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: 0,
+                            w_scan: unit,
+                            dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                });
+            }
+            // SAFETY: `inputs` is a contiguous slice of valid Win32 `INPUT` structs.
+            let sent = unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    std::mem::size_of::<Input>() as i32,
+                )
+            };
+            if sent != inputs.len() as u32 {
+                return Err(io::Error::last_os_error());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(180));
+        }
+
+        let enter = [
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: VK_RETURN,
+                        w_scan: 0,
+                        dw_flags: 0,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: VK_RETURN,
+                        w_scan: 0,
+                        dw_flags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+        ];
+        // SAFETY: `enter` is stack-allocated with exact Win32 `INPUT` layout and size.
+        let sent = unsafe {
+            SendInput(
+                enter.len() as u32,
+                enter.as_ptr(),
+                std::mem::size_of::<Input>() as i32,
+            )
+        };
+        if sent != enter.len() as u32 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
@@ -371,9 +506,14 @@ mod tests {
     }
 
     #[test]
-    fn win32_actuator_refuses_cursor_move_when_unbound() {
+    fn win32_actuator_refuses_cursor_move_and_search_when_unbound() {
         let mut act = Win32OsuActuator::new();
         let err = act.move_cursor(100, 100).expect_err("must refuse unbound");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let search_err = act
+            .send_search_and_enter("FREEDOM DiVE")
+            .expect_err("must refuse search without bound viewport");
+        assert_eq!(search_err.kind(), io::ErrorKind::InvalidInput);
     }
 }

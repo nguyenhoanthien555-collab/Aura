@@ -238,6 +238,8 @@ pub struct OsuBeatmapSummary {
     pub ar: f64,
     pub od: f64,
     pub hp: f64,
+    #[serde(default)]
+    pub star_rating: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -364,6 +366,117 @@ impl OsuBeatmap {
         )
     }
 
+    /// Deterministic osu!standard star rating estimator driven by jump spacing/velocity,
+    /// stream density, slider velocity, and AR/CS/OD difficulty settings.
+    /// Clamped to `0.5..=12.0` and rounded to 2 decimal places.
+    pub fn estimate_star_rating(&self) -> f32 {
+        if self.hit_objects.is_empty() {
+            return 0.5;
+        }
+
+        let radius = self.difficulty.circle_radius_osu_px();
+        let cs_scale = (36.48 / radius).clamp(0.7, 1.85);
+
+        let mut aim_strain = 0.0f64;
+        let mut speed_strain = 0.0f64;
+
+        let section_len_ms = 400u64;
+        let first_time = self.hit_objects[0].time_ms;
+        let mut current_section = 0u64;
+        let mut current_aim_peak = 0.0f64;
+        let mut current_speed_peak = 0.0f64;
+        let mut aim_peaks: Vec<f64> = Vec::new();
+        let mut speed_peaks: Vec<f64> = Vec::new();
+
+        for pair in self.hit_objects.windows(2) {
+            let prev = &pair[0];
+            let curr = &pair[1];
+
+            if matches!(prev.kind, HitObjectKind::Spinner { .. })
+                || matches!(curr.kind, HitObjectKind::Spinner { .. })
+            {
+                continue;
+            }
+
+            let prev_end_pos = match &prev.kind {
+                HitObjectKind::Circle => (prev.x, prev.y),
+                HitObjectKind::Slider { .. } => prev.position_at_ms(prev.end_time_ms(), 260.0),
+                HitObjectKind::Spinner { .. } => OSU_SPINNER_CENTER,
+            };
+
+            let dt_ms = (curr.time_ms.saturating_sub(prev.time_ms) as f64).max(35.0);
+            let dt_s = dt_ms / 1000.0;
+
+            let start_dist = ((curr.x - prev.x).powi(2) + (curr.y - prev.y).powi(2)).sqrt();
+            let end_dist =
+                ((curr.x - prev_end_pos.0).powi(2) + (curr.y - prev_end_pos.1).powi(2)).sqrt();
+            let mut eff_dist = 0.65 * start_dist + 0.35 * end_dist;
+
+            if let HitObjectKind::Slider {
+                pixel_length,
+                slides,
+                ..
+            } = &prev.kind
+            {
+                let slider_travel = pixel_length * f64::from((*slides).max(1));
+                eff_dist += (slider_travel * 0.22).min(160.0);
+            }
+
+            let norm_dist = (eff_dist * cs_scale) / 50.0;
+
+            // Aim strain: spacing velocity normalized by circle size.
+            let aim_inst = norm_dist.powf(0.95) / dt_s.max(0.045);
+            let aim_decay = (-dt_s / 0.30).exp();
+            aim_strain = aim_strain * aim_decay + aim_inst * (1.0 - aim_decay);
+
+            // Speed/stream strain: note density weighted by spacing.
+            let notes_per_sec = (1.0 / dt_s.max(0.042)).min(26.0);
+            let speed_inst =
+                (notes_per_sec * 0.52).powf(1.65) * (1.0 + 0.20 * norm_dist.min(2.5));
+            let speed_decay = (-dt_s / 0.35).exp();
+            speed_strain = speed_strain * speed_decay + speed_inst * (1.0 - speed_decay);
+
+            let sec_idx = curr.time_ms.saturating_sub(first_time) / section_len_ms;
+            if sec_idx != current_section {
+                aim_peaks.push(current_aim_peak);
+                speed_peaks.push(current_speed_peak);
+                current_section = sec_idx;
+                current_aim_peak = aim_strain;
+                current_speed_peak = speed_strain;
+            } else {
+                current_aim_peak = current_aim_peak.max(aim_strain);
+                current_speed_peak = current_speed_peak.max(speed_strain);
+            }
+        }
+        aim_peaks.push(current_aim_peak);
+        speed_peaks.push(current_speed_peak);
+
+        let weighted_peak = |mut peaks: Vec<f64>| -> f64 {
+            peaks.sort_by(|a, b| b.total_cmp(a));
+            let mut weight = 1.0f64;
+            let mut num = 0.0f64;
+            let mut den = 0.0f64;
+            for p in peaks.into_iter().take(48) {
+                num += p * weight;
+                den += weight;
+                weight *= 0.90;
+            }
+            if den <= f64::EPSILON { 0.0 } else { num / den }
+        };
+
+        let aim_sr = 1.00 * weighted_peak(aim_peaks).sqrt();
+        let speed_sr = 1.24 * weighted_peak(speed_peaks).sqrt();
+
+        let ar_bonus = ((self.difficulty.approach_rate - 8.5).max(0.0) * 0.16).min(0.45)
+            - ((7.5 - self.difficulty.approach_rate).max(0.0) * 0.08).min(0.40);
+        let od_bonus = ((self.difficulty.overall_difficulty - 7.5).max(0.0) * 0.08).min(0.25);
+        let cs_bonus = ((self.difficulty.circle_size - 4.0).max(0.0) * 0.12).min(0.35);
+
+        let raw_sr = aim_sr.max(speed_sr) + 0.18 * aim_sr.min(speed_sr) + ar_bonus + od_bonus + cs_bonus;
+        let clamped = raw_sr.clamp(0.5, 12.0);
+        ((clamped * 100.0).round() / 100.0) as f32
+    }
+
     pub fn summary(&self) -> OsuBeatmapSummary {
         let mut circles = 0usize;
         let mut sliders = 0usize;
@@ -394,6 +507,7 @@ impl OsuBeatmap {
             ar: self.difficulty.approach_rate,
             od: self.difficulty.overall_difficulty,
             hp: self.difficulty.hp_drain_rate,
+            star_rating: self.estimate_star_rating(),
         }
     }
 }
@@ -863,5 +977,63 @@ mod tests {
             OsuBeatmap::parse(mania),
             Err(BeatmapParseError::UnsupportedMode(3))
         ));
+    }
+
+    #[test]
+    fn estimate_star_rating_scales_monotonically_from_chill_to_expert_7_8_and_brutal() {
+        let mut easy_raw = String::from(
+            "osu file format v14\n[General]\nMode: 0\n[Metadata]\nTitle:Easy\nArtist:Test\nVersion:Easy\n[Difficulty]\nHPDrainRate:3\nCircleSize:3.5\nOverallDifficulty:5\nApproachRate:7\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,500,4,2,0,100,1,0\n[HitObjects]\n",
+        );
+        for i in 0..32u64 {
+            let x = 180 + (i % 4) * 40;
+            let y = 160 + ((i / 4) % 2) * 40;
+            easy_raw.push_str(&format!("{x},{y},{},1,0\n", 500 + i * 250));
+        }
+
+        let mut expert_jump_raw = String::from(
+            "osu file format v14\n[General]\nMode: 0\n[Metadata]\nTitle:Expert Jumps\nArtist:Test\nVersion:Extra\n[Difficulty]\nHPDrainRate:6\nCircleSize:4.2\nOverallDifficulty:9\nApproachRate:9.6\nSliderMultiplier:1.8\nSliderTickRate:1\n[TimingPoints]\n0,300,4,2,0,100,1,0\n[HitObjects]\n",
+        );
+        for i in 0..64u64 {
+            let (x, y) = match i % 4 {
+                0 => (96, 80),
+                1 => (416, 110),
+                2 => (120, 310),
+                _ => (400, 290),
+            };
+            expert_jump_raw.push_str(&format!("{x},{y},{},1,0\n", 500 + i * 150));
+        }
+
+        let mut expert_stream_raw = String::from(
+            "osu file format v14\n[General]\nMode: 0\n[Metadata]\nTitle:Expert Stream\nArtist:Test\nVersion:Four Dimensions\n[Difficulty]\nHPDrainRate:6\nCircleSize:4.2\nOverallDifficulty:9.2\nApproachRate:9.5\nSliderMultiplier:1.8\nSliderTickRate:1\n[TimingPoints]\n0,270,4,2,0,100,1,0\n[HitObjects]\n",
+        );
+        for i in 0..80u64 {
+            let angle = (i as f64) * 0.42;
+            let x = (256.0 + 130.0 * angle.cos()).round() as i32;
+            let y = (192.0 + 110.0 * angle.sin()).round() as i32;
+            expert_stream_raw.push_str(&format!("{x},{y},{},1,0\n", 500 + i * 68));
+        }
+
+        let easy = OsuBeatmap::parse(&easy_raw).expect("parse easy");
+        let jumps = OsuBeatmap::parse(&expert_jump_raw).expect("parse expert jumps");
+        let stream = OsuBeatmap::parse(&expert_stream_raw).expect("parse expert stream");
+
+        let easy_sr = easy.estimate_star_rating();
+        let jump_sr = jumps.estimate_star_rating();
+        let stream_sr = stream.estimate_star_rating();
+
+        assert_eq!(easy_sr, easy.summary().star_rating);
+        assert_eq!(easy_sr, easy.estimate_star_rating()); // deterministic
+        assert!((0.5..=12.0).contains(&easy_sr));
+        assert!(easy_sr <= 4.2, "easy map should be chill <= 4.2★, got {easy_sr}");
+        assert!(
+            (6.5..=9.0).contains(&jump_sr),
+            "expert jump map should land in 6.5..=9.0★, got {jump_sr}"
+        );
+        assert!(
+            (6.5..=9.0).contains(&stream_sr),
+            "expert stream map should land in 6.5..=9.0★, got {stream_sr}"
+        );
+        assert!(jump_sr > easy_sr + 3.0);
+        assert!(stream_sr > easy_sr + 3.0);
     }
 }
