@@ -75,4 +75,103 @@ describe('YUNA Web Studio API client', () => {
     expect(url).toContain('valid_at=2026-12-06T00%3A00%3A00Z');
     expect(url).toContain('limit=25');
   });
+
+  it('fetches ACP status with optional Bearer token', async () => {
+    const payload = {
+      enabled: true,
+      connected: true,
+      active_session_id: '0ac5a869-64cf-4afa-bb87-2da3fc0def15',
+      model_id: 'gemini-4-hydrogen-low',
+      workspace_dir: 'D:\\YUNA\\Yuna-VTuber',
+      turns_total: 4,
+      turns_failed: 0,
+      turns_cancelled: 1,
+      reconnects: 0,
+      permission_denials: 0,
+      input_tokens: 1200,
+      output_tokens: 340,
+      cached_read_tokens: 500,
+      last_ttft_ms: 420,
+      last_turn_ms: 1180,
+      last_error: null,
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const status = await yunaApi.getAcpStatus('acp-tok');
+    expect(status).toEqual(payload);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/acp/status');
+    expect(init.method).toBe('GET');
+    expect((init.headers as Headers).get('Authorization')).toBe('Bearer acp-tok');
+  });
+
+  it('fetches Local LLM status and surfaces ApiError on 404', async () => {
+    const payload = {
+      state: 'unloaded',
+      active_inferences: 0,
+      idle_timeout_secs: 300,
+      loaded_at_ms: null,
+      last_used_at_ms: null,
+      vram_released_verified: null,
+      last_error: null,
+      free_ram_mb: 18432,
+      free_vram_mb: 11200,
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Not Found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const status = await yunaApi.getLocalLlmStatus();
+    expect(status).toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/local-llm/status');
+    expect(init.method).toBe('GET');
+
+    const err = await yunaApi.getLocalLlmStatus().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 404, code: 'http_404' });
+  });
+
+  it('triggers voice barge-in via POST /api/voice/barge-in', async () => {
+    const payload = {
+      ok: true,
+      cancelled_acp: true,
+      voice_state: 'interrupted',
+      generation: 7,
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const resp = await yunaApi.triggerVoiceBargeIn('voice-tok');
+    expect(resp).toEqual(payload);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/voice/barge-in');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Headers).get('Authorization')).toBe('Bearer voice-tok');
+  });
 });

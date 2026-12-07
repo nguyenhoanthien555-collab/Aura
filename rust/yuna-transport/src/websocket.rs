@@ -236,6 +236,13 @@ async fn stream(
     if !send(writer, &started, write_deadline(state, deadline)).await {
         return None;
     }
+    let raw_user_input = turn.text.clone();
+    let speaker = turn
+        .context
+        .get("speaker")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("owner")
+        .to_owned();
     let (turn, persona) = match timeout_at(deadline, state.prepare_turn_context(turn)).await {
         Ok(prepared) => prepared,
         Err(_) => return Some((Reply::default(), Some(TurnFailure::Timeout))),
@@ -270,6 +277,9 @@ async fn stream(
     };
     if failure.is_none() {
         reply.text = state.finalize_reply(session_id, &reply.text, persona.as_ref());
+        reply.text = state
+            .post_turn_conversation(session_id, &speaker, &raw_user_input, &reply.text)
+            .await;
     }
     Some((reply, failure))
 }

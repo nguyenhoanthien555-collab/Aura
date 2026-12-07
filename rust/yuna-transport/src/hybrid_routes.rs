@@ -1,0 +1,671 @@
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use yuna_acp::{AcpError, AcpMetricsSnapshot};
+use yuna_agent::{
+    executor::ApprovalGrant,
+    tool_router::{ActionIntent, AuditDecision},
+};
+use yuna_memory::manager::MemoryManagerError;
+use yuna_voice::voice_engine::VoiceEngineState;
+use yuna_world::game_engine::osu_state::{OsuGameplayState, OsuWindowState, Win32OsuWindowReader};
+
+use crate::{
+    Transport,
+    local_inference::{LocalLlmError, LocalLlmState, LocalLlmStatus},
+    unauthorized,
+};
+
+#[derive(Serialize)]
+struct AcpStatusResponse {
+    enabled: bool,
+    #[serde(flatten)]
+    metrics: AcpMetricsSnapshot,
+}
+
+pub(crate) async fn get_acp_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    match &state.acp_provider {
+        Some(acp) => Json(AcpStatusResponse {
+            enabled: true,
+            metrics: acp.metrics_snapshot(),
+        })
+        .into_response(),
+        None => Json(AcpStatusResponse {
+            enabled: false,
+            metrics: AcpMetricsSnapshot::default(),
+        })
+        .into_response(),
+    }
+}
+
+pub(crate) async fn list_acp_sessions(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(acp) = &state.acp_provider else {
+        return acp_disabled_response();
+    };
+    match acp.list_sessions().await {
+        Ok(sessions) => Json(json!({ "enabled": true, "sessions": sessions })).into_response(),
+        Err(err) => acp_error_response(err),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct AcpResumeRequest {
+    session_id: Option<String>,
+}
+
+pub(crate) async fn resume_acp_session(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    payload: Option<Json<AcpResumeRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(acp) = &state.acp_provider else {
+        return acp_disabled_response();
+    };
+    let req = payload.map(|Json(v)| v).unwrap_or_default();
+    match acp.resume_session(req.session_id.as_deref()).await {
+        Ok(session_id) => Json(json!({ "ok": true, "session_id": session_id })).into_response(),
+        Err(err) => acp_error_response(err),
+    }
+}
+
+pub(crate) async fn reset_acp_session(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(acp) = &state.acp_provider else {
+        return acp_disabled_response();
+    };
+    match acp.reset_session().await {
+        Ok(session_id) => Json(json!({ "ok": true, "session_id": session_id })).into_response(),
+        Err(err) => acp_error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AcpSetModelRequest {
+    model_id: String,
+}
+
+pub(crate) async fn set_acp_model(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<AcpSetModelRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(acp) = &state.acp_provider else {
+        return acp_disabled_response();
+    };
+    match acp.set_model(&body.model_id).await {
+        Ok(()) => Json(json!({ "ok": true, "model_id": body.model_id.trim() })).into_response(),
+        Err(err) => acp_error_response(err),
+    }
+}
+
+pub(crate) async fn cancel_acp_turn(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(acp) = &state.acp_provider else {
+        return acp_disabled_response();
+    };
+    match acp.cancel_active_turn().await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => acp_error_response(err),
+    }
+}
+
+pub(crate) async fn get_hybrid_memory_stats(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "available": false, "error": "memory manager not attached" })),
+        )
+            .into_response();
+    };
+    match cm.memory().stats().await {
+        Ok(stats) => Json(json!({ "available": true, "stats": stats })).into_response(),
+        Err(err) => memory_error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MemorySummaryRequest {
+    session_id: Option<String>,
+    summary: String,
+    turn_range: Option<String>,
+}
+
+pub(crate) async fn save_memory_summary(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<MemorySummaryRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "memory manager not attached" })),
+        )
+            .into_response();
+    };
+    let sid = body
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let range = body.turn_range.as_deref().unwrap_or("");
+    match cm
+        .memory()
+        .save_session_summary(sid, &body.summary, range)
+        .await
+    {
+        Ok(saved) => Json(json!({ "ok": true, "summary": saved })).into_response(),
+        Err(err) => memory_error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RouteToolRequest {
+    action_type: String,
+    #[serde(default)]
+    args: Value,
+    #[serde(default)]
+    autonomous: bool,
+    approval_id: Option<String>,
+    approval_fingerprint: Option<String>,
+}
+
+pub(crate) async fn route_tool_intent(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<RouteToolRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return conversation_unavailable_response();
+    };
+
+    let args = if body.args.is_null() {
+        json!({})
+    } else {
+        body.args
+    };
+    let intent = ActionIntent {
+        action_type: body.action_type,
+        args,
+    };
+    let approval = match (body.approval_id, body.approval_fingerprint) {
+        (Some(id), Some(fp)) if !id.trim().is_empty() && !fp.trim().is_empty() => {
+            Some(ApprovalGrant {
+                approval_id: id,
+                fingerprint: fp,
+            })
+        }
+        _ => None,
+    };
+
+    let outcome = cm
+        .route_and_execute_intent(&intent, approval.as_ref(), body.autonomous)
+        .await;
+    let status = match outcome.routed.decision {
+        AuditDecision::Allowed => StatusCode::OK,
+        AuditDecision::ConfirmationRequired | AuditDecision::Denied => StatusCode::FORBIDDEN,
+    };
+    (status, Json(outcome)).into_response()
+}
+
+pub(crate) async fn get_tool_audit(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return Json(json!({ "entries": [] })).into_response();
+    };
+    let entries = cm.tool_router().audit_entries();
+    Json(json!({ "entries": entries })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct WarudoExpressionRequest {
+    preset: Option<String>,
+    expression: Option<String>,
+    intensity: Option<f32>,
+    animation: Option<String>,
+    #[serde(default)]
+    reset: bool,
+}
+
+pub(crate) async fn set_warudo_expression(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<WarudoExpressionRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return conversation_unavailable_response();
+    };
+
+    let intent = if body.reset {
+        ActionIntent {
+            action_type: "warudo.reset".to_owned(),
+            args: json!({}),
+        }
+    } else if let Some(anim) = body.animation.filter(|a| !a.trim().is_empty()) {
+        ActionIntent {
+            action_type: "warudo.animation".to_owned(),
+            args: json!({ "name": anim }),
+        }
+    } else {
+        let preset = body
+            .preset
+            .or(body.expression)
+            .unwrap_or_else(|| "neutral".to_owned());
+        let intensity = body.intensity.unwrap_or(0.75);
+        ActionIntent {
+            action_type: "warudo.expression".to_owned(),
+            args: json!({ "preset": preset, "intensity": intensity }),
+        }
+    };
+
+    let outcome = cm.route_and_execute_intent(&intent, None, false).await;
+    if outcome.routed.decision != AuditDecision::Allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "outcome": outcome })),
+        )
+            .into_response();
+    }
+    if !outcome.executed {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": outcome.detail })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "snapshot": outcome.detail })).into_response()
+}
+
+pub(crate) async fn get_warudo_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return conversation_unavailable_response();
+    };
+    let snap = cm.warudo().lock().await.snapshot();
+    Json(snap).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum OsuEventPayload {
+    Wrapped {
+        state: OsuGameplayState,
+        now_ms: Option<u64>,
+    },
+    Direct(OsuGameplayState),
+}
+
+pub(crate) async fn post_osu_event(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(payload): Json<OsuEventPayload>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return conversation_unavailable_response();
+    };
+    let summary = match payload {
+        OsuEventPayload::Wrapped { state: osu, now_ms } => match now_ms {
+            Some(ts) => cm.ingest_osu_state_at(&osu, ts).await,
+            None => cm.ingest_osu_state(&osu).await,
+        },
+        OsuEventPayload::Direct(osu) => cm.ingest_osu_state(&osu).await,
+    };
+    Json(json!({ "ok": true, "summary": summary })).into_response()
+}
+
+pub(crate) async fn get_osu_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return conversation_unavailable_response();
+    };
+    let live_window = Win32OsuWindowReader::new().query_window();
+    let mut status = cm.osu_status_json().await;
+    if let Some(obj) = status.as_object_mut() {
+        obj.insert(
+            "live_window".to_owned(),
+            serde_json::to_value(live_window).unwrap_or(Value::Null),
+        );
+    }
+    Json(status).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct OsuArmRequest {
+    #[serde(default)]
+    armed: bool,
+    window: Option<OsuWindowState>,
+    approval_id: Option<String>,
+    approval_fingerprint: Option<String>,
+}
+
+pub(crate) async fn arm_osu_controller(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<OsuArmRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return conversation_unavailable_response();
+    };
+
+    if !body.armed {
+        let mut ctrl = cm.osu_controller().lock().await;
+        let _ = ctrl.disarm();
+        return Json(json!({ "ok": true, "armed": false })).into_response();
+    }
+
+    let intent = ActionIntent {
+        action_type: "osu.arm".to_owned(),
+        args: json!({ "armed": true }),
+    };
+    let approval = match (body.approval_id, body.approval_fingerprint) {
+        (Some(id), Some(fp)) if !id.trim().is_empty() && !fp.trim().is_empty() => {
+            Some(ApprovalGrant {
+                approval_id: id,
+                fingerprint: fp,
+            })
+        }
+        _ => None,
+    };
+    let routed = cm
+        .tool_router()
+        .evaluate_intent(&intent, approval.as_ref(), false);
+    if routed.decision != AuditDecision::Allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "armed": false,
+                "decision": routed.decision,
+                "code": routed.code,
+                "reason": routed.reason,
+                "fingerprint": routed.fingerprint,
+            })),
+        )
+            .into_response();
+    }
+
+    let window = body
+        .window
+        .unwrap_or_else(|| Win32OsuWindowReader::new().query_window());
+    let mut ctrl = cm.osu_controller().lock().await;
+    match ctrl.arm(&window) {
+        Ok(()) => Json(json!({
+            "ok": true,
+            "armed": ctrl.is_armed(),
+            "bound_window": ctrl.guard().bound_window,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "ok": false,
+                "armed": false,
+                "error": err.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_voice_barge_in(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    if let Some(cm) = &state.conversation_manager {
+        let outcome = cm.trigger_barge_in().await;
+        return Json(outcome).into_response();
+    }
+
+    let cancelled_acp = if let Some(acp) = &state.acp_provider {
+        if acp.active_session_id().await.is_some() {
+            acp.cancel_active_turn().await.is_ok()
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    Json(json!({
+        "ok": true,
+        "cancelled_acp": cancelled_acp,
+        "voice_state": VoiceEngineState::Listening,
+        "generation": 1,
+    }))
+    .into_response()
+}
+
+pub(crate) async fn get_voice_engine_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(cm) = &state.conversation_manager else {
+        return Json(json!({
+            "available": false,
+            "state": VoiceEngineState::Idle,
+            "generation": 1,
+            "active_turn_id": null,
+        }))
+        .into_response();
+    };
+
+    let engine = cm.voice_engine().lock().await;
+    Json(json!({
+        "available": true,
+        "state": engine.state(),
+        "generation": engine.generation(),
+        "active_turn_id": engine.active_turn_id(),
+        "last_mood_hint": engine.last_mood_hint(),
+        "last_transcript": engine.last_transcript().map(|(s, t)| json!({ "speaker": s, "text": t })),
+    }))
+    .into_response()
+}
+
+pub(crate) async fn get_local_llm_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    match &state.local_llm {
+        Some(llm) => Json(llm.status()).into_response(),
+        None => Json(LocalLlmStatus {
+            state: LocalLlmState::Unloaded,
+            active_inferences: 0,
+            idle_timeout_secs: crate::local_inference::DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS,
+            loaded_at_ms: None,
+            last_used_at_ms: None,
+            vram_released_verified: false,
+            last_error: None,
+            free_ram_mb: 0,
+            free_vram_mb: None,
+        })
+        .into_response(),
+    }
+}
+
+pub(crate) async fn post_local_llm_load(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(llm) = &state.local_llm else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "on-demand local LLM controller not attached" })),
+        )
+            .into_response();
+    };
+    match llm.ensure_loaded().await {
+        Ok(()) => Json(json!({ "ok": true, "status": llm.status() })).into_response(),
+        Err(err) => {
+            let code = match err {
+                LocalLlmError::Budget(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            (
+                code,
+                Json(json!({ "ok": false, "error": err.to_string(), "status": llm.status() })),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub(crate) async fn post_local_llm_unload(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let Some(llm) = &state.local_llm else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "on-demand local LLM controller not attached" })),
+        )
+            .into_response();
+    };
+    match llm.force_unload().await {
+        Ok(unloaded) => {
+            Json(json!({ "ok": true, "unloaded": unloaded, "status": llm.status() }))
+                .into_response()
+        }
+        Err(LocalLlmError::ActiveInferences(active)) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "unloaded": false,
+                "active_inferences": active,
+                "status": llm.status(),
+            })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string(), "status": llm.status() })),
+        )
+            .into_response(),
+    }
+}
+
+fn acp_disabled_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "enabled": false, "error": "ACP provider is not enabled" })),
+    )
+        .into_response()
+}
+
+fn conversation_unavailable_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "ok": false, "error": "conversation manager not attached" })),
+    )
+        .into_response()
+}
+
+fn acp_error_response(err: AcpError) -> Response {
+    let status = match err {
+        AcpError::InvalidConfig(_) | AcpError::WorkspaceMismatch(_) => StatusCode::BAD_REQUEST,
+        AcpError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (
+        status,
+        Json(json!({ "ok": false, "error": err.to_string() })),
+    )
+        .into_response()
+}
+
+fn memory_error_response(err: MemoryManagerError) -> Response {
+    let status = match err {
+        MemoryManagerError::SecretRejected(_) | MemoryManagerError::InvalidInput(_) => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(json!({ "ok": false, "error": err.to_string() })),
+    )
+        .into_response()
+}

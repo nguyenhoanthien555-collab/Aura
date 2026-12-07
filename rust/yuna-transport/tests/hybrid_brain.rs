@@ -1,0 +1,909 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+use yuna_acp::AgyBridgeConfig;
+use yuna_agent::{
+    autonomy_dial::AutonomyLevel,
+    tool_router::{ActionIntent, ToolRouter},
+};
+use yuna_memory::manager::MemoryManager;
+use yuna_transport::{
+    AppConfig, Transport,
+    acp_provider::AgyAcpProvider,
+    conversation_manager::ConversationManager,
+    fixture::FixtureProvider,
+    local_inference::{
+        BoxFuture, LocalLlmConfig, LocalLlmError, LocalLlmHandle, LocalLlmSpawner, LocalLlmState,
+        OnDemandLocalLlm,
+    },
+    resource_manager::{HardwareSnapshot, MockHardwareProbe, ResourceManager},
+};
+use yuna_voice::voice_engine::{VoiceEngine, VoiceEngineState};
+use yuna_world::{
+    game_engine::{
+        event_summarizer::GameEventSummarizer,
+        osu_input::{OsuKeyController, Win32KeyBackend},
+        osu_state::{OsuGameplayState, OsuScene, OsuWindowState},
+    },
+    warudo_bridge::WarudoBridge,
+};
+
+const MOCK_ACP_PY: &str = r#"import json
+import os
+import sys
+import threading
+
+STATE_PATH = sys.argv[1]
+WRITE_LOCK = threading.Lock()
+STATE_LOCK = threading.Lock()
+CANCEL_EVENTS = {}
+
+
+def load_state():
+    if os.path.exists(STATE_PATH):
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {"counter": 0, "sessions": {}, "prompts": [], "events": []}
+
+
+def save_state(state):
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+    os.replace(tmp, STATE_PATH)
+
+
+def record_event(event, detail=None):
+    with STATE_LOCK:
+        st = load_state()
+        st["events"].append({"event": event, "detail": detail})
+        save_state(st)
+
+
+def send_json(obj):
+    line = json.dumps(obj, ensure_ascii=False)
+    with WRITE_LOCK:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+
+def send_response(req_id, result=None, error=None):
+    if error is not None:
+        send_json({"jsonrpc": "2.0", "id": req_id, "error": error})
+    else:
+        send_json({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+
+def emit_chunk(sid, text):
+    send_json({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            },
+        },
+    })
+
+
+def handle_prompt(req_id, params):
+    sid = params.get("sessionId", "")
+    blocks = params.get("prompt", [])
+    text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    with STATE_LOCK:
+        st = load_state()
+        st["prompts"].append({"session_id": sid, "text": text, "block_count": len(blocks)})
+        save_state(st)
+
+    if "__SLOW__" in text:
+        ev = CANCEL_EVENTS.setdefault(sid, threading.Event())
+        ev.clear()
+        emit_chunk(sid, "Đang nói dở ")
+        cancelled = ev.wait(timeout=5.0)
+        if cancelled:
+            send_response(req_id, {
+                "stopReason": "cancelled",
+                "usage": {"inputTokens": 5, "outputTokens": 2, "cachedReadTokens": 0, "totalTokens": 7},
+            })
+            return
+        emit_chunk(sid, "xong rồi nè!")
+        send_response(req_id, {
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 5, "outputTokens": 4, "cachedReadTokens": 0, "totalTokens": 9},
+        })
+        return
+
+    if "__ACTION__" in text:
+        emit_chunk(sid, "Chào anh nha! ")
+        emit_chunk(
+            sid,
+            '[YUNA_ACTION]{"type":"warudo.expression","args":{"preset":"happy","intensity":0.85}}[/YUNA_ACTION] '
+            '[YUNA_ACTION]{"type":"memory.remember","args":{"summary":"Anh thích matcha đá xay","tags":["drink"],"importance":0.9}}[/YUNA_ACTION] '
+            '[YUNA_ACTION]{"type":"osu.arm","args":{"armed":true}}[/YUNA_ACTION]'
+        )
+        send_response(req_id, {
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 20, "outputTokens": 12, "cachedReadTokens": 4, "totalTokens": 32},
+        })
+        return
+
+    emit_chunk(sid, f"Em nghe nè ({sid}): ")
+    emit_chunk(sid, "mình tiếp tục nha!")
+    send_response(req_id, {
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 12, "outputTokens": 8, "cachedReadTokens": 2, "totalTokens": 20},
+    })
+
+
+def main():
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        req_id = msg.get("id")
+        method = msg.get("method")
+        params = msg.get("params") or {}
+
+        if method == "initialize":
+            send_response(req_id, {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
+                    "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}},
+                },
+                "agentInfo": {"name": "MockACP", "version": "1.0.0"},
+                "authMethods": [],
+            })
+        elif method == "session/new":
+            with STATE_LOCK:
+                st = load_state()
+                st["counter"] += 1
+                sid = f"acp-sess-{st['counter']}"
+                st["sessions"][sid] = {"cwd": params.get("cwd", ""), "model": None}
+                save_state(st)
+            record_event("session/new", sid)
+            send_response(req_id, {"sessionId": sid})
+        elif method == "session/resume":
+            sid = params.get("sessionId", "")
+            with STATE_LOCK:
+                st = load_state()
+                exists = sid in st["sessions"]
+            if exists:
+                record_event("session/resume", sid)
+                send_response(req_id, {"sessionId": sid})
+            else:
+                send_response(req_id, error={"code": -32004, "message": "not found"})
+        elif method == "session/load":
+            sid = params.get("sessionId", "")
+            record_event("session/load", sid)
+            send_response(req_id, {"sessionId": sid})
+        elif method == "session/list":
+            with STATE_LOCK:
+                st = load_state()
+                sessions = [
+                    {"sessionId": sid, "cwd": meta.get("cwd"), "title": sid}
+                    for sid, meta in st["sessions"].items()
+                ]
+            send_response(req_id, {"sessions": sessions, "nextCursor": None})
+        elif method == "session/set_model":
+            sid = params.get("sessionId", "")
+            model_id = params.get("modelId", "")
+            with STATE_LOCK:
+                st = load_state()
+                if sid in st["sessions"]:
+                    st["sessions"][sid]["model"] = model_id
+                    save_state(st)
+            record_event("session/set_model", model_id)
+            send_response(req_id, {})
+        elif method == "session/close":
+            record_event("session/close", params.get("sessionId"))
+            send_response(req_id, {})
+        elif method == "session/cancel":
+            sid = params.get("sessionId", "")
+            record_event("session/cancel", sid)
+            ev = CANCEL_EVENTS.get(sid)
+            if ev is not None:
+                ev.set()
+        elif method == "session/prompt":
+            t = threading.Thread(target=handle_prompt, args=(req_id, params), daemon=True)
+            t.start()
+        else:
+            if req_id is not None:
+                send_response(req_id, error={"code": -32601, "message": f"unknown {method}"})
+
+
+if __name__ == "__main__":
+    main()
+"#;
+
+fn find_python() -> PathBuf {
+    let venv_py = Path::new(r"D:\YUNA\.venv\Scripts\python.exe");
+    if venv_py.is_file() {
+        return venv_py.to_path_buf();
+    }
+    PathBuf::from("python")
+}
+
+fn build_mock_acp_config(dir: &Path, state_file: &Path, workspace_dir: &Path) -> AgyBridgeConfig {
+    let script_path = dir.join("mock_acp.py");
+    if !script_path.exists() {
+        fs::write(&script_path, MOCK_ACP_PY).expect("write mock_acp.py");
+    }
+    let mut cfg = AgyBridgeConfig::custom_command(
+        find_python(),
+        vec![
+            "-u".to_owned(),
+            script_path.to_string_lossy().into_owned(),
+            state_file.to_string_lossy().into_owned(),
+        ],
+        workspace_dir,
+    );
+    cfg.model_id = Some("gemini-4-hydrogen-low".to_owned());
+    cfg.request_timeout = Duration::from_secs(10);
+    cfg.prompt_timeout = Duration::from_secs(15);
+    cfg
+}
+
+async fn send_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let req = if let Some(json_body) = body {
+        builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json_body.to_string()))
+            .expect("request")
+    } else {
+        builder.body(Body::empty()).expect("request")
+    };
+    let resp = app.clone().oneshot(req).await.expect("response");
+    let status = resp.status();
+    let bytes = http_body_util::BodyExt::collect(resp.into_body())
+        .await
+        .expect("body")
+        .to_bytes();
+    let parsed = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        json!({ "raw": String::from_utf8_lossy(&bytes).to_string() })
+    });
+    (status, parsed)
+}
+
+async fn build_hybrid_transport(
+    dir: &Path,
+    state_file: &Path,
+    db_path: &Path,
+    workspace_dir: &Path,
+) -> (
+    Transport,
+    Arc<AgyAcpProvider>,
+    Arc<ConversationManager>,
+    Arc<MemoryManager>,
+) {
+    let acp_cfg = build_mock_acp_config(dir, state_file, workspace_dir);
+    let acp_provider = Arc::new(
+        AgyAcpProvider::open(acp_cfg, db_path)
+            .await
+            .expect("open AgyAcpProvider"),
+    );
+
+    let memory = Arc::new(MemoryManager::open(db_path).await.expect("open MemoryManager"));
+    let mut transport = Transport::new(
+        AppConfig {
+            auth_token: Some("hybrid-secret".to_owned()),
+            turn_timeout: Duration::from_secs(15),
+            ..AppConfig::default()
+        },
+        acp_provider.clone(),
+    );
+
+    let tool_router = ConversationManager::default_tool_router(
+        AutonomyLevel::L2,
+        Some(transport.mind().kill_switch()),
+    );
+    let warudo = Arc::new(Mutex::new(WarudoBridge::offline()));
+    let summarizer = Arc::new(Mutex::new(GameEventSummarizer::default()));
+    let osu_ctrl = Arc::new(Mutex::new(OsuKeyController::new(Win32KeyBackend::new())));
+    let voice = Arc::new(Mutex::new(VoiceEngine::default()));
+
+    let cm = Arc::new(
+        ConversationManager::new(
+            Arc::clone(&memory),
+            tool_router,
+            warudo,
+            summarizer,
+            osu_ctrl,
+            voice,
+        )
+        .with_acp_provider(Arc::clone(&acp_provider)),
+    );
+
+    transport = transport
+        .with_acp_provider(Arc::clone(&acp_provider))
+        .with_conversation_manager(Arc::clone(&cm));
+
+    (transport, acp_provider, cm, memory)
+}
+
+#[tokio::test]
+async fn acp_streaming_persistence_resume_memory_and_reset_continuity() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    // 1. Start transport #1, run chat turn with [YUNA_ACTION] tags, verify spoken text & memory.
+    let (transport1, acp1, _cm1, mem1) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app1 = transport1.router();
+
+    // Unauthenticated ACP status must fail closed.
+    let (status, _) = send_json(&app1, Method::GET, "/api/acp/status", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, chat_resp) = send_json(
+        &app1,
+        Method::POST,
+        "/api/chat",
+        Some("hybrid-secret"),
+        Some(json!({ "session_id": "chat-1", "message": "Chào Yuna __ACTION__" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(chat_resp["provider_id"], "antigravity-acp");
+    assert_eq!(chat_resp["reply"], "Chào anh nha!");
+
+    // Warudo expression updated & action tags stripped cleanly.
+    let (status, warudo_resp) =
+        send_json(&app1, Method::GET, "/api/warudo/status", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(warudo_resp["expression"], "happy");
+
+    // Audit log recorded allowed warudo/memory + refused osu.arm.
+    let (status, audit_resp) =
+        send_json(&app1, Method::GET, "/api/tools/audit", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let audit_entries = audit_resp["entries"].as_array().expect("audit entries");
+    assert_eq!(audit_entries.len(), 3);
+    assert_eq!(audit_entries[0]["action_type"], "warudo.expression");
+    assert_eq!(audit_entries[0]["decision"], "allowed");
+    assert_eq!(audit_entries[1]["action_type"], "memory.remember");
+    assert_eq!(audit_entries[1]["decision"], "allowed");
+    assert_eq!(audit_entries[2]["action_type"], "osu.arm");
+    assert_eq!(audit_entries[2]["decision"], "confirmation_required");
+
+    // Verify ACP status metrics & active session.
+    let (status, acp_status) =
+        send_json(&app1, Method::GET, "/api/acp/status", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(acp_status["enabled"], true);
+    assert_eq!(acp_status["connected"], true);
+    assert_eq!(acp_status["active_session_id"], "acp-sess-1");
+    assert_eq!(acp_status["turns_total"], 1);
+    assert_eq!(acp_status["input_tokens"], 20);
+    assert_eq!(acp_status["output_tokens"], 12);
+    assert_eq!(acp_status["cached_read_tokens"], 4);
+
+    // Save a session summary and verify SecretSanitizer rejects secrets.
+    let (status, _) = send_json(
+        &app1,
+        Method::POST,
+        "/api/memory/summary",
+        Some("hybrid-secret"),
+        Some(json!({
+            "session_id": "chat-1",
+            "summary": "sk-proj-secret-token-1234567890"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, sum_resp) = send_json(
+        &app1,
+        Method::POST,
+        "/api/memory/summary",
+        Some("hybrid-secret"),
+        Some(json!({
+            "session_id": "chat-1",
+            "summary": "Anh vừa nhắc thích matcha đá xay và chuẩn bị chơi osu!.",
+            "turn_range": "1-2"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sum_resp["ok"], true);
+
+    // Hybrid stats reflect turns, episodes, and summary.
+    let (status, stats_resp) = send_json(
+        &app1,
+        Method::GET,
+        "/api/memory/hybrid-stats",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stats_resp["stats"]["conversation_turns"], 2);
+    assert_eq!(stats_resp["stats"]["episodes"], 1);
+    assert_eq!(stats_resp["stats"]["session_summaries"], 1);
+
+    // Shutdown transport #1 cleanly (simulating restart).
+    acp1.shutdown().await.expect("shutdown acp1");
+    mem1.close().await;
+    drop(app1);
+    drop(transport1);
+
+    // 2. Restart transport #2 on same SQLite DB: resume persisted ACP session (`acp-sess-1`).
+    let (transport2, acp2, _cm2, mem2) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app2 = transport2.router();
+
+    let (status, resume_resp) = send_json(
+        &app2,
+        Method::POST,
+        "/api/acp/session/resume",
+        Some("hybrid-secret"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resume_resp["session_id"], "acp-sess-1");
+
+    // Change model and list Yuna sessions.
+    let (status, _) = send_json(
+        &app2,
+        Method::POST,
+        "/api/acp/model",
+        Some("hybrid-secret"),
+        Some(json!({ "model_id": "gemini-4-hydrogen-high" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, sess_list) =
+        send_json(&app2, Method::GET, "/api/acp/sessions", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sess_list["sessions"].as_array().unwrap().len(), 1);
+
+    // Reset ACP session -> creates `acp-sess-2`, then chat on a brand new chat session:
+    // `[MEMORY CONTEXT]` with `[LAST SESSION SUMMARY]` and episode must survive ACP reset!
+    let (status, reset_resp) = send_json(
+        &app2,
+        Method::POST,
+        "/api/acp/session/reset",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reset_resp["session_id"], "acp-sess-2");
+
+    let (status, chat2) = send_json(
+        &app2,
+        Method::POST,
+        "/api/chat",
+        Some("hybrid-secret"),
+        Some(json!({ "session_id": "chat-2", "message": "Nhớ anh thích uống gì không matcha?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        chat2["reply"]
+            .as_str()
+            .unwrap()
+            .contains("acp-sess-2"),
+        "reply should come from new ACP session: {chat2}"
+    );
+
+    let state_json: Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    let last_prompt = state_json["prompts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(last_prompt.contains("[MEMORY CONTEXT]"), "got: {last_prompt}");
+    assert!(
+        last_prompt.contains("[LAST SESSION SUMMARY"),
+        "got: {last_prompt}"
+    );
+    assert!(last_prompt.contains("matcha đá xay"), "got: {last_prompt}");
+
+    acp2.shutdown().await.expect("shutdown acp2");
+    mem2.close().await;
+}
+
+#[tokio::test]
+async fn tool_router_kill_switch_and_osu_safety_guards_work() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    let (transport, _acp, _cm, mem) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app = transport.router();
+
+    // 1. GameEventSummarizer turns raw gameplay snapshots into rate-limited brain summaries.
+    let playing_start = OsuGameplayState {
+        scene: OsuScene::Playing,
+        window: OsuWindowState::default(),
+        beatmap_title: "Komiya Mao - (can you) understand me?".to_owned(),
+        combo: 12,
+        max_combo: 12,
+        misses: 0,
+        score: 12_000,
+        accuracy: 99.5,
+        captured_at_ms: 1_000,
+    };
+    let (status, ev1) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/event",
+        Some("hybrid-secret"),
+        Some(json!({ "state": playing_start, "now_ms": 1_000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        ev1["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Map started: \"Komiya Mao - (can you) understand me?\"")
+    );
+
+    let playing_milestone = OsuGameplayState {
+        combo: 55,
+        max_combo: 55,
+        score: 85_000,
+        accuracy: 98.4,
+        captured_at_ms: 6_000,
+        ..playing_start.clone()
+    };
+    let (status, ev2) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/event",
+        Some("hybrid-secret"),
+        Some(json!({ "state": playing_milestone, "now_ms": 6_000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ev2["summary"].as_str().unwrap().contains("50x combo"));
+
+    // 2. OsuKeyController starts disarmed and refuses arming without explicit ApprovalGrant.
+    let (status, osu_stat) =
+        send_json(&app, Method::GET, "/api/game/osu/status", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(osu_stat["armed"], false);
+
+    let (status, arm_denied) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/arm",
+        Some("hybrid-secret"),
+        Some(json!({
+            "armed": true,
+            "window": {
+                "hwnd": 1001,
+                "pid": 4242,
+                "viewport": [0, 0, 1280, 720],
+                "focused": true,
+                "valid": true
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(arm_denied["armed"], false);
+    assert_eq!(arm_denied["decision"], "confirmation_required");
+
+    // Dangerous `osu.tap` via /api/tools/route also refused without ApprovalGrant.
+    let (status, tap_denied) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/route",
+        Some("hybrid-secret"),
+        Some(json!({ "action_type": "osu.tap", "args": { "key": "Z" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(tap_denied["executed"], false);
+
+    // 3. KillSwitch immediately denies even safe Warudo expressions.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/autonomy/kill",
+        Some("hybrid-secret"),
+        Some(json!({ "active": true, "reason": "panic test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, warudo_blocked) = send_json(
+        &app,
+        Method::POST,
+        "/api/warudo/expression",
+        Some("hybrid-secret"),
+        Some(json!({ "preset": "happy", "intensity": 0.9 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(warudo_blocked["ok"], false);
+    assert_eq!(warudo_blocked["outcome"]["routed"]["code"], "kill_switch_active");
+
+    mem.close().await;
+}
+
+#[tokio::test]
+async fn voice_barge_in_cancels_active_acp_turn_and_updates_voice_state() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    let (transport, acp, cm, mem) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app = transport.router();
+
+    // Put VoiceEngine in active Thinking/Speaking turn & start a slow ACP chat turn.
+    {
+        let mut ve = cm.voice_engine().lock().await;
+        ve.begin_thinking(77);
+        assert_eq!(ve.state(), VoiceEngineState::Thinking);
+    }
+
+    let app_for_chat = app.clone();
+    let chat_handle = tokio::spawn(async move {
+        send_json(
+            &app_for_chat,
+            Method::POST,
+            "/api/chat",
+            Some("hybrid-secret"),
+            Some(json!({ "session_id": "barge-1", "message": "__SLOW__" })),
+        )
+        .await
+    });
+
+    // Wait until ACP session becomes active and receives the slow prompt.
+    let mut active = false;
+    for _ in 0..80 {
+        if acp.active_session_id().await.is_some()
+            && fs::read_to_string(&state_file)
+                .unwrap_or_default()
+                .contains("__SLOW__")
+        {
+            active = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(active, "ACP slow turn never became active");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Fire barge-in!
+    let (status, barge_resp) =
+        send_json(&app, Method::POST, "/api/voice/barge-in", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(barge_resp["ok"], true);
+    assert_eq!(barge_resp["cancelled_acp"], true);
+    assert_eq!(barge_resp["voice_state"], "interrupted");
+    assert_eq!(barge_resp["generation"], 2);
+
+    // Wait for the in-flight chat turn to unwind cleanly after ACP cancellation.
+    let (chat_status, chat_body) = chat_handle.await.expect("chat join");
+    assert_eq!(chat_status, StatusCode::OK);
+    assert!(chat_body["reply"].as_str().unwrap().contains("Đang nói dở"));
+
+    let (status, voice_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/voice/engine/status",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(voice_status["state"], "interrupted");
+    assert_eq!(voice_status["generation"], 2);
+
+    let (status, acp_status) =
+        send_json(&app, Method::GET, "/api/acp/status", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(acp_status["turns_cancelled"], 1);
+
+    let state_json: Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    let has_cancel_event = state_json["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|ev| ev["event"] == "session/cancel");
+    assert!(has_cancel_event, "expected session/cancel in mock ACP events");
+
+    acp.shutdown().await.expect("shutdown acp");
+    mem.close().await;
+}
+
+struct MockLocalHandle {
+    alive: Arc<std::sync::atomic::AtomicBool>,
+    terminations: Arc<AtomicUsize>,
+    probe: Arc<MockHardwareProbe>,
+    restore_vram_mb: u64,
+}
+
+impl LocalLlmHandle for MockLocalHandle {
+    fn is_alive(&mut self) -> BoxFuture<'_, bool> {
+        let alive = self.alive.load(Ordering::Acquire);
+        Box::pin(async move { alive })
+    }
+
+    fn terminate(&mut self) -> BoxFuture<'_, Result<(), LocalLlmError>> {
+        Box::pin(async move {
+            self.alive.store(false, Ordering::Release);
+            self.terminations.fetch_add(1, Ordering::SeqCst);
+            self.probe.set_free_vram_mb(Some(self.restore_vram_mb));
+            Ok(())
+        })
+    }
+}
+
+struct MockLocalSpawner {
+    spawns: Arc<AtomicUsize>,
+    terminations: Arc<AtomicUsize>,
+    probe: Arc<MockHardwareProbe>,
+}
+
+impl LocalLlmSpawner for MockLocalSpawner {
+    fn spawn_and_wait_ready(
+        &self,
+        _config: &LocalLlmConfig,
+    ) -> BoxFuture<'_, Result<Box<dyn LocalLlmHandle>, LocalLlmError>> {
+        let spawns = Arc::clone(&self.spawns);
+        let terminations = Arc::clone(&self.terminations);
+        let probe = Arc::clone(&self.probe);
+        Box::pin(async move {
+            spawns.fetch_add(1, Ordering::SeqCst);
+            // Simulate VRAM consumption once loaded.
+            probe.set_free_vram_mb(Some(1_400));
+            Ok(Box::new(MockLocalHandle {
+                alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                terminations,
+                probe,
+                restore_vram_mb: 6_350,
+            }) as Box<dyn LocalLlmHandle>)
+        })
+    }
+}
+
+#[tokio::test]
+async fn on_demand_local_llm_lifecycle_budget_lease_idle_and_vram_verification() {
+    let probe = Arc::new(MockHardwareProbe::new(HardwareSnapshot {
+        free_ram_mb: 4_096,
+        total_ram_mb: 16_384,
+        free_vram_mb: Some(2_000), // Too low initially (< 4500 MiB)
+        total_vram_mb: Some(8_188),
+    }));
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let terminations = Arc::new(AtomicUsize::new(0));
+    let spawner = Arc::new(MockLocalSpawner {
+        spawns: Arc::clone(&spawns),
+        terminations: Arc::clone(&terminations),
+        probe: Arc::clone(&probe),
+    });
+    let llm = Arc::new(OnDemandLocalLlm::new(
+        LocalLlmConfig {
+            idle_timeout_secs: 60,
+            min_ram_mb: 1_024,
+            min_vram_mb: 4_500,
+            vram_release_tolerance_mb: 256,
+            ..LocalLlmConfig::default()
+        },
+        ResourceManager::new(probe.clone()),
+        spawner,
+    ));
+
+    let transport = Transport::new(
+        AppConfig {
+            auth_token: Some("llm-secret".to_owned()),
+            ..AppConfig::default()
+        },
+        Arc::new(FixtureProvider),
+    )
+    .with_local_llm(Arc::clone(&llm));
+    let app = transport.router();
+
+    // 1. Strictly unloaded at startup (0 spawns).
+    let (status, st0) =
+        send_json(&app, Method::GET, "/api/local-llm/status", Some("llm-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(st0["state"], "unloaded");
+    assert_eq!(st0["active_inferences"], 0);
+    assert_eq!(spawns.load(Ordering::SeqCst), 0);
+
+    // 2. Insufficient VRAM budget rejects load cleanly without spawning.
+    let (status, load_fail) =
+        send_json(&app, Method::POST, "/api/local-llm/load", Some("llm-secret"), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(load_fail["ok"], false);
+    assert_eq!(load_fail["status"]["state"], "error");
+    assert_eq!(spawns.load(Ordering::SeqCst), 0);
+
+    // 3. Restore VRAM budget and acquire an active lease.
+    probe.set_free_vram_mb(Some(6_400));
+    let lease = llm.acquire_lease().await.expect("acquire lease");
+    assert_eq!(spawns.load(Ordering::SeqCst), 1);
+
+    let (status, st_ready) =
+        send_json(&app, Method::GET, "/api/local-llm/status", Some("llm-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(st_ready["state"], "ready");
+    assert_eq!(st_ready["active_inferences"], 1);
+    assert_eq!(st_ready["free_vram_mb"], 1_400);
+
+    // Active lease blocks both idle unload and force unload.
+    assert!(!llm.unload_if_idle().await.expect("unload_if_idle"));
+    let (status, unload_conflict) =
+        send_json(&app, Method::POST, "/api/local-llm/unload", Some("llm-secret"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(unload_conflict["active_inferences"], 1);
+    assert_eq!(terminations.load(Ordering::SeqCst), 0);
+
+    // 4. Drop lease, simulate idle timeout expiry, and verify unload + VRAM release check.
+    drop(lease);
+    assert_eq!(llm.active_inferences(), 0);
+    assert!(!llm.unload_if_idle().await.expect("not idle yet"));
+
+    llm.set_last_used_for_test(1);
+    assert!(llm.unload_if_idle().await.expect("idle unload succeeds"));
+    assert_eq!(terminations.load(Ordering::SeqCst), 1);
+
+    let (status, st_final) =
+        send_json(&app, Method::GET, "/api/local-llm/status", Some("llm-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(st_final["state"], "unloaded");
+    assert_eq!(st_final["active_inferences"], 0);
+    assert_eq!(st_final["vram_released_verified"], true);
+    assert_eq!(st_final["free_vram_mb"], 6_350);
+
+    // Unused ActionIntent import check kept clean via ToolRouter helper assertion.
+    let router = ToolRouter::default_yuna(None);
+    let _ = ActionIntent {
+        action_type: "osu.status".to_owned(),
+        args: json!({}),
+    };
+    assert_eq!(router.audit_len(), 0);
+    assert_eq!(LocalLlmState::Unloaded, LocalLlmState::Unloaded);
+}

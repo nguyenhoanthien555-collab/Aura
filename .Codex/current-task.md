@@ -1,4 +1,18 @@
-# Current Task — Local GLM-4 Multi-Turn Memory, KV Cache, Role-Lock & CJK Sanitizer Calibration — COMPLETE & VERIFIED (2026-12-07 06:12)
+# Current Task — Yuna Hybrid Brain (Cloud-First AGY ACP + Rust Runtime, Phases 0–7) — COMPLETE & VERIFIED (2026-12-07 07:35)
+
+- **Cloud-First AGY ACP Brain ([Yuna-VTuber/GEMINI.md](../Yuna-VTuber/GEMINI.md), [rust/yuna-acp](../rust/yuna-acp/src/lib.rs), [acp_provider.rs](../rust/yuna-transport/src/acp_provider.rs), [yuna_launcher.rs](../rust/yuna-transport/src/bin/yuna_launcher.rs))**:
+  - Audited `agy.exe` (`1.5.21`) ACP v1 capabilities (`loadSession`, `resume`, `close`, `list`, `image`, `session/set_model`), native OAuth login reuse, workspace rule loading, and Win32 subprocess compatibility.
+  - Built `rust/yuna-acp` (`AgyBridge`, `SessionManager`, `AcpSessionStore`, `JobObject`, `AcpMetrics`), fixed dual camelCase/snake_case `AgentCapabilities` deserialization for `agy 1.5.21`, and switched `yuna_launcher.exe` default mode to `BrainMode::CloudAcp` (`0` local LLM started at boot).
+- **Deterministic Tools, Warudo, osu!, Memory, Voice & On-Demand Local LLM**:
+  - Implemented `tool_router.rs` (`[YUNA_ACTION]` parser + closed-by-default `ToolPolicy`/`KillSwitch`), `warudo_bridge.rs`, `game_engine/{osu_state,osu_input,event_summarizer}.rs`, `yuna-memory/src/manager.rs` (5-layer SQLite WAL `MemoryManager`), `yuna-voice/src/voice_engine.rs` (streaming clauses + 50 Hz RMS lip-sync + barge-in), `conversation_manager.rs`, `resource_manager.rs`, `local_inference.rs` (`OnDemandLocalLlm` unloaded at boot), `hybrid_routes.rs` (20 routes), and PRISMA Studio Hybrid Brain Telemetry (`StudioMindView.tsx`).
+- **Verified**:
+  - `cargo clippy --locked --offline --workspace --all-targets -- -D warnings`: `0` warnings; `cargo test --locked --offline --workspace`: `196` passed (`0` failed, `5` ignored); `--release` rebuilt (`yuna-transport.exe`, `yuna_launcher.exe`).
+  - `pnpm --dir D:\YUNA\web-studio test`: `16/16` passed; `pnpm run build`: clean.
+  - Live `yuna-transport.exe` + real `agy.exe acp` E2E: `local_llm = unloaded`, session `ae325657-92cd-4f2a-97c3-5ff0d289c817` persisted & resumed across restart (`PRISMA-707` recalled), `0` permission denials, Chrome CDP screenshots verified ([studio_hybrid_brain.png](../web-studio/screenshots/studio_hybrid_brain.png), [stage_hybrid_brain.png](../web-studio/screenshots/stage_hybrid_brain.png)). Full details in [YUNA_HYBRID_BRAIN_AUDIT_AND_STATUS.md](../docs/YUNA_HYBRID_BRAIN_AUDIT_AND_STATUS.md).
+
+---
+
+# Previous Task — Local GLM-4 Multi-Turn Memory, KV Cache, Role-Lock & CJK Sanitizer Calibration — COMPLETE & VERIFIED (2026-12-07 06:12)
 
 - **Multi-Turn Memory, KV Cache & Penalties ([local_provider.rs](../rust/yuna-transport/src/local_provider.rs), [main.rs](../rust/yuna-transport/src/main.rs), [yuna_launcher.rs](../rust/yuna-transport/src/bin/yuna_launcher.rs))**:
   - Added `presence_penalty` & `frequency_penalty` to `SamplingConfig` and wired `YUNA_LOCAL_PROVIDER_HISTORY=1`, `YUNA_LOCAL_PROVIDER_CACHE_PROMPT=1`, `YUNA_LOCAL_PROVIDER_WARM_PREFIX=1`, `YUNA_LOCAL_PROVIDER_CONTEXT_WINDOW=2048`, `repeat_penalty=1.06`, `presence_penalty=0.05`, `frequency_penalty=0.05` in `yuna_launcher.rs`.

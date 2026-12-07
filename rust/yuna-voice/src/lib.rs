@@ -8,6 +8,12 @@ pub mod pcm;
 pub mod playback;
 pub mod tts_client;
 pub mod vad_silero;
+pub mod voice_engine;
+
+pub use voice_engine::{
+    PlannedVoiceClause, ProcessedVoiceAudio, VoiceEngine, VoiceEngineConfig, VoiceEngineError,
+    VoiceEngineState, VoiceEvent, VoicePacingProfile, WarudoMoodHint,
+};
 
 #[cfg(all(windows, feature = "python"))]
 mod mp3;

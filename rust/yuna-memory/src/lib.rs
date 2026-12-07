@@ -4,17 +4,25 @@ pub mod diary;
 pub mod episodes;
 pub mod graph;
 pub mod hybrid;
+pub mod manager;
 pub mod transcript;
 
 #[cfg(feature = "python")]
 mod python;
+
+pub use manager::{
+    ConversationTurn, EpisodeRecord, MemoryContextPacket, MemoryManager, MemoryManagerError,
+    MemoryStats, SessionSummary, WorkingEntry, WorkingSnapshot,
+};
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
+};
 use sqlx::{ConnectOptions, Connection, SqlitePool};
 
 fn read_only_options(path: &Path) -> SqliteConnectOptions {
@@ -37,6 +45,7 @@ pub(crate) async fn open_rw_pool(
             SqliteConnectOptions::new()
                 .filename(path)
                 .create_if_missing(create_if_missing)
+                .journal_mode(SqliteJournalMode::Wal)
                 .foreign_keys(true)
                 .pragma("trusted_schema", "OFF")
                 .synchronous(SqliteSynchronous::Normal)

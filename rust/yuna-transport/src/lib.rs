@@ -1,19 +1,24 @@
 #![forbid(unsafe_code)]
 
+pub mod acp_provider;
 pub mod agent_routes;
 pub mod brain_runtime;
 pub mod bridge;
+pub mod conversation_manager;
 pub mod fixture;
 #[cfg(feature = "cloud-gemini")]
 pub mod gemini_provider;
 pub mod glm4_envelope;
 mod health;
+pub mod hybrid_routes;
 mod legacy_context;
+pub mod local_inference;
 pub mod local_provider;
 pub mod mind_routes;
 pub mod neuro_routes;
 mod protocol;
 mod provider_routing;
+pub mod resource_manager;
 mod session_turns;
 mod websocket;
 
@@ -129,6 +134,9 @@ pub struct Transport {
     brain: Option<Arc<brain_runtime::NativeBrain>>,
     agent: Option<Arc<yuna_agent::runtime::TaskRuntime>>,
     hybrid_bridge: Option<bridge::ChatBridge>,
+    pub(crate) acp_provider: Option<Arc<acp_provider::AgyAcpProvider>>,
+    pub(crate) conversation_manager: Option<Arc<conversation_manager::ConversationManager>>,
+    pub(crate) local_llm: Option<Arc<local_inference::OnDemandLocalLlm>>,
     pub(crate) mind: Arc<mind_routes::MindHub>,
     pub(crate) neuro: Arc<neuro_routes::NeuroHub>,
     slots: Arc<Semaphore>,
@@ -157,12 +165,51 @@ impl Transport {
             brain: None,
             agent: None,
             hybrid_bridge: None,
+            acp_provider: None,
+            conversation_manager: None,
+            local_llm: None,
             mind: Arc::new(mind_routes::MindHub::new(
                 yuna_agent::autonomy_dial::AutonomyLevel::L1,
             )),
             neuro: Arc::new(neuro_routes::NeuroHub::new()),
             shutdown: CancellationToken::new(),
         }
+    }
+
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+
+    pub fn with_acp_provider(mut self, acp: Arc<acp_provider::AgyAcpProvider>) -> Self {
+        self.acp_provider = Some(acp);
+        self
+    }
+
+    pub fn with_conversation_manager(
+        mut self,
+        manager: Arc<conversation_manager::ConversationManager>,
+    ) -> Self {
+        self.conversation_manager = Some(manager);
+        self
+    }
+
+    pub fn with_local_llm(mut self, local_llm: Arc<local_inference::OnDemandLocalLlm>) -> Self {
+        self.local_llm = Some(local_llm);
+        self
+    }
+
+    pub fn acp_provider(&self) -> Option<&Arc<acp_provider::AgyAcpProvider>> {
+        self.acp_provider.as_ref()
+    }
+
+    pub fn conversation_manager(
+        &self,
+    ) -> Option<&Arc<conversation_manager::ConversationManager>> {
+        self.conversation_manager.as_ref()
+    }
+
+    pub fn local_llm(&self) -> Option<&Arc<local_inference::OnDemandLocalLlm>> {
+        self.local_llm.as_ref()
     }
 
     pub fn mind(&self) -> &Arc<mind_routes::MindHub> {
@@ -286,6 +333,12 @@ impl Transport {
         } else {
             None
         };
+        if let Some(cm) = &self.conversation_manager {
+            match cm.prepare_prompt(&turn.session_id, &turn.text, 2_000).await {
+                Ok(enriched) => turn.text = enriched,
+                Err(err) => tracing::warn!(error = %err, "conversation memory prefix skipped"),
+            }
+        }
         (turn, persona)
     }
 
@@ -302,6 +355,28 @@ impl Transport {
         self.sessions
             .record_opener(session_id, opener, brain.config().style.avoid_repeats);
         sanitize_vietnamese_reply(&cleaned)
+    }
+
+    pub(crate) async fn post_turn_conversation(
+        &self,
+        session_id: &str,
+        speaker: &str,
+        user_input: &str,
+        reply_text: &str,
+    ) -> String {
+        let Some(cm) = &self.conversation_manager else {
+            return reply_text.to_owned();
+        };
+        match cm
+            .process_assistant_reply(session_id, speaker, user_input, reply_text)
+            .await
+        {
+            Ok(processed) => processed.spoken_text,
+            Err(err) => {
+                tracing::warn!(error = %err, "conversation post-turn persistence failed");
+                yuna_agent::tool_router::parse_action_intents(reply_text).spoken_text
+            }
+        }
     }
 
     async fn finish_turn(
@@ -418,6 +493,56 @@ impl Transport {
             .route(
                 "/api/agent/tasks/{task_id}/cancel",
                 post(agent_routes::cancel_task),
+            )
+            .route("/api/acp/status", get(hybrid_routes::get_acp_status))
+            .route("/api/acp/sessions", get(hybrid_routes::list_acp_sessions))
+            .route(
+                "/api/acp/session/resume",
+                post(hybrid_routes::resume_acp_session),
+            )
+            .route(
+                "/api/acp/session/reset",
+                post(hybrid_routes::reset_acp_session),
+            )
+            .route("/api/acp/model", post(hybrid_routes::set_acp_model))
+            .route("/api/acp/cancel", post(hybrid_routes::cancel_acp_turn))
+            .route(
+                "/api/memory/hybrid-stats",
+                get(hybrid_routes::get_hybrid_memory_stats),
+            )
+            .route(
+                "/api/memory/summary",
+                post(hybrid_routes::save_memory_summary),
+            )
+            .route("/api/tools/route", post(hybrid_routes::route_tool_intent))
+            .route("/api/tools/audit", get(hybrid_routes::get_tool_audit))
+            .route(
+                "/api/warudo/expression",
+                post(hybrid_routes::set_warudo_expression),
+            )
+            .route("/api/warudo/status", get(hybrid_routes::get_warudo_status))
+            .route("/api/game/osu/event", post(hybrid_routes::post_osu_event))
+            .route("/api/game/osu/status", get(hybrid_routes::get_osu_status))
+            .route(
+                "/api/game/osu/arm",
+                post(hybrid_routes::arm_osu_controller),
+            )
+            .route(
+                "/api/voice/barge-in",
+                post(hybrid_routes::post_voice_barge_in),
+            )
+            .route(
+                "/api/voice/engine/status",
+                get(hybrid_routes::get_voice_engine_status),
+            )
+            .route(
+                "/api/local-llm/status",
+                get(hybrid_routes::get_local_llm_status),
+            )
+            .route("/api/local-llm/load", post(hybrid_routes::post_local_llm_load))
+            .route(
+                "/api/local-llm/unload",
+                post(hybrid_routes::post_local_llm_unload),
             );
         let has_bridge_graph = self
             .hybrid_bridge
@@ -640,6 +765,13 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
         let request_id = turn.request_id.clone();
         let conversation_id = turn.conversation_id.clone();
         let persona_version = turn.persona_version.clone();
+        let raw_user_input = turn.text.clone();
+        let speaker = turn
+            .context
+            .get("speaker")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("owner")
+            .to_owned();
         let saved_input = state.transcript_writer.is_some().then(|| turn.text.clone());
         let deadline = started + state.config.turn_timeout;
         let reply = tokio::select! {
@@ -657,6 +789,9 @@ async fn chat(State(state): State<Transport>, request: Request) -> Response {
                     }
                 }
                 reply.text = state.finalize_reply(&session_id, &reply.text, persona.as_ref());
+                reply.text = state
+                    .post_turn_conversation(&session_id, &speaker, &raw_user_input, &reply.text)
+                    .await;
                 Ok(reply)
             }) => result.unwrap_or(Err(TurnFailure::Timeout)),
         };

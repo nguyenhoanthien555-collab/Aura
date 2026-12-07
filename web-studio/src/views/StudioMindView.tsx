@@ -1,14 +1,16 @@
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
   Copy,
+  Cpu,
   ExternalLink,
   MessageSquare,
   PauseCircle,
   PlayCircle,
   Send,
   Sparkles,
+  Square,
   Volume2,
   Zap,
 } from 'lucide-react';
@@ -16,9 +18,11 @@ import { yunaApi } from '../api/client';
 import { Yuna2DAvatar } from '../components/Yuna2DAvatar';
 import { DEMO_LIP_SYNC_TEXT, buildSpeechCadenceFrames } from '../utils/lipSync';
 import type {
+  AcpStatusResponse,
   AffectState,
   ImpulsePriority,
   InnerMindEvent,
+  LocalLlmStatusResponse,
   MindSnapshotPayload,
 } from '../types/yuna';
 
@@ -54,6 +58,37 @@ function formatTime(ms: number): string {
 function formatSigned(val: number): string {
   const clamped = Math.max(-1, Math.min(1, val));
   return `${clamped >= 0 ? '+' : ''}${clamped.toFixed(2)}`;
+}
+
+function truncateSessionId(sessionId: string | null): string {
+  if (!sessionId) return 'no session';
+  if (sessionId.length <= 14) return sessionId;
+  return `${sessionId.slice(0, 8)}…${sessionId.slice(-4)}`;
+}
+
+function formatLocalLlmBadge(status: LocalLlmStatusResponse | null): {
+  label: string;
+  tone: '' | 'mint' | 'amber' | 'sky' | 'danger';
+} {
+  if (!status) {
+    return { label: 'Unavailable', tone: '' };
+  }
+  const normalized = status.state.trim().toLowerCase();
+  if (normalized === 'unloaded') {
+    return { label: 'Unloaded · 0 MB VRAM', tone: 'sky' };
+  }
+  const prettyState =
+    normalized.length > 0
+      ? normalized.charAt(0).toUpperCase() + normalized.slice(1)
+      : 'Active';
+  const vramText = status.free_vram_mb !== null ? ` · ${status.free_vram_mb} MB VRAM` : '';
+  const tone =
+    normalized === 'ready'
+      ? 'mint'
+      : normalized === 'error'
+        ? 'danger'
+        : 'amber';
+  return { label: `${prettyState}${vramText}`, tone };
 }
 
 function BipolarGauge({
@@ -139,6 +174,49 @@ export function StudioMindView({
   const [stageFps, setStageFps] = useState<'30' | '60'>('30');
   const [previewPaused, setPreviewPaused] = useState(false);
   const [copiedStageUrl, setCopiedStageUrl] = useState(false);
+  const [acpStatus, setAcpStatus] = useState<AcpStatusResponse | null>(null);
+  const [localLlmStatus, setLocalLlmStatus] = useState<LocalLlmStatusResponse | null>(null);
+  const [bargingIn, setBargingIn] = useState(false);
+  const [bargeInNote, setBargeInNote] = useState<string | null>(null);
+  const bargeInTimerRef = useRef<number | null>(null);
+
+  const loadHybridTelemetry = useCallback(async (): Promise<void> => {
+    const [acpResult, localResult] = await Promise.allSettled([
+      yunaApi.getAcpStatus(token),
+      yunaApi.getLocalLlmStatus(token),
+    ]);
+    setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
+    setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
+  }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const [acpResult, localResult] = await Promise.allSettled([
+        yunaApi.getAcpStatus(token),
+        yunaApi.getLocalLlmStatus(token),
+      ]);
+      if (!active) return;
+      setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
+      setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [token]);
+
+  useEffect(() => {
+    return () => {
+      if (bargeInTimerRef.current !== null) {
+        window.clearTimeout(bargeInTimerRef.current);
+      }
+    };
+  }, []);
 
   const origin =
     typeof window !== 'undefined' && window.location?.origin
@@ -169,6 +247,32 @@ export function StudioMindView({
       // Offline / unauthenticated preview still animates locally.
     }
   };
+
+  const handleVoiceBargeIn = async () => {
+    setBargingIn(true);
+    if (bargeInTimerRef.current !== null) {
+      window.clearTimeout(bargeInTimerRef.current);
+    }
+    try {
+      const resp = await yunaApi.triggerVoiceBargeIn(token);
+      setBargeInNote(
+        resp.cancelled_acp
+          ? `Interrupted · ACP turn cancelled (gen #${resp.generation})`
+          : `Voice stopped · ${resp.voice_state} (gen #${resp.generation})`,
+      );
+      void loadHybridTelemetry();
+    } catch {
+      setBargeInNote('Barge-in endpoint unavailable');
+    } finally {
+      setBargingIn(false);
+      bargeInTimerRef.current = window.setTimeout(() => {
+        setBargeInNote(null);
+      }, 2600);
+    }
+  };
+
+  const localLlmBadge = formatLocalLlmBadge(localLlmStatus);
+  const acpConnected = acpStatus?.connected ?? false;
 
   const affect = snapshot?.affect ?? DEFAULT_AFFECT;
   const mood = snapshot?.mood ?? 'neutral';
@@ -318,8 +422,61 @@ export function StudioMindView({
         </div>
       </section>
 
-      {/* Right Column: Stimulus Composer + TikTok Stage Output + Live Inner Thought Stream */}
+      {/* Right Column: Hybrid Brain Telemetry + Stimulus Composer + TikTok Stage Output + Live Inner Thought Stream */}
       <div className="mind-right-stack">
+        <section className="panel" aria-label="Hybrid Brain Telemetry">
+          <div className="hybrid-telemetry-strip">
+            <div className="hybrid-telemetry-cards">
+              <div className="telemetry-pill-card">
+                <div className="telemetry-pill-meta">
+                  <span className="kicker">PRIMARY BRAIN</span>
+                  <div className="telemetry-pill-title">
+                    <Sparkles size={13} color="#B79EEB" />
+                    <span>Antigravity ACP</span>
+                  </div>
+                  <div className="telemetry-pill-sub">
+                    <span>{acpStatus?.model_id || 'Standby'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className="telemetry-session-id"
+                      title={acpStatus?.active_session_id ?? 'No active ACP session'}
+                    >
+                      {truncateSessionId(acpStatus?.active_session_id ?? null)}
+                    </span>
+                  </div>
+                </div>
+                <span
+                  className={`tag ${
+                    acpConnected ? 'mint' : acpStatus?.enabled ? 'amber' : ''
+                  }`}
+                  title={acpStatus?.last_error ?? undefined}
+                >
+                  <span className={`stream-dot ${acpConnected ? 'live' : ''}`} />
+                  {acpConnected ? 'Connected' : 'Standby'}
+                </span>
+              </div>
+
+              <div className="telemetry-pill-card">
+                <div className="telemetry-pill-meta">
+                  <span className="kicker">LOCAL FALLBACK</span>
+                  <div className="telemetry-pill-title">
+                    <Cpu size={13} color="#8AB3DA" />
+                    <span>Local LLM</span>
+                  </div>
+                  <div className="telemetry-pill-sub">
+                    <span>
+                      {localLlmStatus
+                        ? `${localLlmStatus.active_inferences} active`
+                        : 'Telemetry offline'}
+                    </span>
+                  </div>
+                </div>
+                <span className={`tag ${localLlmBadge.tone}`}>{localLlmBadge.label}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section className="panel" aria-label="Stimulus Tick Composer">
           <div className="panel-header">
             <div className="panel-title-group">
@@ -470,6 +627,16 @@ export function StudioMindView({
                 </button>
                 <button
                   type="button"
+                  className="icon-btn barge-in-btn"
+                  onClick={() => void handleVoiceBargeIn()}
+                  disabled={bargingIn}
+                  title="Stop TTS playback immediately and cancel active ACP turn"
+                >
+                  <Square size={12} />
+                  {bargingIn ? 'Stopping...' : 'Stop / Barge-In'}
+                </button>
+                <button
+                  type="button"
                   className="icon-btn"
                   onClick={() => setPreviewPaused((v) => !v)}
                   title="Pause preview renderer to save resources while streaming"
@@ -479,6 +646,8 @@ export function StudioMindView({
                 </button>
               </div>
             </div>
+
+            {bargeInNote && <div className="barge-in-note">{bargeInNote}</div>}
 
             <div className="tiktok-url-preview">{stageUrl}</div>
           </div>

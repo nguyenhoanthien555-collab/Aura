@@ -1,4 +1,5 @@
 import type {
+  AcpStatusResponse,
   AutonomyLevel,
   AutonomyLevelResponse,
   ChatResponse,
@@ -8,6 +9,7 @@ import type {
   DiaryResponse,
   HealthResponse,
   KillSwitchResponse,
+  LocalLlmStatusResponse,
   MindSnapshotPayload,
   MindTickRequest,
   MindTickResponse,
@@ -16,6 +18,7 @@ import type {
   ReadyResponse,
   RuntimeResponse,
   TemporalGraphResponse,
+  VoiceBargeInResponse,
 } from '../types/yuna';
 
 const TOKEN_STORAGE_KEY = 'yuna.studio.token';
@@ -262,5 +265,17 @@ export const yunaApi = {
 
   getRuntime(token?: string): Promise<RuntimeResponse> {
     return requestJson('/api/brain/runtime', { method: 'GET' }, token);
+  },
+
+  getAcpStatus(token?: string): Promise<AcpStatusResponse> {
+    return requestJson('/api/acp/status', { method: 'GET' }, token);
+  },
+
+  getLocalLlmStatus(token?: string): Promise<LocalLlmStatusResponse> {
+    return requestJson('/api/local-llm/status', { method: 'GET' }, token);
+  },
+
+  triggerVoiceBargeIn(token?: string): Promise<VoiceBargeInResponse> {
+    return requestJson('/api/voice/barge-in', { method: 'POST' }, token);
   },
 };

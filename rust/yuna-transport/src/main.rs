@@ -7,8 +7,15 @@ use yuna_brain::{
     persona::parse_style,
 };
 use yuna_transport::{
-    AppConfig, Provider, Transport, brain_runtime::NativeBrain, bridge::ChatBridge,
+    AppConfig, Provider, Transport,
+    acp_provider::{AgyAcpProvider, DEFAULT_ACP_MODEL},
+    brain_runtime::NativeBrain,
+    bridge::ChatBridge,
+    conversation_manager::ConversationManager,
     fixture::FixtureProvider,
+    local_inference::{
+        DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS, LocalLlmConfig, OnDemandLocalLlm,
+    },
     local_provider::{LocalProvider, SamplingConfig},
 };
 
@@ -198,6 +205,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let retain_history = bool_env("YUNA_LOCAL_PROVIDER_HISTORY", false)?;
+    let acp_enabled = bool_env("YUNA_ACP_ENABLED", false)?;
+    let acp_workspace = optional_env("YUNA_ACP_WORKSPACE")?
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("Yuna-VTuber"));
+    let acp_model = optional_env("YUNA_ACP_MODEL")?
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_ACP_MODEL.to_owned());
+    let acp_db = env::var_os("YUNA_ACP_DB")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("YUNA_MIND_DB").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("data/yuna_mind.db"));
+    let local_llm_idle_timeout_secs = optional_env("YUNA_LOCAL_LLM_IDLE_TIMEOUT_SECS")?
+        .map(|v| v.parse::<u64>())
+        .transpose()?
+        .unwrap_or(DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS)
+        .max(1);
     let brain_env = parse_brain_env(legacy_transcript.as_ref())?;
     let local_options = model_port.is_some()
         || persona
@@ -210,12 +234,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         || vision
         || legacy_transcript.is_some()
         || retain_history;
-    let native_modes = [local_options, groq_model.is_some(), gemini_model.is_some()];
+    let native_modes = [
+        acp_enabled,
+        local_options,
+        groq_model.is_some(),
+        gemini_model.is_some(),
+    ];
     let active_native_count = native_modes.into_iter().filter(|enabled| *enabled).count();
     if active_native_count > 1 || (!hybrid && bridge_port.is_some() && active_native_count > 0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "select one of FastAPI bridge, local inference, Groq, or Gemini (or set YUNA_TRANSPORT_HYBRID=1 with one native provider)",
+            "select one of FastAPI bridge, Antigravity ACP, local inference, Groq, or Gemini (or set YUNA_TRANSPORT_HYBRID=1 with one native provider)",
         )
         .into());
     }
@@ -256,6 +285,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         retain_history: retain_history || gemini_history,
         ..AppConfig::default()
     };
+    if acp_enabled {
+        return serve_acp(
+            listener,
+            config,
+            acp_workspace,
+            acp_model,
+            acp_db,
+            local_llm_idle_timeout_secs,
+            brain_env,
+            hybrid_bridge,
+        )
+        .await;
+    }
     if let Some(model) = gemini_model {
         #[cfg(feature = "cloud-gemini")]
         return serve_gemini(
@@ -603,6 +645,96 @@ fn parse_brain_env(default_memory_db: Option<&PathBuf>) -> io::Result<BrainEnv> 
         agent_workspace,
         agent_allowed_tools,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_acp(
+    listener: TcpListener,
+    config: AppConfig,
+    workspace_dir: PathBuf,
+    model_id: String,
+    db_path: PathBuf,
+    idle_timeout_secs: u64,
+    brain_env: BrainEnv,
+    hybrid_bridge: Option<ChatBridge>,
+) -> Result<(), Box<dyn Error>> {
+    let mut acp_cfg = yuna_acp::AgyBridgeConfig::new(&workspace_dir);
+    acp_cfg.model_id = Some(model_id);
+    acp_cfg.sandbox = true;
+    acp_cfg.disable_telemetry = true;
+
+    let acp_provider = Arc::new(
+        AgyAcpProvider::open(acp_cfg, &db_path)
+            .await
+            .map_err(io::Error::other)?,
+    );
+    let address = listener.local_addr()?;
+    let mut transport = Transport::new(config, acp_provider.clone());
+    transport = attach_brain_and_bridge(transport, brain_env, None, hybrid_bridge).await?;
+
+    let mind_db = env::var_os("YUNA_MIND_DB")
+        .map(PathBuf::from)
+        .unwrap_or(db_path);
+    if transport.mind().core_blocks_store().await.is_none() {
+        transport = transport.with_mind_db(&mind_db).await?;
+    }
+
+    let memory = Arc::new(
+        yuna_memory::manager::MemoryManager::open(&mind_db)
+            .await
+            .map_err(io::Error::other)?,
+    );
+    let tool_router = ConversationManager::default_tool_router(
+        transport.mind().autonomy_level(),
+        Some(transport.mind().kill_switch()),
+    );
+    let warudo = Arc::new(tokio::sync::Mutex::new(
+        yuna_world::warudo_bridge::WarudoBridge::offline(),
+    ));
+    let game_summarizer = Arc::new(tokio::sync::Mutex::new(
+        yuna_world::game_engine::event_summarizer::GameEventSummarizer::default(),
+    ));
+    let osu_controller = Arc::new(tokio::sync::Mutex::new(
+        yuna_world::game_engine::osu_input::OsuKeyController::new(
+            yuna_world::game_engine::osu_input::Win32KeyBackend::new(),
+        ),
+    ));
+    let voice_engine = Arc::new(tokio::sync::Mutex::new(
+        yuna_voice::voice_engine::VoiceEngine::default(),
+    ));
+    let cm = Arc::new(
+        ConversationManager::new(
+            memory,
+            tool_router,
+            warudo,
+            game_summarizer,
+            osu_controller,
+            voice_engine,
+        )
+        .with_acp_provider(Arc::clone(&acp_provider)),
+    );
+
+    let local_llm = Arc::new(OnDemandLocalLlm::system(LocalLlmConfig {
+        idle_timeout_secs,
+        ..LocalLlmConfig::default()
+    }));
+    let _reaper = local_llm.spawn_reaper(transport.shutdown_token());
+
+    transport = transport
+        .with_acp_provider(Arc::clone(&acp_provider))
+        .with_conversation_manager(cm)
+        .with_local_llm(local_llm);
+
+    tracing::info!(
+        %address,
+        provider = "antigravity-acp",
+        workspace = %workspace_dir.display(),
+        idle_timeout_secs,
+        "chat transport listening in Cloud-First AGY ACP mode"
+    );
+    transport.serve(listener, stop()).await?;
+    let _ = acp_provider.shutdown().await;
+    Ok(())
 }
 
 #[cfg(feature = "cloud-groq")]

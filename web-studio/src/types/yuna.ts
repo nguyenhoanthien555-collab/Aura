@@ -325,3 +325,41 @@ export interface RuntimeResponse {
     python_bridged_port: number | null;
   };
 }
+
+export interface AcpStatusResponse {
+  enabled: boolean;
+  connected: boolean;
+  active_session_id: string | null;
+  model_id: string;
+  workspace_dir: string;
+  turns_total: number;
+  turns_failed: number;
+  turns_cancelled: number;
+  reconnects: number;
+  permission_denials: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_read_tokens: number;
+  last_ttft_ms: number | null;
+  last_turn_ms: number | null;
+  last_error: string | null;
+}
+
+export interface LocalLlmStatusResponse {
+  state: string;
+  active_inferences: number;
+  idle_timeout_secs: number;
+  loaded_at_ms: number | null;
+  last_used_at_ms: number | null;
+  vram_released_verified: boolean | null;
+  last_error: string | null;
+  free_ram_mb: number | null;
+  free_vram_mb: number | null;
+}
+
+export interface VoiceBargeInResponse {
+  ok: boolean;
+  cancelled_acp: boolean;
+  voice_state: string;
+  generation: number;
+}

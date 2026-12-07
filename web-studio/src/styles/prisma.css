@@ -1189,3 +1189,88 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Hybrid Brain Telemetry strip */
+.hybrid-telemetry-strip {
+  padding: 12px 14px;
+}
+
+.hybrid-telemetry-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.telemetry-pill-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-sunken);
+}
+
+.telemetry-pill-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.telemetry-pill-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.telemetry-pill-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.telemetry-session-id {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icon-btn.barge-in-btn {
+  border-color: rgba(236, 111, 136, 0.35);
+  color: #f4bcc8;
+}
+
+.icon-btn.barge-in-btn:hover:not(:disabled) {
+  border-color: rgba(236, 111, 136, 0.65);
+  background: rgba(236, 111, 136, 0.14);
+  color: #ffe2e8;
+}
+
+.icon-btn.barge-in-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.barge-in-note {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1120px) {
+  .hybrid-telemetry-cards {
+    grid-template-columns: 1fr;
+  }
+}
