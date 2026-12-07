@@ -444,6 +444,42 @@ export interface OsuSimulationReport {
   brain_prompts: string[];
 }
 
+export type OsuPlayMode = 'headless' | 'live';
+export type OsuCatalogSource = 'builtin_demo' | 'local_file' | 'online_mirror';
+export type SongRequestStatus = 'queued' | 'active' | 'completed' | 'skipped';
+
+export interface OsuCatalogEntry {
+  id: string;
+  title: string;
+  artist: string;
+  creator: string;
+  version: string;
+  source: OsuCatalogSource;
+  path: string | null;
+  beatmapset_id: number | null;
+  download_url: string | null;
+  cs: number;
+  ar: number;
+  od: number;
+  hp: number;
+  duration_ms: number;
+  total_objects: number;
+  circles: number;
+  sliders: number;
+  spinners: number;
+  star_rating: number | null;
+  tags: string[];
+}
+
+export interface OsuSongRequestItem {
+  id: string;
+  requester: string;
+  raw_query: string;
+  matched: OsuCatalogEntry | null;
+  status: SongRequestStatus;
+  requested_at_ms: number;
+}
+
 export interface OsuStatusResponse {
   armed: boolean;
   kill_switch: boolean;
@@ -454,13 +490,39 @@ export interface OsuStatusResponse {
   } | null;
   live_window: OsuWindowState;
   mode: 'idle' | 'headless_ready' | 'armed_live' | 'stopped';
+  play_mode: OsuPlayMode;
+  game_mode_active: boolean;
   osu_install_detected: boolean;
   osu_install_path: string | null;
   guest_offline_confirmed: boolean;
+  viewer_requests_enabled: boolean;
+  auto_pick_enabled: boolean;
+  library_count: number;
+  scanned_dirs: string[];
+  queue_pending: number;
+  queue: OsuSongRequestItem[];
   loaded_source: string | null;
   loaded_beatmap: OsuBeatmapSummary | null;
   last_simulation: OsuSimulationReport | null;
   recent_brain_events: string[];
+}
+
+export interface OsuActivateRequest {
+  active: boolean;
+  mode?: OsuPlayMode;
+  guest_offline_confirmed?: boolean;
+  viewer_requests_enabled?: boolean;
+  auto_pick_enabled?: boolean;
+}
+
+export interface OsuPlayRequest {
+  song_id?: string;
+  request_id?: string;
+  next_in_queue?: boolean;
+  mode?: OsuPlayMode;
+  inject_fault?: 'none' | 'unfocus' | 'kill_switch' | 'stale_frame' | 'emergency_stop';
+  fault_at_ms?: number;
+  record_to_memory?: boolean;
 }
 
 export interface OsuLoadBeatmapRequest {

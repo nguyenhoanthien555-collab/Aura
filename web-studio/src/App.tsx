@@ -6,6 +6,7 @@ import {
   Gamepad2,
   KeyRound,
   MessageSquare,
+  Music2,
   Shield,
 } from 'lucide-react';
 import { getStoredToken, setStoredToken, yunaApi } from './api/client';
@@ -18,6 +19,9 @@ const TransparentStageView = lazy(() =>
 );
 const StudioMindView = lazy(() =>
   import('./views/StudioMindView').then((m) => ({ default: m.StudioMindView }))
+);
+const OsuGameDeckView = lazy(() =>
+  import('./views/OsuGameDeckView').then((m) => ({ default: m.OsuGameDeckView }))
 );
 const AutonomySafetyView = lazy(() =>
   import('./views/AutonomySafetyView').then((m) => ({ default: m.AutonomySafetyView }))
@@ -32,13 +36,14 @@ const ChatDrawer = lazy(() =>
   import('./components/ChatDrawer').then((m) => ({ default: m.ChatDrawer }))
 );
 
-type StudioTab = 'mind' | 'autonomy' | 'memory' | 'neuro';
+type StudioTab = 'mind' | 'osu' | 'autonomy' | 'memory' | 'neuro';
 
 const TABS: { id: StudioTab; label: string; icon: typeof Brain }[] = [
-  { id: 'mind', label: 'Studio & Inner Mind', icon: Brain },
-  { id: 'autonomy', label: 'Autonomy & Safety', icon: Shield },
-  { id: 'memory', label: 'Memory Atlas', icon: Database },
-  { id: 'neuro', label: 'Neuro-SDK & Telemetry', icon: Gamepad2 },
+  { id: 'mind', label: 'Live Studio', icon: Brain },
+  { id: 'osu', label: 'osu! & Chọn Bài', icon: Music2 },
+  { id: 'autonomy', label: 'An Toàn & Tự Chủ', icon: Shield },
+  { id: 'memory', label: 'Ký Ức', icon: Database },
+  { id: 'neuro', label: 'Hệ Thống', icon: Gamepad2 },
 ];
 
 export function App() {
@@ -258,8 +263,10 @@ export function App() {
               token={token}
               onTickSuccess={handleTickSuccess}
               onOpenChat={() => setChatOpen(true)}
+              onOpenOsuDeck={() => setActiveTab('osu')}
             />
           )}
+          {activeTab === 'osu' && <OsuGameDeckView token={token} />}
           {activeTab === 'autonomy' && (
             <AutonomySafetyView
               currentLevel={autonomyLevel}
@@ -270,7 +277,9 @@ export function App() {
             />
           )}
           {activeTab === 'memory' && <MemoryAtlasView token={token} />}
-          {activeTab === 'neuro' && <NeuroTelemetryView token={token} />}
+          {activeTab === 'neuro' && (
+            <NeuroTelemetryView token={token} onOpenOsuDeck={() => setActiveTab('osu')} />
+          )}
         </Suspense>
       </main>
 

@@ -712,7 +712,8 @@ async fn serve_acp(
             osu_controller,
             voice_engine,
         )
-        .with_acp_provider(Arc::clone(&acp_provider)),
+        .with_acp_provider(Arc::clone(&acp_provider))
+        .with_osu_service(Arc::clone(transport.osu_service())),
     );
 
     let local_llm = Arc::new(OnDemandLocalLlm::system(LocalLlmConfig {

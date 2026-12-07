@@ -6,7 +6,9 @@ import {
   Copy,
   Cpu,
   MessageSquare,
+  Music2,
   PauseCircle,
+  Play,
   PlayCircle,
   Send,
   Sparkles,
@@ -25,6 +27,7 @@ import type {
   InnerMindEvent,
   LocalLlmStatusResponse,
   MindSnapshotPayload,
+  OsuStatusResponse,
   StageWindowStatus,
 } from '../types/yuna';
 
@@ -38,6 +41,7 @@ interface StudioMindViewProps {
   token: string;
   onTickSuccess: (next: MindSnapshotPayload, ev?: InnerMindEvent) => void;
   onOpenChat: () => void;
+  onOpenOsuDeck: () => void;
 }
 
 const DEFAULT_AFFECT: AffectState = {
@@ -161,6 +165,7 @@ export function StudioMindView({
   token,
   onTickSuccess,
   onOpenChat,
+  onOpenOsuDeck,
 }: StudioMindViewProps) {
   const [impulseSummary, setImpulseSummary] = useState('');
   const [impulsePriority, setImpulsePriority] = useState<ImpulsePriority>('normal');
@@ -168,6 +173,7 @@ export function StudioMindView({
   const [contextNote, setContextNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [tickError, setTickError] = useState<string | null>(null);
+  const [tickComposerOpen, setTickComposerOpen] = useState(false);
   const [stageMode, setStageMode] = useState<'2d' | '3d'>('2d');
   const [stageBg, setStageBg] = useState<'transparent' | 'chroma-green' | 'chroma-magenta'>(
     'transparent',
@@ -182,36 +188,46 @@ export function StudioMindView({
   const [copiedStageUrl, setCopiedStageUrl] = useState(false);
   const [acpStatus, setAcpStatus] = useState<AcpStatusResponse | null>(null);
   const [localLlmStatus, setLocalLlmStatus] = useState<LocalLlmStatusResponse | null>(null);
+  const [osuStatus, setOsuStatus] = useState<OsuStatusResponse | null>(null);
+  const [osuQuickBusy, setOsuQuickBusy] = useState(false);
   const [bargingIn, setBargingIn] = useState(false);
   const [bargeInNote, setBargeInNote] = useState<string | null>(null);
   const bargeInTimerRef = useRef<number | null>(null);
 
   const loadHybridTelemetry = useCallback(async (): Promise<void> => {
-    const [acpResult, localResult, stageResult] = await Promise.allSettled([
+    const [acpResult, localResult, stageResult, osuResult] = await Promise.allSettled([
       yunaApi.getAcpStatus(token),
       yunaApi.getLocalLlmStatus(token),
       yunaApi.getStageStatus(token),
+      yunaApi.getOsuStatus(token),
     ]);
     setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
     setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
     if (stageResult.status === 'fulfilled') {
       setStageStatus(stageResult.value);
     }
+    if (osuResult.status === 'fulfilled') {
+      setOsuStatus(osuResult.value);
+    }
   }, [token]);
 
   useEffect(() => {
     let active = true;
     const poll = async () => {
-      const [acpResult, localResult, stageResult] = await Promise.allSettled([
+      const [acpResult, localResult, stageResult, osuResult] = await Promise.allSettled([
         yunaApi.getAcpStatus(token),
         yunaApi.getLocalLlmStatus(token),
         yunaApi.getStageStatus(token),
+        yunaApi.getOsuStatus(token),
       ]);
       if (!active) return;
       setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
       setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
       if (stageResult.status === 'fulfilled') {
         setStageStatus(stageResult.value);
+      }
+      if (osuResult.status === 'fulfilled') {
+        setOsuStatus(osuResult.value);
       }
     };
     void poll();
@@ -223,6 +239,28 @@ export function StudioMindView({
       window.clearInterval(timer);
     };
   }, [token]);
+
+  const handleQuickActivateOsu = async () => {
+    setOsuQuickBusy(true);
+    try {
+      if (osuStatus?.game_mode_active) {
+        await yunaApi.stopOsuSession(token);
+      } else {
+        await yunaApi.activateOsuMode(
+          {
+            active: true,
+            mode: 'headless',
+            viewer_requests_enabled: true,
+            auto_pick_enabled: true,
+          },
+          token,
+        );
+      }
+      await loadHybridTelemetry();
+    } finally {
+      setOsuQuickBusy(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -355,6 +393,72 @@ export function StudioMindView({
 
   return (
     <div className="mind-layout">
+      {/* Top 3-Step Streamer Launch Bar */}
+      <div className="launch-stepper" aria-label="Quy trình lên sóng nhanh">
+        <div className="launch-step-card">
+          <div className="launch-step-meta">
+            <span className="kicker">BƯỚC 1 · TIKTOK STAGE</span>
+            <span className="launch-step-title">Cửa sổ Yuna (No-BG)</span>
+            <span className="launch-step-sub">
+              {stageStatus?.running ? 'Đang mở · Sẵn sàng Window Capture' : 'Chưa mở · Bấm để share lên TikTok'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn-primary stage-launch-btn"
+            onClick={() => void handleLaunchStageWindow()}
+            disabled={stageBusy}
+          >
+            <AppWindow size={14} />
+            {stageStatus?.running ? 'Cập Nhật' : 'Mở Cửa Sổ'}
+          </button>
+        </div>
+
+        <div className="launch-step-card">
+          <div className="launch-step-meta">
+            <span className="kicker">BƯỚC 2 · VIEWER REQUEST &amp; SEARCH</span>
+            <span className="launch-step-title">Chọn &amp; Tìm Bài osu!</span>
+            <span className="launch-step-sub">
+              {osuStatus
+                ? `${osuStatus.queue_pending} bài đang chờ · ${osuStatus.library_count} bài thư viện`
+                : 'Hỗ trợ !req từ chat & tự tìm bài'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ padding: '7px 12px', fontSize: 12 }}
+            onClick={onOpenOsuDeck}
+          >
+            <Music2 size={14} />
+            Mở Chọn Bài
+          </button>
+        </div>
+
+        <div className="launch-step-card">
+          <div className="launch-step-meta">
+            <span className="kicker">BƯỚC 3 · OSU! GAME ENGINE</span>
+            <span className="launch-step-title">Chế Độ Chơi Game</span>
+            <span className="launch-step-sub">
+              {osuStatus?.game_mode_active
+                ? `Đang bật (${osuStatus.play_mode === 'live' ? 'LIVE' : 'HEADLESS SAFE'})`
+                : osuStatus?.osu_install_detected
+                  ? 'osu!lazer Ready · Đang tắt input'
+                  : 'Sẵn sàng Headless Test'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={osuStatus?.game_mode_active ? 'icon-btn barge-in-btn' : 'btn-primary stage-launch-btn'}
+            onClick={() => void handleQuickActivateOsu()}
+            disabled={osuQuickBusy}
+          >
+            <Play size={13} />
+            {osuStatus?.game_mode_active ? 'Tắt Game' : 'Kích Hoạt'}
+          </button>
+        </div>
+      </div>
+
       {/* Left Visual Anchor: Companion Aura + PAD & 4-Drive Telemetry */}
       <section className="panel" aria-label="Yuna Companion Aura and Affect">
         <div className="companion-stage">
@@ -473,129 +577,8 @@ export function StudioMindView({
         </div>
       </section>
 
-      {/* Right Column: Hybrid Brain Telemetry + Stimulus Composer + TikTok Stage Output + Live Inner Thought Stream */}
+      {/* Right Column: Dedicated TikTok Stage -> Hybrid Brain Telemetry -> Inner Thought Stream -> Collapsible Dev Tick */}
       <div className="mind-right-stack">
-        <section className="panel" aria-label="Hybrid Brain Telemetry">
-          <div className="hybrid-telemetry-strip">
-            <div className="hybrid-telemetry-cards">
-              <div className="telemetry-pill-card">
-                <div className="telemetry-pill-meta">
-                  <span className="kicker">PRIMARY BRAIN</span>
-                  <div className="telemetry-pill-title">
-                    <Sparkles size={13} color="#B79EEB" />
-                    <span>Antigravity ACP</span>
-                  </div>
-                  <div className="telemetry-pill-sub">
-                    <span>{acpStatus?.model_id || 'Standby'}</span>
-                    <span aria-hidden="true">·</span>
-                    <span
-                      className="telemetry-session-id"
-                      title={acpStatus?.active_session_id ?? 'No active ACP session'}
-                    >
-                      {truncateSessionId(acpStatus?.active_session_id ?? null)}
-                    </span>
-                  </div>
-                </div>
-                <span
-                  className={`tag ${
-                    acpConnected ? 'mint' : acpStatus?.enabled ? 'amber' : ''
-                  }`}
-                  title={acpStatus?.last_error ?? undefined}
-                >
-                  <span className={`stream-dot ${acpConnected ? 'live' : ''}`} />
-                  {acpConnected ? 'Connected' : 'Standby'}
-                </span>
-              </div>
-
-              <div className="telemetry-pill-card">
-                <div className="telemetry-pill-meta">
-                  <span className="kicker">LOCAL FALLBACK</span>
-                  <div className="telemetry-pill-title">
-                    <Cpu size={13} color="#8AB3DA" />
-                    <span>Local LLM</span>
-                  </div>
-                  <div className="telemetry-pill-sub">
-                    <span>
-                      {localLlmStatus
-                        ? `${localLlmStatus.active_inferences} active`
-                        : 'Telemetry offline'}
-                    </span>
-                  </div>
-                </div>
-                <span className={`tag ${localLlmBadge.tone}`}>{localLlmBadge.label}</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="panel" aria-label="Stimulus Tick Composer">
-          <div className="panel-header">
-            <div className="panel-title-group">
-              <span className="kicker">TIER-0 / TIER-1 STIMULUS</span>
-              <h2 className="panel-title">Stimulus Tick Composer</h2>
-            </div>
-            <span className="tag sky">POST /api/brain/mind-tick</span>
-          </div>
-          <form className="panel-body" onSubmit={handleSubmitTick}>
-            <div className="composer-grid">
-              <input
-                type="text"
-                className="field-input"
-                placeholder="Impulse summary (e.g., User opened Rust workspace after midnight)"
-                value={impulseSummary}
-                onChange={(e) => setImpulseSummary(e.target.value)}
-                aria-label="Impulse summary"
-              />
-              <select
-                className="field-select"
-                value={impulsePriority}
-                onChange={(e) => setImpulsePriority(e.target.value as ImpulsePriority)}
-                aria-label="Impulse priority"
-              >
-                <option value="ambient">Ambient</option>
-                <option value="normal">Normal</option>
-                <option value="high">High</option>
-                <option value="critical">Critical</option>
-              </select>
-            </div>
-
-            <div className="composer-subgrid">
-              <input
-                type="text"
-                className="field-input"
-                placeholder="Recent context note (optional)"
-                value={contextNote}
-                onChange={(e) => setContextNote(e.target.value)}
-                aria-label="Recent context note"
-              />
-              <label className="range-wrap" title="Screen pixel delta threshold">
-                <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                  Delta {screenDelta.toFixed(2)}
-                </span>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  value={screenDelta}
-                  onChange={(e) => setScreenDelta(Number(e.target.value))}
-                  aria-label="Screen delta"
-                />
-              </label>
-              <button type="submit" className="btn-primary" disabled={submitting}>
-                <Zap size={15} />
-                {submitting ? 'Ticking...' : 'Send Tick'}
-              </button>
-            </div>
-
-            {tickError && (
-              <div className="alert-inline" style={{ marginTop: 10 }}>
-                {tickError}
-              </div>
-            )}
-          </form>
-        </section>
-
         <section className="panel" aria-label="Dedicated Yuna Live Stage Window">
           <div className="panel-header">
             <div className="panel-title-group">
@@ -738,6 +721,59 @@ export function StudioMindView({
           </div>
         </section>
 
+        <section className="panel" aria-label="Hybrid Brain Telemetry">
+          <div className="hybrid-telemetry-strip">
+            <div className="hybrid-telemetry-cards">
+              <div className="telemetry-pill-card">
+                <div className="telemetry-pill-meta">
+                  <span className="kicker">PRIMARY BRAIN</span>
+                  <div className="telemetry-pill-title">
+                    <Sparkles size={13} color="#B79EEB" />
+                    <span>Antigravity ACP</span>
+                  </div>
+                  <div className="telemetry-pill-sub">
+                    <span>{acpStatus?.model_id || 'Standby'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className="telemetry-session-id"
+                      title={acpStatus?.active_session_id ?? 'No active ACP session'}
+                    >
+                      {truncateSessionId(acpStatus?.active_session_id ?? null)}
+                    </span>
+                  </div>
+                </div>
+                <span
+                  className={`tag ${
+                    acpConnected ? 'mint' : acpStatus?.enabled ? 'amber' : ''
+                  }`}
+                  title={acpStatus?.last_error ?? undefined}
+                >
+                  <span className={`stream-dot ${acpConnected ? 'live' : ''}`} />
+                  {acpConnected ? 'Connected' : 'Standby'}
+                </span>
+              </div>
+
+              <div className="telemetry-pill-card">
+                <div className="telemetry-pill-meta">
+                  <span className="kicker">LOCAL FALLBACK</span>
+                  <div className="telemetry-pill-title">
+                    <Cpu size={13} color="#8AB3DA" />
+                    <span>Local LLM</span>
+                  </div>
+                  <div className="telemetry-pill-sub">
+                    <span>
+                      {localLlmStatus
+                        ? `${localLlmStatus.active_inferences} active`
+                        : 'Telemetry offline'}
+                    </span>
+                  </div>
+                </div>
+                <span className={`tag ${localLlmBadge.tone}`}>{localLlmBadge.label}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section className="panel" aria-label="Live Inner Thought Stream">
           <div className="panel-header">
             <div className="panel-title-group">
@@ -745,12 +781,85 @@ export function StudioMindView({
               <h2 className="panel-title">Inner Thought Stream</h2>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setTickComposerOpen((v) => !v)}
+              >
+                <Zap size={12} />
+                {tickComposerOpen ? 'Ẩn Test Nội Tâm' : 'Mở Test Nội Tâm'}
+              </button>
               <span className="tag violet">
                 <Activity size={11} />
                 {events.length} events
               </span>
             </div>
           </div>
+
+          {tickComposerOpen && (
+            <form
+              className="panel-body"
+              style={{ borderBottom: '1px solid var(--border-hairline)' }}
+              onSubmit={handleSubmitTick}
+            >
+              <div className="composer-grid">
+                <input
+                  type="text"
+                  className="field-input"
+                  placeholder="Impulse summary (e.g., Viewer vừa !req Sakura)"
+                  value={impulseSummary}
+                  onChange={(e) => setImpulseSummary(e.target.value)}
+                  aria-label="Impulse summary"
+                />
+                <select
+                  className="field-select"
+                  value={impulsePriority}
+                  onChange={(e) => setImpulsePriority(e.target.value as ImpulsePriority)}
+                  aria-label="Impulse priority"
+                >
+                  <option value="ambient">Ambient</option>
+                  <option value="normal">Normal</option>
+                  <option value="high">High</option>
+                  <option value="critical">Critical</option>
+                </select>
+              </div>
+
+              <div className="composer-subgrid">
+                <input
+                  type="text"
+                  className="field-input"
+                  placeholder="Recent context note (optional)"
+                  value={contextNote}
+                  onChange={(e) => setContextNote(e.target.value)}
+                  aria-label="Recent context note"
+                />
+                <label className="range-wrap" title="Screen pixel delta threshold">
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                    Delta {screenDelta.toFixed(2)}
+                  </span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={screenDelta}
+                    onChange={(e) => setScreenDelta(Number(e.target.value))}
+                    aria-label="Screen delta"
+                  />
+                </label>
+                <button type="submit" className="btn-primary" disabled={submitting}>
+                  <Zap size={15} />
+                  {submitting ? 'Ticking...' : 'Send Tick'}
+                </button>
+              </div>
+
+              {tickError && (
+                <div className="alert-inline" style={{ marginTop: 10 }}>
+                  {tickError}
+                </div>
+              )}
+            </form>
+          )}
 
           <div className="thought-feed">
             {events.length === 0 ? (

@@ -341,7 +341,8 @@ async fn build_hybrid_transport(
             osu_ctrl,
             voice,
         )
-        .with_acp_provider(Arc::clone(&acp_provider)),
+        .with_acp_provider(Arc::clone(&acp_provider))
+        .with_osu_service(Arc::clone(transport.osu_service())),
     );
 
     transport = transport
@@ -1012,6 +1013,146 @@ async fn osu_headless_beatmap_simulation_fault_abort_and_stop_lifecycle() {
     assert_eq!(stop_resp["ok"], true);
     assert_eq!(stop_resp["armed"], false);
     assert_eq!(stop_resp["mode"], "stopped");
+
+    acp.shutdown().await.expect("shutdown acp");
+    memory.close().await;
+}
+
+#[tokio::test]
+async fn osu_song_search_viewer_chat_queue_and_one_click_headless_play() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    let (transport, acp, _cm, memory) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app = transport.router();
+
+    // 1. Local search finds built-in Sakura Stream Warmup cleanly (no external network).
+    let (status, search_resp) = send_json(
+        &app,
+        Method::GET,
+        "/api/game/osu/songs/search?q=sakura&online=false",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let results = search_resp["results"].as_array().expect("search results");
+    assert!(!results.is_empty());
+    assert_eq!(results[0]["title"], "Sakura Stream Warmup");
+
+    // 2. Scan a local directory containing a custom .osu beatmap.
+    let custom_dir = dir.path().join("custom_songs");
+    fs::create_dir_all(&custom_dir).expect("custom songs dir");
+    let custom_map = yuna_world::game_engine::osu_beatmap::SAMPLE_DEMO_OSU_V14
+        .replace("Title:Rhythm Calibration", "Title:Viewer Test Remix");
+    fs::write(custom_dir.join("viewer_remix.osu"), custom_map).expect("write .osu");
+
+    let (status, scan_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/library/scan",
+        Some("hybrid-secret"),
+        Some(json!({ "dir": custom_dir.to_string_lossy() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(scan_resp["newly_added"].as_u64().unwrap_or(0) >= 1);
+    assert!(scan_resp["indexed_total"].as_u64().unwrap_or(0) >= 5);
+
+    let (status, custom_search) = send_json(
+        &app,
+        Method::GET,
+        "/api/game/osu/songs/search?q=Viewer%20Test%20Remix&online=false",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(custom_search["results"][0]["title"], "Viewer Test Remix");
+
+    // 3. TikTok viewer chat with `!req sakura` automatically adds to osu! queue.
+    let (status, chat_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/chat/ingest",
+        Some("hybrid-secret"),
+        Some(json!({
+            "id": "chat-osu-req-1",
+            "user": "viewer_an",
+            "name": "viewer_an",
+            "text": "!req sakura",
+            "kind": "comment"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(chat_resp["song_request"]["requester"], "viewer_an");
+    assert_eq!(
+        chat_resp["song_request"]["matched"]["title"],
+        "Sakura Stream Warmup"
+    );
+
+    // 4. Yuna auto-picks a DIFFERENT song without duplicating Sakura.
+    let (status, pick_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/queue/auto-pick",
+        Some("hybrid-secret"),
+        Some(json!({ "mood_hint": "energetic" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(
+        pick_resp["item"]["matched"]["title"],
+        "Sakura Stream Warmup"
+    );
+
+    let (status, q_resp) =
+        send_json(&app, Method::GET, "/api/game/osu/queue", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(q_resp["pending"], 2);
+
+    // 5. Activate Headless game mode easily & play next item in queue.
+    let (status, act_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/activate",
+        Some("hybrid-secret"),
+        Some(json!({
+            "active": true,
+            "mode": "headless",
+            "viewer_requests_enabled": true,
+            "auto_pick_enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(act_resp["status"]["active"], true);
+    assert_eq!(act_resp["status"]["play_mode"], "headless");
+
+    let (status, play_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/play",
+        Some("hybrid-secret"),
+        Some(json!({ "next_in_queue": true, "mode": "headless" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(play_resp["played_entry"]["title"], "Sakura Stream Warmup");
+    assert_eq!(play_resp["report"]["completed"], true);
+    assert!(play_resp["report"]["accuracy_pct"].as_f64().unwrap_or(0.0) >= 99.0);
+    assert_eq!(play_resp["report"]["safety_audit"]["zero_real_os_input"], true);
+
+    // Verify queue advanced: 1 pending remaining (the auto-picked song).
+    let (status, q_after) =
+        send_json(&app, Method::GET, "/api/game/osu/queue", Some("hybrid-secret"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(q_after["pending"], 1);
 
     acp.shutdown().await.expect("shutdown acp");
     memory.close().await;

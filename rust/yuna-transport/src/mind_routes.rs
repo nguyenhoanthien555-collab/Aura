@@ -1389,6 +1389,18 @@ pub(crate) async fn ingest_stream_chat(
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
+    let chat_user = if !event.name.trim().is_empty() {
+        event.name.clone()
+    } else {
+        event.user.clone()
+    };
+    let chat_text = event.text.clone();
+    let song_request = state
+        .osu_service
+        .enqueue_request(&chat_user, &chat_text, true, false)
+        .await
+        .unwrap_or(None);
+
     let focus_mode = state.mind.snapshot().await.in_focus_mode;
     let now_ms = unix_ms();
     let mut queue = state.mind.chat_queue.lock().await;
@@ -1399,6 +1411,7 @@ pub(crate) async fn ingest_stream_chat(
         "queue_len": stats.queue_len,
         "dropped": stats.dropped,
         "coalesced_total": stats.coalesced_total,
+        "song_request": song_request,
     }))
     .into_response()
 }

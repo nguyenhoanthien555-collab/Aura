@@ -15,10 +15,14 @@ import type {
   MindTickResponse,
   NeuroDispatchResponse,
   NeuroHubSnapshot,
+  OsuActivateRequest,
   OsuBeatmapSummary,
+  OsuCatalogEntry,
   OsuLoadBeatmapRequest,
+  OsuPlayRequest,
   OsuSimulateRequest,
   OsuSimulationReport,
+  OsuSongRequestItem,
   OsuStatusResponse,
   ReadyResponse,
   RuntimeResponse,
@@ -344,5 +348,137 @@ export const yunaApi = {
     token?: string,
   ): Promise<{ ok: boolean; armed: boolean; mode: string }> {
     return requestJson('/api/game/osu/stop', { method: 'POST' }, token);
+  },
+
+  searchOsuSongs(
+    query: string,
+    includeOnline = false,
+    limit = 12,
+    token?: string,
+  ): Promise<{ ok: boolean; query: string; include_online: boolean; results: OsuCatalogEntry[] }> {
+    const qs = new URLSearchParams({
+      q: query,
+      online: includeOnline ? 'true' : 'false',
+      limit: String(limit),
+    });
+    return requestJson(`/api/game/osu/songs/search?${qs.toString()}`, { method: 'GET' }, token);
+  },
+
+  scanOsuLibrary(
+    dir?: string,
+    token?: string,
+  ): Promise<{ ok: boolean; indexed_total: number; newly_added: number; scanned_dirs: string[] }> {
+    return requestJson(
+      '/api/game/osu/library/scan',
+      {
+        method: 'POST',
+        body: JSON.stringify(dir?.trim() ? { dir: dir.trim() } : {}),
+      },
+      token,
+    );
+  },
+
+  getOsuQueue(token?: string): Promise<{
+    viewer_requests_enabled: boolean;
+    auto_pick_enabled: boolean;
+    pending: number;
+    items: OsuSongRequestItem[];
+  }> {
+    return requestJson('/api/game/osu/queue', { method: 'GET' }, token);
+  },
+
+  requestOsuSong(
+    payload: {
+      requester?: string;
+      query: string;
+      from_chat?: boolean;
+      include_online?: boolean;
+    },
+    token?: string,
+  ): Promise<{ ok: boolean; ignored?: boolean; item: OsuSongRequestItem | null }> {
+    return requestJson(
+      '/api/game/osu/queue/request',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  autoPickOsuSong(
+    moodHint?: string,
+    token?: string,
+  ): Promise<{ ok: boolean; item: OsuSongRequestItem }> {
+    return requestJson(
+      '/api/game/osu/queue/auto-pick',
+      {
+        method: 'POST',
+        body: JSON.stringify(moodHint ? { mood_hint: moodHint } : {}),
+      },
+      token,
+    );
+  },
+
+  skipOsuQueueItem(id: string, token?: string): Promise<{ ok: boolean; id: string }> {
+    return requestJson(
+      `/api/game/osu/queue/${encodeURIComponent(id)}/skip`,
+      { method: 'POST' },
+      token,
+    );
+  },
+
+  removeOsuQueueItem(id: string, token?: string): Promise<{ ok: boolean; id: string }> {
+    return requestJson(
+      `/api/game/osu/queue/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      token,
+    );
+  },
+
+  activateOsuMode(
+    payload: OsuActivateRequest,
+    token?: string,
+  ): Promise<{ ok: boolean; status: Record<string, unknown> }> {
+    return requestJson(
+      '/api/game/osu/activate',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  playOsuSong(
+    payload: OsuPlayRequest,
+    token?: string,
+  ): Promise<{
+    ok: boolean;
+    played_entry: OsuCatalogEntry;
+    request_id: string | null;
+    report: OsuSimulationReport;
+  }> {
+    return requestJson(
+      '/api/game/osu/play',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  ingestStreamChat(
+    username: string,
+    message: string,
+    token?: string,
+  ): Promise<{ outcome: unknown; song_request: OsuSongRequestItem | null }> {
+    return requestJson(
+      '/api/stream/chat/ingest',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          id: `studio-chat-${Date.now()}`,
+          user: username,
+          name: username,
+          text: message,
+          kind: 'comment',
+          source: 'studio_sim',
+        }),
+      },
+      token,
+    );
   },
 };

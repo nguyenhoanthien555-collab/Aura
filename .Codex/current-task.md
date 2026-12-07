@@ -1,4 +1,15 @@
-# Current Task — Deterministic Rust osu! Beatmap Engine, Headless Playtest Harness & Studio Controls — COMPLETE & VERIFIED (2026-12-07 17:00)
+# Current Task — osu! Song Search, Viewer Request Queue & Redesigned Streamer Studio — COMPLETE & VERIFIED (2026-12-07 17:26)
+
+- **Self-Search, Library Scanner & Viewer Queue ([osu_library.rs](../rust/yuna-world/src/game_engine/osu_library.rs), [osu_queue.rs](../rust/yuna-world/src/game_engine/osu_queue.rs), [osu_service.rs](../rust/yuna-transport/src/osu_service.rs))**:
+  - Indexed `4` built-in practice beatmaps + recursive `.osu` & extensionless `osu!lazer` file scanner + optional `catboy.best` online mirror search + mood-aware `auto_pick`.
+  - Auto-captures TikTok viewer `!req`/`!play`/`"chơi bài ..."` requests directly in `POST /api/stream/chat/ingest`, adds safe `[YUNA_ACTION]` tags `osu.search_song`/`osu.auto_pick`, and exposes 1-click `/api/game/osu/activate` & `/api/game/osu/play`.
+- **Streamer Studio Redesign ([App.tsx](../web-studio/src/App.tsx), [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx), [OsuGameDeckView.tsx](../web-studio/src/views/OsuGameDeckView.tsx))**:
+  - Added 3-step Launch Bar on `Live Studio` (`Cửa sổ Yuna` -> `Chọn & Tìm Bài osu!` -> `Kích Hoạt Game`), promoted **Cửa sổ Yuna riêng (Share TikTok)** to top, and built the dedicated **`osu! & Chọn Bài`** tab.
+- **Verified**: `cargo clippy` (`0` warnings), `cargo test --workspace` (`216` passed, `0` failed, `5` ignored), `web-studio` (`21/21` Vitest + `vite build`), release `yuna-transport.exe` + Chrome Playwright E2E (`0` errors, `studio_redesign_live.png` & `studio_redesign_osu_deck.png` visually audited).
+
+---
+
+# Previous Task — Deterministic Rust osu! Beatmap Engine, Headless Playtest Harness & Studio Controls — COMPLETE & VERIFIED (2026-12-07 17:00)
 
 - **Headless-First osu! Setup (`rust/yuna-world/src/game_engine/`, `rust/yuna-transport/`, `web-studio/`)**:
   - Implemented `.osu` v12–v14 beatmap parser + `512x384` viewport transform ([osu_beatmap.rs](../rust/yuna-world/src/game_engine/osu_beatmap.rs)), headless `MockOsuActuator` + viewport-clamped `Win32OsuActuator` ([osu_actuator.rs](../rust/yuna-world/src/game_engine/osu_actuator.rs)), and `HeadlessOsuRunner` ([osu_player.rs](../rust/yuna-world/src/game_engine/osu_player.rs)) verifying cursor trajectories, alternating `Z`/`X` hits, safety guard faults, and `GameEventSummarizer` brain prompts without launching osu! or emitting OS input.

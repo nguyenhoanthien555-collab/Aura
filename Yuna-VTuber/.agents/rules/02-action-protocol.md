@@ -13,6 +13,8 @@ trigger: always_on
    - `warudo.reset`: `{}`
    - `memory.remember`: `{"summary":"concise Vietnamese/English fact","tags":["tag"],"importance":1}` (`importance` `1..5`)
    - `osu.status`: `{}` (request current `osu!` state from host)
+   - `osu.search_song`: `{"query":"song name"}` (search local/online `osu!` beatmap library cleanly)
+   - `osu.auto_pick`: `{"mood":"energetic|chill|focused"}` (let Yuna auto-pick a fresh `osu!` song into the queue)
    - `voice.stop`: `{}` (stop current TTS playback immediately)
 4. **Formatting Rules**:
    - Keep spoken text clean; never mention `[YUNA_ACTION]` or JSON in dialogue.

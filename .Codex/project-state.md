@@ -1,3 +1,7 @@
+## 2026-12-07 17:26 — osu! Song Search, Viewer Request Queue & Redesigned Streamer Studio
+
+- **Song Search, Viewer Queue & Redesigned Studio (`yuna-world`, `yuna-agent`, `yuna-transport`, `web-studio`)**: Added `osu_library.rs` (4 built-in maps, recursive `.osu`/lazer scanner, fuzzy search, `auto_pick`), `osu_queue.rs` (TikTok `!req`/`!play`/`chơi bài` parser + bounded queue), safe `[YUNA_ACTION]` `osu.search_song`/`osu.auto_pick`, `9` `/api/game/osu/*` endpoints + auto chat-to-queue capture in `mind_routes.rs`, and redesigned PRISMA Studio (`Live Studio` 3-step launch bar + dedicated `osu! & Chọn Bài` deck), verified via `216` Rust tests (`0` Clippy warnings), `21/21` Vitest, and headless Playwright screenshots (`studio_redesign_live.png`, `studio_redesign_osu_deck.png`).
+
 ## 2026-12-07 17:00 — Deterministic Rust osu! Beatmap Engine, Headless Playtest & Studio Controls
 
 - **osu! Gameplay Architecture (`rust/yuna-world/src/game_engine/`, `rust/yuna-transport/`, `web-studio/`)**: Pure-Rust `.osu` parser (`osu_beatmap.rs`), `OsuActuatorBackend` (`MockOsuActuator` + viewport-clamped `Win32OsuActuator`), `HeadlessOsuRunner` (`osu_player.rs`) with zero-OS-input fault-injection verification, `OsuSessionService` (`osu_service.rs`) + `/api/game/osu/{status,beatmap/load,simulate,stop,arm}` (`hybrid_routes.rs`), and Studio UI (`NeuroTelemetryView.tsx`) verified via `210` Rust tests (`0` Clippy warnings), `20/20` Vitest, and headless Chrome Playwright E2E (`studio_osu_headless.png`, `0` errors).

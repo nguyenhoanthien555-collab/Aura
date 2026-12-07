@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-07 17:26 — osu! Song Search, Viewer Request Queue & Redesigned Streamer Studio
+
+- **Beatmap Catalog, Local Scanner & Viewer Request Queue (`rust/yuna-world/src/game_engine/`)**:
+  - Added [osu_library.rs](../rust/yuna-world/src/game_engine/osu_library.rs): 4 built-in playable `.osu` practice maps (`Rhythm Calibration`, `Sakura Stream Warmup`, `Midnight Jump Arcade`, `Aetheria Speed Tech`), recursive `OsuLibraryIndex::scan_directory` supporting both `.osu` and extensionless `osu!lazer` hash-store beatmaps (`390+` real maps scanned cleanly on host), Vietnamese-diacritic-folded fuzzy search, and mood-aware `auto_pick` (`3` unit tests).
+  - Added [osu_queue.rs](../rust/yuna-world/src/game_engine/osu_queue.rs): `parse_song_request` (`!req`, `!play`, `!osu`, `!song`, `"chơi bài ..."`, `"tìm bài ..."`) and bounded `OsuSongQueue` with dedup & per-viewer limits (`2` unit tests).
+- **Safe `[YUNA_ACTION]` & Automatic Chat-to-Queue Pipeline (`rust/yuna-agent`, `Yuna-VTuber`, `rust/yuna-transport/`)**:
+  - Added `osu.search_song` & `osu.auto_pick` (`ToolRisk::Safe`) in [tool_router.rs](../rust/yuna-agent/src/tool_router.rs), [02-action-protocol.md](../Yuna-VTuber/.agents/rules/02-action-protocol.md), and [conversation_manager.rs](../rust/yuna-transport/src/conversation_manager.rs).
+  - Expanded [osu_service.rs](../rust/yuna-transport/src/osu_service.rs), [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs), [lib.rs](../rust/yuna-transport/src/lib.rs), and [mind_routes.rs](../rust/yuna-transport/src/mind_routes.rs) with `9` `/api/game/osu/*` endpoints (search + optional `catboy.best` online mirror via `curl.exe`, scan, queue CRUD, auto-pick, activate, play) and automatic viewer `!req` capture inside `POST /api/stream/chat/ingest`; added `osu_song_search_viewer_chat_queue_and_one_click_headless_play` in [hybrid_brain.rs](../rust/yuna-transport/tests/hybrid_brain.rs).
+- **Redesigned Streamer-First Web Studio (`web-studio/`)**:
+  - Redesigned [App.tsx](../web-studio/src/App.tsx) (`5` focused tabs: `Live Studio`, `osu! & Chọn Bài`, `An Toàn & Tự Chủ`, `Ký Ức`, `Hệ Thống`), [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx) (3-step `Streamer Launch Bar`, **Cửa sổ Yuna riêng** promoted to top, collapsible dev tick composer), created [OsuGameDeckView.tsx](../web-studio/src/views/OsuGameDeckView.tsx), updated [NeuroTelemetryView.tsx](../web-studio/src/views/NeuroTelemetryView.tsx), [client.ts](../web-studio/src/api/client.ts), [yuna.ts](../web-studio/src/types/yuna.ts), and [prisma.css](../web-studio/src/styles/prisma.css).
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace --quiet` (`216` passed, `0` failed, `5` ignored), `pnpm --dir D:\YUNA\web-studio test` (`21/21` passed), `tsc -b && vite build` clean, release `yuna-transport.exe` + Chrome Playwright E2E verifying both redesigned views (`0` console errors, `100.0%` headless completion, `0` OS input): [studio_redesign_live.png](../web-studio/screenshots/studio_redesign_live.png), [studio_redesign_osu_deck.png](../web-studio/screenshots/studio_redesign_osu_deck.png).
+
 ## 2026-12-07 17:00 — Deterministic Rust osu! Beatmap Engine, Headless Playtest Harness & Studio Controls
 
 - **Pure-Rust osu! Engine (`rust/yuna-world/src/game_engine/`)**:

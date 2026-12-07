@@ -27,7 +27,9 @@ use yuna_world::{
     warudo_bridge::WarudoBridge,
 };
 
-use crate::{acp_provider::AgyAcpProvider, sanitize_vietnamese_reply};
+use crate::{
+    acp_provider::AgyAcpProvider, osu_service::OsuSessionService, sanitize_vietnamese_reply,
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ExecutedActionOutcome {
@@ -60,6 +62,7 @@ pub struct ConversationManager {
     osu_controller: Arc<Mutex<OsuKeyController<Win32KeyBackend>>>,
     voice_engine: Arc<Mutex<VoiceEngine>>,
     acp_provider: Option<Arc<AgyAcpProvider>>,
+    osu_service: Option<Arc<OsuSessionService>>,
 }
 
 impl ConversationManager {
@@ -79,7 +82,13 @@ impl ConversationManager {
             osu_controller,
             voice_engine,
             acp_provider: None,
+            osu_service: None,
         }
+    }
+
+    pub fn with_osu_service(mut self, service: Arc<OsuSessionService>) -> Self {
+        self.osu_service = Some(service);
+        self
     }
 
     /// Creates a policy-safe default [`ToolRouter`] for Yuna VTuber interactions:
@@ -276,6 +285,35 @@ impl ConversationManager {
             "osu.status" => {
                 let status = self.osu_status_json().await;
                 (true, status)
+            }
+            "osu.search_song" => {
+                let query = intent
+                    .args
+                    .get("query")
+                    .or_else(|| intent.args.get("q"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Some(svc) = &self.osu_service {
+                    let results = svc.search_songs(query, false, 5).await;
+                    (true, json!({ "query": query, "results": results }))
+                } else {
+                    let lib = yuna_world::game_engine::osu_library::OsuLibraryIndex::new_with_builtins();
+                    let results = lib.search(query, 5);
+                    (true, json!({ "query": query, "results": results }))
+                }
+            }
+            "osu.auto_pick" => {
+                let mood = intent.args.get("mood").and_then(Value::as_str);
+                if let Some(svc) = &self.osu_service {
+                    match svc.auto_pick_song(mood, Some("Yuna")).await {
+                        Ok(item) => (true, json!({ "queued": item })),
+                        Err(err) => (false, json!({ "error": err })),
+                    }
+                } else {
+                    let lib = yuna_world::game_engine::osu_library::OsuLibraryIndex::new_with_builtins();
+                    let picked = lib.auto_pick(&[], mood);
+                    (true, json!({ "picked": picked }))
+                }
             }
             // `osu.arm` and `osu.tap` must never auto-execute from assistant tags.
             "osu.arm" | "osu.tap" => (

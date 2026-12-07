@@ -329,4 +329,92 @@ describe('YUNA Web Studio API client', () => {
     expect(stopped.mode).toBe('stopped');
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+
+  it('searches songs, queues viewer requests, auto-picks, activates game mode, and plays next song', async () => {
+    const sampleSong = {
+      id: 'builtin:sakura-stream',
+      title: 'Sakura Stream Warmup',
+      artist: 'Yuna Practice',
+      creator: 'Yuna',
+      version: 'Easy',
+      source: 'builtin_demo',
+      path: null,
+      beatmapset_id: null,
+      download_url: null,
+      cs: 3.5,
+      ar: 8,
+      od: 6,
+      hp: 4,
+      duration_ms: 3000,
+      total_objects: 12,
+      circles: 11,
+      sliders: 1,
+      spinners: 0,
+      star_rating: null,
+      tags: ['sakura'],
+    };
+    const sampleQueueItem = {
+      id: 'req-1',
+      requester: 'minh_tiktok',
+      raw_query: 'sakura',
+      matched: sampleSong,
+      status: 'queued',
+      requested_at_ms: 1000,
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, query: 'sakura', include_online: false, results: [sampleSong] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ outcome: { outcome: 'queued' }, song_request: sampleQueueItem }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, item: { ...sampleQueueItem, id: 'req-2' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, status: { active: true, play_mode: 'headless' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            played_entry: sampleSong,
+            request_id: 'req-1',
+            report: { completed: true, accuracy_pct: 100 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const searched = await yunaApi.searchOsuSongs('sakura', false, 12, 'osu-tok');
+    expect(searched.results[0].title).toBe('Sakura Stream Warmup');
+
+    const chat = await yunaApi.ingestStreamChat('minh_tiktok', '!req sakura', 'osu-tok');
+    expect(chat.song_request?.requester).toBe('minh_tiktok');
+
+    const auto = await yunaApi.autoPickOsuSong('chill', 'osu-tok');
+    expect(auto.item.id).toBe('req-2');
+
+    const act = await yunaApi.activateOsuMode({ active: true, mode: 'headless' }, 'osu-tok');
+    expect(act.ok).toBe(true);
+
+    const played = await yunaApi.playOsuSong({ next_in_queue: true, mode: 'headless' }, 'osu-tok');
+    expect(played.played_entry.title).toBe('Sakura Stream Warmup');
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
 });

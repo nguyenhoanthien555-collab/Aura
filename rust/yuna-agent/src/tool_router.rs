@@ -170,7 +170,9 @@ pub fn classify_action(action_type: &str) -> ActionClassification {
         | "warudo.animation"
         | "warudo.reset"
         | "voice.stop"
-        | "osu.status" => ActionClassification {
+        | "osu.status"
+        | "osu.search_song"
+        | "osu.auto_pick" => ActionClassification {
             registered: true,
             risk: ToolRisk::Safe,
             side_effect: SideEffect::ReadOnly,
@@ -201,6 +203,8 @@ pub fn default_yuna_action_allowlist() -> BTreeSet<String> {
         "warudo.reset",
         "voice.stop",
         "osu.status",
+        "osu.search_song",
+        "osu.auto_pick",
         "memory.remember",
         "osu.arm",
         "osu.tap",

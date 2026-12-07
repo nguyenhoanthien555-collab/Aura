@@ -199,6 +199,10 @@ impl Transport {
         self
     }
 
+    pub fn osu_service(&self) -> &Arc<osu_service::OsuSessionService> {
+        &self.osu_service
+    }
+
     pub fn with_local_llm(mut self, local_llm: Arc<local_inference::OnDemandLocalLlm>) -> Self {
         self.local_llm = Some(local_llm);
         self
@@ -546,6 +550,36 @@ impl Transport {
                 post(hybrid_routes::post_osu_simulate),
             )
             .route("/api/game/osu/stop", post(hybrid_routes::post_osu_stop))
+            .route(
+                "/api/game/osu/songs/search",
+                get(hybrid_routes::get_osu_song_search),
+            )
+            .route(
+                "/api/game/osu/library/scan",
+                post(hybrid_routes::post_osu_library_scan),
+            )
+            .route("/api/game/osu/queue", get(hybrid_routes::get_osu_queue))
+            .route(
+                "/api/game/osu/queue/request",
+                post(hybrid_routes::post_osu_queue_request),
+            )
+            .route(
+                "/api/game/osu/queue/auto-pick",
+                post(hybrid_routes::post_osu_auto_pick),
+            )
+            .route(
+                "/api/game/osu/queue/{id}/skip",
+                post(hybrid_routes::post_osu_queue_skip),
+            )
+            .route(
+                "/api/game/osu/queue/{id}",
+                delete(hybrid_routes::delete_osu_queue_item),
+            )
+            .route(
+                "/api/game/osu/activate",
+                post(hybrid_routes::post_osu_activate),
+            )
+            .route("/api/game/osu/play", post(hybrid_routes::post_osu_play))
             .route(
                 "/api/voice/barge-in",
                 post(hybrid_routes::post_voice_barge_in),

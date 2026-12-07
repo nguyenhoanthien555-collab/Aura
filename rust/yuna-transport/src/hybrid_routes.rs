@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::State,
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -18,7 +18,10 @@ use yuna_world::game_engine::osu_state::{OsuGameplayState, OsuWindowState, Win32
 use crate::{
     Transport,
     local_inference::{LocalLlmError, LocalLlmState, LocalLlmStatus},
-    osu_service::{OsuLoadBeatmapRequest, OsuSimulateRequest},
+    osu_service::{
+        OsuActivateRequest, OsuAutoPickRequest, OsuLibraryScanRequest, OsuLoadBeatmapRequest,
+        OsuPlayRequest, OsuQueueRequestBody, OsuSimulateRequest,
+    },
     stage_window::StageLaunchRequest,
     unauthorized,
 };
@@ -585,6 +588,205 @@ pub(crate) async fn post_osu_stop(
         "mode": "stopped",
     }))
     .into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct OsuSearchQuery {
+    #[serde(default)]
+    q: String,
+    online: Option<bool>,
+    limit: Option<usize>,
+}
+
+pub(crate) async fn get_osu_song_search(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Query(query): Query<OsuSearchQuery>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let include_online = query.online.unwrap_or(false);
+    let limit = query.limit.unwrap_or(12).clamp(1, 30);
+    let results = state
+        .osu_service
+        .search_songs(&query.q, include_online, limit)
+        .await;
+    Json(json!({
+        "ok": true,
+        "query": query.q,
+        "include_online": include_online,
+        "results": results,
+    }))
+    .into_response()
+}
+
+pub(crate) async fn post_osu_library_scan(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    body: Option<Json<OsuLibraryScanRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let dir = body.and_then(|b| b.0.dir);
+    match state.osu_service.scan_library(dir.as_deref()).await {
+        Ok(outcome) => Json(json!({
+            "ok": true,
+            "indexed_total": outcome.indexed_total,
+            "newly_added": outcome.newly_added,
+            "scanned_dirs": outcome.scanned_dirs,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn get_osu_queue(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    Json(state.osu_service.queue_snapshot().await).into_response()
+}
+
+pub(crate) async fn post_osu_queue_request(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<OsuQueueRequestBody>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let requester = body.requester.as_deref().unwrap_or("host");
+    let from_chat = body.from_chat.unwrap_or(false);
+    let include_online = body.include_online.unwrap_or(false);
+    match state
+        .osu_service
+        .enqueue_request(requester, &body.query, from_chat, include_online)
+        .await
+    {
+        Ok(Some(item)) => Json(json!({ "ok": true, "item": item })).into_response(),
+        Ok(None) => Json(json!({ "ok": true, "ignored": true, "item": null })).into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_auto_pick(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    body: Option<Json<OsuAutoPickRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state
+        .osu_service
+        .auto_pick_song(req.mood_hint.as_deref(), req.requester.as_deref())
+        .await
+    {
+        Ok(item) => Json(json!({ "ok": true, "item": item })).into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_queue_skip(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let skipped = state.osu_service.skip_queue_item(&id).await;
+    Json(json!({ "ok": skipped, "id": id })).into_response()
+}
+
+pub(crate) async fn delete_osu_queue_item(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let removed = state.osu_service.remove_queue_item(&id).await;
+    Json(json!({ "ok": removed, "id": id })).into_response()
+}
+
+pub(crate) async fn post_osu_activate(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<OsuActivateRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    match state.osu_service.activate(&body).await {
+        Ok(status) => Json(json!({ "ok": true, "status": status })).into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_play(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    body: Option<Json<OsuPlayRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state.osu_service.play_song(&req).await {
+        Ok(outcome) => {
+            if req.record_to_memory.unwrap_or(false)
+                && let Some(cm) = &state.conversation_manager
+            {
+                let summary = format!(
+                    "Yuna played osu! song \"{}\": acc {:.1}%, max combo {}x, misses {}",
+                    outcome.played_entry.display_name(),
+                    outcome.report.accuracy_pct,
+                    outcome.report.max_combo,
+                    outcome.report.misses
+                );
+                let _ = cm
+                    .memory()
+                    .remember_episode(&summary, &["osu", "song_play"], 0.5)
+                    .await;
+            }
+            Json(json!({
+                "ok": true,
+                "played_entry": outcome.played_entry,
+                "request_id": outcome.request_id,
+                "report": outcome.report,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
 }
 
 pub(crate) async fn post_voice_barge_in(

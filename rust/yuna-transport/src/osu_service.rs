@@ -3,18 +3,22 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::{process::Command, sync::Mutex};
 use yuna_world::game_engine::{
     osu_beatmap::{OsuBeatmap, OsuBeatmapSummary, SAMPLE_DEMO_OSU_V14},
+    osu_library::{OsuCatalogEntry, OsuCatalogSource, OsuLibraryIndex},
     osu_player::{HeadlessOsuRunner, OsuAimProfile, OsuFaultInjection, OsuSimulationReport},
+    osu_queue::{OsuSongQueue, SongRequestItem, parse_song_request},
 };
 
 const MAX_BEATMAP_FILE_BYTES: u64 = 1_048_576;
 const MAX_RECENT_BRAIN_EVENTS: usize = 20;
+const ONLINE_MIRROR_SEARCH_URL: &str = "https://catboy.best/api/v2/search";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,6 +28,14 @@ pub enum OsuSessionMode {
     HeadlessReady,
     ArmedLive,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsuPlayMode {
+    #[default]
+    Headless,
+    Live,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -44,18 +56,99 @@ pub struct OsuSimulateRequest {
     pub record_to_memory: Option<bool>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct OsuActivateRequest {
+    #[serde(default)]
+    pub active: bool,
+    pub mode: Option<OsuPlayMode>,
+    pub guest_offline_confirmed: Option<bool>,
+    pub viewer_requests_enabled: Option<bool>,
+    pub auto_pick_enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct OsuLibraryScanRequest {
+    pub dir: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct OsuQueueRequestBody {
+    pub requester: Option<String>,
+    pub query: String,
+    pub from_chat: Option<bool>,
+    pub include_online: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct OsuAutoPickRequest {
+    pub mood_hint: Option<String>,
+    pub requester: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct OsuPlayRequest {
+    pub song_id: Option<String>,
+    pub request_id: Option<String>,
+    pub next_in_queue: Option<bool>,
+    pub mode: Option<OsuPlayMode>,
+    pub inject_fault: Option<String>,
+    pub fault_at_ms: Option<u64>,
+    pub record_to_memory: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct OsuScanOutcome {
+    pub indexed_total: usize,
+    pub newly_added: usize,
+    pub scanned_dirs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct OsuPlayOutcome {
+    pub played_entry: OsuCatalogEntry,
+    pub request_id: Option<String>,
+    pub report: OsuSimulationReport,
+}
+
 struct OsuServiceInner {
     mode: OsuSessionMode,
+    play_mode: OsuPlayMode,
+    game_mode_active: bool,
     guest_offline_confirmed: bool,
+    viewer_requests_enabled: bool,
+    auto_pick_enabled: bool,
     loaded_beatmap: Option<OsuBeatmap>,
     loaded_source: Option<String>,
     last_simulation: Option<OsuSimulationReport>,
     recent_brain_events: Vec<String>,
+    library: OsuLibraryIndex,
+    scanned_dirs: Vec<String>,
+    queue: OsuSongQueue,
 }
 
-/// Manages `.osu` beatmaps, deterministic headless verification runs, and
-/// live safety metadata without ever touching OS input in `yuna-transport`.
+impl Default for OsuServiceInner {
+    fn default() -> Self {
+        Self {
+            mode: OsuSessionMode::Idle,
+            play_mode: OsuPlayMode::Headless,
+            game_mode_active: false,
+            guest_offline_confirmed: false,
+            viewer_requests_enabled: true,
+            auto_pick_enabled: true,
+            loaded_beatmap: None,
+            loaded_source: None,
+            last_simulation: None,
+            recent_brain_events: Vec::new(),
+            library: OsuLibraryIndex::new_with_builtins(),
+            scanned_dirs: Vec::new(),
+            queue: OsuSongQueue::default(),
+        }
+    }
+}
+
+/// Manages `.osu` beatmaps, song search, TikTok viewer request queue,
+/// deterministic headless verification, and live safety metadata without
+/// ever touching OS input in `yuna-transport`.
 pub struct OsuSessionService {
     inner: Arc<Mutex<OsuServiceInner>>,
 }
@@ -90,6 +183,379 @@ impl OsuSessionService {
             .into_iter()
             .find(|p| p.is_file())
             .map(|p| p.to_string_lossy().replace('\\', "/"))
+    }
+
+    pub fn default_song_dirs() -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        if let Ok(explicit) = env::var("YUNA_OSU_SONGS_DIR") {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                dirs.push(PathBuf::from(trimmed));
+            }
+        }
+        if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+            dirs.push(Path::new(&local_app_data).join("osu!").join("Songs"));
+        }
+        if let Ok(app_data) = env::var("APPDATA") {
+            dirs.push(Path::new(&app_data).join("osu").join("files"));
+        }
+        dirs.push(PathBuf::from("data/osu_songs"));
+        dirs
+    }
+
+    pub async fn scan_library(&self, extra_dir: Option<&str>) -> Result<OsuScanOutcome, String> {
+        let mut dirs_to_scan = Vec::new();
+        if let Some(raw) = extra_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let candidate = PathBuf::from(raw);
+            if !candidate.is_dir() {
+                return Err(format!("directory does not exist: {raw}"));
+            }
+            dirs_to_scan.push(candidate);
+        }
+        for default_dir in Self::default_song_dirs() {
+            if default_dir.is_dir() && !dirs_to_scan.contains(&default_dir) {
+                dirs_to_scan.push(default_dir);
+            }
+        }
+
+        let scanned_labels: Vec<String> = dirs_to_scan
+            .iter()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+
+        let existing = {
+            let guard = self.inner.lock().await;
+            guard.library.clone()
+        };
+
+        let (updated_lib, newly_added) = tokio::task::spawn_blocking(move || {
+            let mut lib = existing;
+            let mut total_added = 0usize;
+            for dir in &dirs_to_scan {
+                total_added += lib.scan_directory(dir, 400);
+            }
+            (lib, total_added)
+        })
+        .await
+        .map_err(|e| format!("library scan failed: {e}"))?;
+
+        let mut guard = self.inner.lock().await;
+        guard.library = updated_lib;
+        for label in &scanned_labels {
+            if !guard.scanned_dirs.contains(label) {
+                guard.scanned_dirs.push(label.clone());
+            }
+        }
+        let indexed_total = guard.library.len();
+        let all_scanned = guard.scanned_dirs.clone();
+        Ok(OsuScanOutcome {
+            indexed_total,
+            newly_added,
+            scanned_dirs: all_scanned,
+        })
+    }
+
+    pub async fn search_songs(
+        &self,
+        query: &str,
+        include_online: bool,
+        limit: usize,
+    ) -> Vec<OsuCatalogEntry> {
+        let cap = limit.clamp(1, 30);
+        let mut results = {
+            let guard = self.inner.lock().await;
+            guard.library.search(query, cap)
+        };
+
+        if include_online && !query.trim().is_empty() && results.len() < cap {
+            let remaining = cap.saturating_sub(results.len());
+            let online_hits = self.search_online_mirror(query, remaining).await;
+            for hit in online_hits {
+                if !results.iter().any(|existing| existing.id == hit.id) {
+                    results.push(hit);
+                }
+            }
+        }
+        results
+    }
+
+    async fn search_online_mirror(&self, query: &str, limit: usize) -> Vec<OsuCatalogEntry> {
+        let encoded = url_encode_query(query.trim());
+        let url = format!(
+            "{ONLINE_MIRROR_SEARCH_URL}?q={encoded}&mode=0&limit={}",
+            limit.clamp(1, 15)
+        );
+        let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+        let Ok(Ok(output)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new(curl_bin)
+                .args([
+                    "--silent",
+                    "--fail",
+                    "--max-time",
+                    "4",
+                    "-A",
+                    "YunaVTuberStudio/0.1",
+                    "--",
+                    &url,
+                ])
+                .output(),
+        )
+        .await
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let Ok(json_val) = serde_json::from_slice::<Value>(&output.stdout) else {
+            return Vec::new();
+        };
+        parse_catboy_search_results(&json_val, limit)
+    }
+
+    pub async fn enqueue_request(
+        &self,
+        requester: &str,
+        raw_text: &str,
+        from_chat: bool,
+        include_online: bool,
+    ) -> Result<Option<SongRequestItem>, String> {
+        let (requests_enabled, trimmed_query) = {
+            let guard = self.inner.lock().await;
+            if from_chat {
+                if !guard.viewer_requests_enabled {
+                    return Ok(None);
+                }
+                let Some(parsed) = parse_song_request(raw_text) else {
+                    return Ok(None);
+                };
+                (guard.viewer_requests_enabled, parsed)
+            } else {
+                let q = raw_text.trim().to_owned();
+                if q.is_empty() {
+                    return Err("song query must not be empty".to_owned());
+                }
+                (guard.viewer_requests_enabled, q)
+            }
+        };
+        let _ = requests_enabled;
+
+        let matched = self
+            .search_songs(&trimmed_query, include_online, 1)
+            .await
+            .into_iter()
+            .next();
+
+        let mut guard = self.inner.lock().await;
+        let item = guard
+            .queue
+            .enqueue(requester, &trimmed_query, matched, now_unix_ms())?;
+        Ok(Some(item))
+    }
+
+    pub async fn auto_pick_song(
+        &self,
+        mood_hint: Option<&str>,
+        requester: Option<&str>,
+    ) -> Result<SongRequestItem, String> {
+        let mut guard = self.inner.lock().await;
+        let recent = guard.queue.recently_played_ids();
+        let entry = guard
+            .library
+            .auto_pick(&recent, mood_hint)
+            .ok_or_else(|| "no beatmaps available in library".to_owned())?;
+        let who = requester
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Yuna");
+        let query = entry.title.clone();
+        guard
+            .queue
+            .enqueue(who, &query, Some(entry), now_unix_ms())
+    }
+
+    pub async fn queue_snapshot(&self) -> Value {
+        let guard = self.inner.lock().await;
+        json!({
+            "viewer_requests_enabled": guard.viewer_requests_enabled,
+            "auto_pick_enabled": guard.auto_pick_enabled,
+            "pending": guard.queue.pending_count(),
+            "items": guard.queue.items(),
+        })
+    }
+
+    pub async fn skip_queue_item(&self, id: &str) -> bool {
+        let mut guard = self.inner.lock().await;
+        guard.queue.skip(id)
+    }
+
+    pub async fn remove_queue_item(&self, id: &str) -> bool {
+        let mut guard = self.inner.lock().await;
+        guard.queue.remove(id)
+    }
+
+    pub async fn activate(&self, req: &OsuActivateRequest) -> Result<Value, String> {
+        let mut guard = self.inner.lock().await;
+        if let Some(vr) = req.viewer_requests_enabled {
+            guard.viewer_requests_enabled = vr;
+        }
+        if let Some(ap) = req.auto_pick_enabled {
+            guard.auto_pick_enabled = ap;
+        }
+        if let Some(confirmed) = req.guest_offline_confirmed {
+            guard.guest_offline_confirmed = confirmed;
+        }
+
+        let target_mode = req.mode.unwrap_or(guard.play_mode);
+        if !req.active {
+            guard.game_mode_active = false;
+            guard.mode = OsuSessionMode::Stopped;
+        } else if target_mode == OsuPlayMode::Live {
+            if !guard.guest_offline_confirmed {
+                return Err(
+                    "Vui lòng xác nhận chế độ Guest / Offline trên osu!lazer trước khi bật Live Play."
+                        .to_owned(),
+                );
+            }
+            guard.play_mode = OsuPlayMode::Live;
+            guard.game_mode_active = true;
+            guard.mode = OsuSessionMode::ArmedLive;
+        } else {
+            guard.play_mode = OsuPlayMode::Headless;
+            guard.game_mode_active = true;
+            guard.mode = OsuSessionMode::HeadlessReady;
+        }
+
+        Ok(json!({
+            "active": guard.game_mode_active,
+            "play_mode": guard.play_mode,
+            "mode": guard.mode,
+            "guest_offline_confirmed": guard.guest_offline_confirmed,
+            "viewer_requests_enabled": guard.viewer_requests_enabled,
+            "auto_pick_enabled": guard.auto_pick_enabled,
+        }))
+    }
+
+    pub async fn play_song(&self, req: &OsuPlayRequest) -> Result<OsuPlayOutcome, String> {
+        let req_mode = req.mode.unwrap_or(OsuPlayMode::Headless);
+        if req_mode == OsuPlayMode::Live {
+            let guard = self.inner.lock().await;
+            if !guard.guest_offline_confirmed {
+                return Err(
+                    "Chế độ Live Play yêu cầu xác nhận Guest / Offline trên osu!lazer.".to_owned(),
+                );
+            }
+            return Err(
+                "Đang bật chế độ test headless: không tự điều khiển cửa sổ Live trong phase test."
+                    .to_owned(),
+            );
+        }
+
+        // Resolve target beatmap + optional queue item ID.
+        let (entry, request_id, beatmap) = {
+            let mut guard = self.inner.lock().await;
+            let mut resolved_req_id: Option<String> = None;
+            let mut resolved_entry: Option<OsuCatalogEntry> = None;
+
+            if let Some(ref rid) = req.request_id {
+                let found = guard
+                    .queue
+                    .items()
+                    .iter()
+                    .find(|i| i.id == *rid)
+                    .cloned()
+                    .ok_or_else(|| format!("queue item '{rid}' not found"))?;
+                resolved_req_id = Some(found.id.clone());
+                resolved_entry = found.matched;
+                if let Some(ref entry) = resolved_entry
+                    && entry.source == OsuCatalogSource::OnlineMirror
+                    && let Some(local_fallback) = guard.library.search(&found.raw_query, 1).into_iter().next()
+                {
+                    resolved_entry = Some(local_fallback);
+                }
+            } else if req.next_in_queue.unwrap_or(false) {
+                if let Some(next_item) = guard.queue.next_queued().cloned() {
+                    resolved_req_id = Some(next_item.id.clone());
+                    resolved_entry = next_item.matched;
+                } else if guard.auto_pick_enabled {
+                    let recent = guard.queue.recently_played_ids();
+                    if let Some(picked) = guard.library.auto_pick(&recent, None) {
+                        let q = picked.title.clone();
+                        let created =
+                            guard
+                                .queue
+                                .enqueue("Yuna", &q, Some(picked.clone()), now_unix_ms())?;
+                        resolved_req_id = Some(created.id);
+                        resolved_entry = Some(picked);
+                    }
+                }
+            } else if let Some(ref sid) = req.song_id {
+                let found = guard
+                    .library
+                    .get_by_id(sid)
+                    .cloned()
+                    .ok_or_else(|| format!("song '{sid}' not found in local library"))?;
+                resolved_entry = Some(found);
+            } else if let Some(first_local) = guard.library.entries().first().cloned() {
+                resolved_entry = Some(first_local);
+            }
+
+            let entry = resolved_entry
+                .ok_or_else(|| "no playable beatmap matched request or queue".to_owned())?;
+            if entry.source == OsuCatalogSource::OnlineMirror {
+                let dl = entry.download_url.as_deref().unwrap_or("catboy.best");
+                return Err(format!(
+                    "Bài hát \"{}\" tìm thấy trên Mirror Online ({dl}) nhưng chưa có file .osu cục bộ trong máy.",
+                    entry.display_name()
+                ));
+            }
+
+            let raw_osu = if let Some(builtin_raw) = OsuLibraryIndex::builtin_content(&entry.id) {
+                builtin_raw.to_owned()
+            } else if let Some(ref path_str) = entry.path {
+                fs::read_to_string(path_str)
+                    .map_err(|e| format!("failed to read beatmap file '{path_str}': {e}"))?
+            } else {
+                return Err(format!("beatmap '{}' has no readable .osu source", entry.id));
+            };
+
+            let parsed = OsuBeatmap::parse(&raw_osu).map_err(|e| e.to_string())?;
+            guard.loaded_beatmap = Some(parsed.clone());
+            guard.loaded_source = Some(entry.id.clone());
+            guard.game_mode_active = true;
+            guard.play_mode = OsuPlayMode::Headless;
+            guard.mode = OsuSessionMode::HeadlessReady;
+            if let Some(ref rid) = resolved_req_id {
+                guard.queue.mark_active(rid);
+            }
+            (entry, resolved_req_id, parsed)
+        };
+
+        let fault_at = req.fault_at_ms.unwrap_or(2_000);
+        let fault = parse_fault_mode(req.inject_fault.as_deref(), fault_at)?;
+        let report = tokio::task::spawn_blocking(move || {
+            HeadlessOsuRunner::run(&beatmap, &OsuAimProfile::default(), fault)
+        })
+        .await
+        .map_err(|e| format!("headless gameplay task failed: {e}"))?;
+
+        let mut guard = self.inner.lock().await;
+        if let Some(ref rid) = request_id {
+            if report.completed {
+                guard.queue.mark_completed(rid);
+            } else {
+                guard.queue.skip(rid);
+            }
+        }
+        push_recent_prompts(&mut guard.recent_brain_events, &report.brain_prompts);
+        guard.last_simulation = Some(report.clone());
+
+        Ok(OsuPlayOutcome {
+            played_entry: entry,
+            request_id,
+            report,
+        })
     }
 
     pub async fn load_demo_beatmap(&self) -> Result<OsuBeatmapSummary, String> {
@@ -171,22 +637,7 @@ impl OsuSessionService {
             ..OsuAimProfile::default()
         };
         let fault_at = req.fault_at_ms.unwrap_or(2_000);
-        let fault = match req
-            .inject_fault
-            .as_deref()
-            .map(str::trim)
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            None | Some("") | Some("none") => OsuFaultInjection::None,
-            Some("unfocus") => OsuFaultInjection::UnfocusAtMs(fault_at),
-            Some("kill_switch") => OsuFaultInjection::KillSwitchAtMs(fault_at),
-            Some("stale_frame") => OsuFaultInjection::StaleFrameAtMs(fault_at),
-            Some("emergency_stop") => OsuFaultInjection::EmergencyStopAtMs(fault_at),
-            Some(other) => {
-                return Err(format!("unsupported fault injection mode '{other}'"));
-            }
-        };
+        let fault = parse_fault_mode(req.inject_fault.as_deref(), fault_at)?;
 
         let report =
             tokio::task::spawn_blocking(move || HeadlessOsuRunner::run(&beatmap, &profile, fault))
@@ -194,13 +645,7 @@ impl OsuSessionService {
                 .map_err(|e| format!("headless simulation task failed: {e}"))?;
 
         let mut guard = self.inner.lock().await;
-        for prompt in &report.brain_prompts {
-            guard.recent_brain_events.push(prompt.clone());
-        }
-        if guard.recent_brain_events.len() > MAX_RECENT_BRAIN_EVENTS {
-            let excess = guard.recent_brain_events.len() - MAX_RECENT_BRAIN_EVENTS;
-            guard.recent_brain_events.drain(..excess);
-        }
+        push_recent_prompts(&mut guard.recent_brain_events, &report.brain_prompts);
         guard.last_simulation = Some(report.clone());
         if guard.mode != OsuSessionMode::ArmedLive {
             guard.mode = OsuSessionMode::HeadlessReady;
@@ -215,17 +660,20 @@ impl OsuSessionService {
 
     pub async fn mark_armed_live(&self, armed: bool) {
         let mut guard = self.inner.lock().await;
-        guard.mode = if armed {
-            OsuSessionMode::ArmedLive
+        guard.game_mode_active = armed;
+        if armed {
+            guard.play_mode = OsuPlayMode::Live;
+            guard.mode = OsuSessionMode::ArmedLive;
         } else if guard.loaded_beatmap.is_some() {
-            OsuSessionMode::HeadlessReady
+            guard.mode = OsuSessionMode::HeadlessReady;
         } else {
-            OsuSessionMode::Stopped
-        };
+            guard.mode = OsuSessionMode::Stopped;
+        }
     }
 
     pub async fn stop(&self) {
         let mut guard = self.inner.lock().await;
+        guard.game_mode_active = false;
         guard.mode = OsuSessionMode::Stopped;
     }
 
@@ -234,13 +682,153 @@ impl OsuSessionService {
         let guard = self.inner.lock().await;
         json!({
             "mode": guard.mode,
+            "play_mode": guard.play_mode,
+            "game_mode_active": guard.game_mode_active,
             "osu_install_detected": install_path.is_some(),
             "osu_install_path": install_path,
             "guest_offline_confirmed": guard.guest_offline_confirmed,
+            "viewer_requests_enabled": guard.viewer_requests_enabled,
+            "auto_pick_enabled": guard.auto_pick_enabled,
+            "library_count": guard.library.len(),
+            "scanned_dirs": guard.scanned_dirs,
+            "queue_pending": guard.queue.pending_count(),
+            "queue": guard.queue.items(),
             "loaded_source": guard.loaded_source,
             "loaded_beatmap": guard.loaded_beatmap.as_ref().map(OsuBeatmap::summary),
             "last_simulation": guard.last_simulation,
             "recent_brain_events": guard.recent_brain_events,
         })
     }
+}
+
+fn parse_fault_mode(raw: Option<&str>, fault_at: u64) -> Result<OsuFaultInjection, String> {
+    match raw
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("") | Some("none") => Ok(OsuFaultInjection::None),
+        Some("unfocus") => Ok(OsuFaultInjection::UnfocusAtMs(fault_at)),
+        Some("kill_switch") => Ok(OsuFaultInjection::KillSwitchAtMs(fault_at)),
+        Some("stale_frame") => Ok(OsuFaultInjection::StaleFrameAtMs(fault_at)),
+        Some("emergency_stop") => Ok(OsuFaultInjection::EmergencyStopAtMs(fault_at)),
+        Some(other) => Err(format!("unsupported fault injection mode '{other}'")),
+    }
+}
+
+fn push_recent_prompts(target: &mut Vec<String>, prompts: &[String]) {
+    for prompt in prompts {
+        target.push(prompt.clone());
+    }
+    if target.len() > MAX_RECENT_BRAIN_EVENTS {
+        let excess = target.len() - MAX_RECENT_BRAIN_EVENTS;
+        target.drain(..excess);
+    }
+}
+
+fn parse_catboy_search_results(val: &Value, limit: usize) -> Vec<OsuCatalogEntry> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for set in arr.iter().take(limit.clamp(1, 20)) {
+        let set_id = set.get("id").and_then(Value::as_u64);
+        let artist = set
+            .get("artist")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown")
+            .to_owned();
+        let title = set
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Untitled")
+            .to_owned();
+        let creator = set
+            .get("creator")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown")
+            .to_owned();
+        let beatmaps = set.get("beatmaps").and_then(Value::as_array);
+        let std_diff = beatmaps.and_then(|list| {
+            list.iter()
+                .find(|bm| bm.get("mode_int").and_then(Value::as_u64).unwrap_or(0) == 0)
+                .or_else(|| list.first())
+        });
+        let version = std_diff
+            .and_then(|d| d.get("version").and_then(Value::as_str))
+            .unwrap_or("Standard")
+            .to_owned();
+        let cs = std_diff
+            .and_then(|d| d.get("cs").and_then(Value::as_f64))
+            .unwrap_or(4.0);
+        let ar = std_diff
+            .and_then(|d| d.get("ar").and_then(Value::as_f64))
+            .unwrap_or(8.5);
+        let od = std_diff
+            .and_then(|d| d.get("accuracy").and_then(Value::as_f64))
+            .unwrap_or(7.0);
+        let hp = std_diff
+            .and_then(|d| d.get("drain").and_then(Value::as_f64))
+            .unwrap_or(5.0);
+        let total_sec = std_diff
+            .and_then(|d| d.get("total_length").and_then(Value::as_u64))
+            .unwrap_or(120);
+        let star_rating = std_diff
+            .and_then(|d| d.get("difficulty_rating").and_then(Value::as_f64))
+            .map(|v| v as f32);
+
+        let id = format!(
+            "catboy:{}",
+            set_id.map_or_else(|| format!("title:{title}"), |n| n.to_string())
+        );
+        let download_url = set_id.map(|sid| format!("https://catboy.best/d/{sid}"));
+
+        out.push(OsuCatalogEntry {
+            id,
+            title,
+            artist,
+            creator,
+            version,
+            source: OsuCatalogSource::OnlineMirror,
+            path: None,
+            beatmapset_id: set_id,
+            download_url,
+            cs,
+            ar,
+            od,
+            hp,
+            duration_ms: total_sec.saturating_mul(1000),
+            total_objects: 0,
+            circles: 0,
+            sliders: 0,
+            spinners: 0,
+            star_rating,
+            tags: vec!["online_mirror".to_owned()],
+        });
+    }
+    out
+}
+
+fn url_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push_str("%20"),
+            other => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{other:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
