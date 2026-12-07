@@ -568,6 +568,10 @@ impl Transport {
                 post(hybrid_routes::post_osu_auto_pick),
             )
             .route(
+                "/api/game/osu/queue/{id}/approve",
+                post(hybrid_routes::post_osu_queue_approve),
+            )
+            .route(
                 "/api/game/osu/queue/{id}/skip",
                 post(hybrid_routes::post_osu_queue_skip),
             )

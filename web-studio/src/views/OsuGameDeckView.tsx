@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Download,
   ExternalLink,
   FolderSearch,
+  HeartPulse,
   ListMusic,
   MessageCircle,
   Music2,
@@ -18,10 +20,12 @@ import {
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
 import type {
+  MindSnapshotPayload,
   OsuCatalogEntry,
   OsuPlayMode,
   OsuSimulationReport,
   OsuStatusResponse,
+  SongFilterDecision,
 } from '../types/yuna';
 
 interface OsuGameDeckViewProps {
@@ -39,10 +43,28 @@ function sourceLabel(source: OsuCatalogEntry['source']): { text: string; tone: s
   }
 }
 
+const MOOD_PRESETS: Array<{ id: string; label: string }> = [
+  { id: 'focused', label: 'Tập trung' },
+  { id: 'happy', label: 'Vui vẻ' },
+  { id: 'curious', label: 'Tò mò' },
+  { id: 'teasing', label: 'Nghịch' },
+  { id: 'neutral', label: 'Bình thường' },
+  { id: 'sleepy', label: 'Buồn ngủ' },
+];
+
+function formatDurationMmSs(ms: number): string {
+  const secs = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 function queueStatusLabel(status: string): { text: string; tone: string } {
   switch (status) {
     case 'active':
       return { text: 'Đang chơi', tone: 'sakura' };
+    case 'pending_review':
+      return { text: 'Yuna đang đắn đo', tone: 'amber' };
     case 'completed':
       return { text: 'Xong', tone: 'mint' };
     case 'skipped':
@@ -54,11 +76,18 @@ function queueStatusLabel(status: string): { text: string; tone: string } {
 
 export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
   const [status, setStatus] = useState<OsuStatusResponse | null>(null);
+  const [mindState, setMindState] = useState<MindSnapshotPayload | null>(null);
   const [selectedMode, setSelectedMode] = useState<OsuPlayMode>('headless');
   const [guestConfirmed, setGuestConfirmed] = useState(false);
   const [viewerReqEnabled, setViewerReqEnabled] = useState(true);
   const [autoPickEnabled, setAutoPickEnabled] = useState(true);
   const [autoDownloadEnabled, setAutoDownloadEnabled] = useState(false);
+  const [moodFilterEnabled, setMoodFilterEnabled] = useState(true);
+  const [declinedOffer, setDeclinedOffer] = useState<{
+    requester: string;
+    query: string;
+    decision: SongFilterDecision;
+  } | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [includeOnline, setIncludeOnline] = useState(false);
@@ -81,10 +110,14 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     async (queryOverride?: string, onlineOverride?: boolean) => {
       const q = queryOverride !== undefined ? queryOverride : searchQuery;
       const onl = onlineOverride !== undefined ? onlineOverride : includeOnline;
-      const [st, found] = await Promise.all([
+      const [st, found, mind] = await Promise.all([
         yunaApi.getOsuStatus(token).catch(() => null),
         yunaApi.searchOsuSongs(q, onl, 14, token).catch(() => null),
+        yunaApi.getMindState(token).catch(() => null),
       ]);
+      if (mind) {
+        setMindState(mind);
+      }
       if (st) {
         setStatus(st);
         setSelectedMode(st.play_mode);
@@ -92,6 +125,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         setViewerReqEnabled(st.viewer_requests_enabled);
         setAutoPickEnabled(st.auto_pick_enabled);
         setAutoDownloadEnabled(st.auto_download_enabled);
+        setMoodFilterEnabled(st.filter_config?.enabled ?? true);
         if (st.last_simulation) {
           setReport(st.last_simulation);
         }
@@ -120,6 +154,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           viewer_requests_enabled: viewerReqEnabled,
           auto_pick_enabled: autoPickEnabled,
           auto_download_enabled: autoDownloadEnabled,
+          mood_filter_enabled: moodFilterEnabled,
         },
         token,
       );
@@ -166,6 +201,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           viewer_requests_enabled: checked,
           auto_pick_enabled: autoPickEnabled,
           auto_download_enabled: autoDownloadEnabled,
+          mood_filter_enabled: moodFilterEnabled,
         },
         token,
       )
@@ -184,11 +220,54 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           viewer_requests_enabled: viewerReqEnabled,
           auto_pick_enabled: autoPickEnabled,
           auto_download_enabled: checked,
+          mood_filter_enabled: moodFilterEnabled,
         },
         token,
       )
       .catch(() => null);
     await refreshAll();
+  };
+
+  const handleToggleMoodFilter = async (checked: boolean) => {
+    setMoodFilterEnabled(checked);
+    await yunaApi
+      .activateOsuMode(
+        {
+          active: status?.game_mode_active ?? false,
+          mode: selectedMode,
+          guest_offline_confirmed: guestConfirmed,
+          viewer_requests_enabled: viewerReqEnabled,
+          auto_pick_enabled: autoPickEnabled,
+          auto_download_enabled: autoDownloadEnabled,
+          mood_filter_enabled: checked,
+        },
+        token,
+      )
+      .catch(() => null);
+    setNotice({
+      ok: true,
+      text: checked
+        ? 'Đã bật lọc bài dài (>= 6:00) theo hàng đợi & Mood Yuna.'
+        : 'Đã tạm tắt lọc bài theo Mood (nhận thẳng mọi độ dài).',
+    });
+    await refreshAll();
+  };
+
+  const handleSetMood = async (moodId: string) => {
+    setBusy(true);
+    try {
+      await yunaApi.setBrainMood(moodId, token);
+      const label = MOOD_PRESETS.find((m) => m.id === moodId)?.label ?? moodId;
+      setNotice({
+        ok: true,
+        text: `Đã cập nhật Mood Yuna sang "${label}" (${moodId}) — bộ lọc bài dài sẽ xét theo mood này.`,
+      });
+      await refreshAll();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Không đổi được mood Yuna.' });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleDownloadAndImport = async (opts: {
@@ -310,8 +389,18 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         { requester: 'host', query: song.title, from_chat: false, include_online: false },
         token,
       );
-      if (res.item) {
-        setNotice({ ok: true, text: `Đã thêm "${song.title}" vào hàng đợi.` });
+      if (res.declined && res.decision) {
+        setDeclinedOffer({ requester: 'host', query: song.title, decision: res.decision });
+        setNotice({ ok: false, text: res.decision.explanation_vi });
+      } else if (res.item) {
+        setDeclinedOffer(null);
+        const msg =
+          res.decision?.verdict === 'needs_review'
+            ? res.decision.explanation_vi
+            : res.decision?.verdict === 'accepted_after_consideration'
+              ? res.decision.explanation_vi
+              : `Đã thêm "${song.title}" vào hàng đợi.`;
+        setNotice({ ok: true, text: msg });
       }
       await refreshAll();
     } catch (err) {
@@ -326,16 +415,26 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     if (!chatMessage.trim()) return;
     setBusy(true);
     setNotice(null);
+    const reqUser = chatUser.trim() || 'viewer';
+    const rawMsg = chatMessage.trim();
     try {
-      const res = await yunaApi.ingestStreamChat(
-        chatUser.trim() || 'viewer',
-        chatMessage.trim(),
-        token,
-      );
-      if (res.song_request) {
+      const res = await yunaApi.ingestStreamChat(reqUser, rawMsg, token);
+      if (res.song_request_declined && res.song_filter_decision) {
+        const cleanedQuery = rawMsg.replace(/^!(req|request|play|bai)\s+/i, '').trim() || rawMsg;
+        setDeclinedOffer({
+          requester: reqUser,
+          query: cleanedQuery,
+          decision: res.song_filter_decision,
+        });
+        setNotice({ ok: false, text: res.song_filter_decision.explanation_vi });
+      } else if (res.song_request) {
+        setDeclinedOffer(null);
         setNotice({
           ok: true,
-          text: `Đã nhận yêu cầu từ @${res.song_request.requester}: "${res.song_request.matched?.title ?? res.song_request.raw_query}"`,
+          text:
+            res.song_filter_decision?.verdict === 'needs_review'
+              ? `@${res.song_request.requester}: ${res.song_filter_decision.explanation_vi}`
+              : `Đã nhận yêu cầu từ @${res.song_request.requester}: "${res.song_request.matched?.title ?? res.song_request.raw_query}"`,
         });
       } else {
         setNotice({
@@ -346,6 +445,54 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
       await refreshAll();
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : 'Lỗi nhận chat viewer.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveQueue = async (id: string) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.approveOsuQueueItem(id, token);
+      if (res.item) {
+        setNotice({
+          ok: true,
+          text: `Host đã duyệt bài "${res.item.matched?.title ?? res.item.raw_query}" vào hàng đợi phát.`,
+        });
+      }
+      await refreshAll();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Không duyệt được bài.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForceAcceptDeclined = async () => {
+    if (!declinedOffer) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.requestOsuSong(
+        {
+          requester: declinedOffer.requester,
+          query: declinedOffer.query,
+          from_chat: false,
+          force_accept: true,
+        },
+        token,
+      );
+      setDeclinedOffer(null);
+      if (res.item) {
+        setNotice({
+          ok: true,
+          text: `Host đã duyệt thẳng "${res.item.matched?.title ?? res.item.raw_query}" vào hàng đợi.`,
+        });
+      }
+      await refreshAll();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Không thể ép thêm bài.' });
     } finally {
       setBusy(false);
     }
@@ -687,6 +834,98 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
             </div>
 
             <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {/* Mood & Queue Duration Filter Strip */}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  padding: 10,
+                  borderRadius: 10,
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-sunken)',
+                }}
+                aria-label="Bộ lọc bài theo Mood Yuna"
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <HeartPulse size={14} color="#D99BBE" />
+                    <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+                      Bộ lọc bài dài theo Mood Yuna
+                    </strong>
+                    <span className="tag sakura">
+                      Mood: {MOOD_PRESETS.find((m) => m.id === (mindState?.mood ?? 'neutral'))?.label ?? mindState?.mood ?? 'Bình thường'}
+                    </span>
+                    <span className="tag mint">
+                      Pin xã giao: {Math.round((mindState?.affect.drives.social_energy ?? 0.75) * 100)}%
+                    </span>
+                  </div>
+                  <label
+                    className="stage-checkbox-pill"
+                    title="≤ 5:00 nhận luôn · ≥ 6:00 xét hàng đợi (< 3) và Mood Yuna"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={moodFilterEnabled}
+                      onChange={(e) => void handleToggleMoodFilter(e.target.checked)}
+                    />
+                    <span>Lọc theo Mood</span>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div className="osu-mode-toggle" role="group" aria-label="Chọn nhanh Mood Yuna">
+                    {MOOD_PRESETS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`osu-mode-pill ${(mindState?.mood ?? 'neutral') === m.id ? 'active' : ''}`}
+                        onClick={() => void handleSetMood(m.id)}
+                        disabled={busy}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    ≤ 5:00 nhận luôn · ≥ 6:00 xét hàng chờ (&lt; 3) + Mood
+                  </span>
+                </div>
+              </div>
+
+              {declinedOffer && (
+                <div
+                  className="alert-inline"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>{declinedOffer.decision.explanation_vi}</span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '5px 10px', fontSize: 11.5 }}
+                    onClick={() => void handleForceAcceptDeclined()}
+                    disabled={busy}
+                  >
+                    <CheckCircle2 size={12} />
+                    Vẫn thêm (Host duyệt)
+                  </button>
+                </div>
+              )}
+
               <form
                 onSubmit={handleSimulateViewerChat}
                 style={{
@@ -732,6 +971,9 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 ) : (
                   queueItems.map((item, idx) => {
                     const badge = queueStatusLabel(item.status);
+                    const durationText = item.matched?.duration_ms
+                      ? formatDurationMmSs(item.matched.duration_ms)
+                      : null;
                     return (
                       <div key={item.id} className="queue-row">
                         <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -743,14 +985,39 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                             <strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
                               {item.matched ? item.matched.title : item.raw_query}
                             </strong>
+                            {durationText && (
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                ({durationText})
+                              </span>
+                            )}
                             <span className={`tag ${badge.tone}`}>{badge.text}</span>
                           </div>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                             query: &quot;{item.raw_query}&quot;
                             {item.matched ? ` · matched ${item.matched.artist} [${item.matched.version}]` : ' · chưa khớp thư viện cục bộ'}
                           </span>
+                          {item.filter_decision &&
+                            (item.status === 'pending_review' ||
+                              item.filter_decision.verdict === 'accepted_after_consideration') && (
+                              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                                {item.filter_decision.explanation_vi}
+                              </span>
+                            )}
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                          {item.status === 'pending_review' && (
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              style={{ padding: '5px 10px', fontSize: 11.5 }}
+                              onClick={() => void handleApproveQueue(item.id)}
+                              disabled={busy}
+                              title="Duyệt bài dài để đưa vào hàng chờ phát"
+                            >
+                              <CheckCircle2 size={11} />
+                              Duyệt Chơi
+                            </button>
+                          )}
                           {item.status === 'queued' && (
                             <>
                               {(!item.matched || item.matched.source === 'online_mirror') && (

@@ -4,14 +4,250 @@ use crate::game_engine::osu_library::{OsuCatalogEntry, fold_for_search};
 
 pub const DEFAULT_MAX_PENDING_REQUESTS: usize = 25;
 pub const DEFAULT_MAX_PER_REQUESTER: usize = 3;
+pub const DEFAULT_AUTO_ACCEPT_MAX_SECS: u64 = 300; // 5:00
+pub const DEFAULT_HESITATE_MIN_SECS: u64 = 360; // 6:00
+pub const DEFAULT_HARD_REJECT_MAX_SECS: u64 = 600; // 10:00
+pub const DEFAULT_BUSY_QUEUE_THRESHOLD: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SongRequestStatus {
     Queued,
+    PendingReview,
     Active,
     Completed,
     Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SongFilterConfig {
+    pub enabled: bool,
+    pub auto_accept_max_secs: u64,
+    pub hesitate_min_secs: u64,
+    pub hard_reject_max_secs: u64,
+    pub busy_queue_threshold: usize,
+}
+
+impl Default for SongFilterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_accept_max_secs: DEFAULT_AUTO_ACCEPT_MAX_SECS,
+            hesitate_min_secs: DEFAULT_HESITATE_MIN_SECS,
+            hard_reject_max_secs: DEFAULT_HARD_REJECT_MAX_SECS,
+            busy_queue_threshold: DEFAULT_BUSY_QUEUE_THRESHOLD,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct YunaMoodSnapshot {
+    pub mood: String,
+    pub pleasure: f64,
+    pub arousal: f64,
+    pub dominance: f64,
+    pub social_energy: f64,
+    pub playfulness: f64,
+    pub boredom: f64,
+}
+
+impl Default for YunaMoodSnapshot {
+    fn default() -> Self {
+        Self {
+            mood: "neutral".to_owned(),
+            pleasure: 0.0,
+            arousal: 0.0,
+            dominance: 0.0,
+            social_energy: 0.75,
+            playfulness: 0.30,
+            boredom: 0.10,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SongFilterVerdict {
+    Accepted,
+    AcceptedAfterConsideration,
+    NeedsReview,
+    Declined,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SongFilterDecision {
+    pub verdict: SongFilterVerdict,
+    pub reason_code: String,
+    pub explanation_vi: String,
+    pub willingness_score: f32,
+    pub duration_secs: u64,
+    pub queue_pending: usize,
+    pub mood: String,
+}
+
+fn format_mm_ss(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Evaluates whether a requested beatmap fits Yuna's queue load and live Mood/PAD state:
+/// - `<= 5:00`: auto-accepted cleanly.
+/// - `>= 6:00`: inspects queue backlog first (`>= busy_queue_threshold` declines),
+///   then weighs mood + energy + playfulness to accept, hesitate (`NeedsReview`), or decline.
+pub fn evaluate_song_filter(
+    duration_ms: u64,
+    queue_pending: usize,
+    mood: &YunaMoodSnapshot,
+    config: &SongFilterConfig,
+    force_accept: bool,
+) -> SongFilterDecision {
+    let duration_secs = duration_ms.div_ceil(1000);
+    let clean_mood = mood.mood.trim().to_ascii_lowercase();
+    let mood_label = if clean_mood.is_empty() {
+        "neutral".to_owned()
+    } else {
+        clean_mood.clone()
+    };
+    let len_str = format_mm_ss(duration_secs);
+
+    if !config.enabled || force_accept {
+        return SongFilterDecision {
+            verdict: SongFilterVerdict::Accepted,
+            reason_code: "filter_bypassed".to_owned(),
+            explanation_vi: if force_accept {
+                format!("Host đã duyệt thẳng bài {len_str} vào hàng đợi.")
+            } else {
+                format!("Đang tắt lọc độ dài — nhận thẳng bài {len_str}.")
+            },
+            willingness_score: 1.0,
+            duration_secs,
+            queue_pending,
+            mood: mood_label,
+        };
+    }
+
+    if duration_secs <= config.auto_accept_max_secs {
+        return SongFilterDecision {
+            verdict: SongFilterVerdict::Accepted,
+            reason_code: "within_5min_limit".to_owned(),
+            explanation_vi: format!("Bài dài {len_str} (≤ 5:00) — hợp lý, Yuna nhận luôn!"),
+            willingness_score: 0.95,
+            duration_secs,
+            queue_pending,
+            mood: mood_label,
+        };
+    }
+
+    let mood_bias = match mood_label.as_str() {
+        "focused" => 0.37,
+        "happy" => 0.30,
+        "curious" => 0.20,
+        "teasing" => 0.18,
+        "sleepy" => -0.35,
+        _ => 0.14,
+    };
+    let raw_score = mood_bias
+        + 0.25 * mood.social_energy.clamp(0.0, 1.0)
+        + 0.15 * mood.playfulness.clamp(0.0, 1.0)
+        + 0.15 * ((mood.pleasure.clamp(-1.0, 1.0) + 1.0) * 0.5)
+        + 0.10 * ((mood.arousal.clamp(-1.0, 1.0) + 1.0) * 0.5)
+        - 0.05 * (queue_pending as f64)
+        - 0.08 * (duration_secs.saturating_sub(config.hesitate_min_secs) as f64 / 60.0);
+    let willingness = raw_score.clamp(0.0, 1.0) as f32;
+
+    if duration_secs >= config.hesitate_min_secs {
+        if queue_pending >= config.busy_queue_threshold {
+            return SongFilterDecision {
+                verdict: SongFilterVerdict::Declined,
+                reason_code: "queue_too_busy_for_long_song".to_owned(),
+                explanation_vi: format!(
+                    "Bài này dài tới {len_str} (≥ 6:00) mà hàng đợi đang có {queue_pending} bài chờ rồi, sợ mọi người đợi lâu nên Yuna xin phép từ chối khéo nha."
+                ),
+                willingness_score: willingness,
+                duration_secs,
+                queue_pending,
+                mood: mood_label,
+            };
+        }
+
+        if duration_secs > config.hard_reject_max_secs && willingness < 0.80 {
+            return SongFilterDecision {
+                verdict: SongFilterVerdict::Declined,
+                reason_code: "too_long_for_mood".to_owned(),
+                explanation_vi: format!(
+                    "Bài siêu dài {len_str} (> 10:00) quá sức với mood {mood_label} hiện tại, hẹn lúc Yuna sung sức hẳn nhé!"
+                ),
+                willingness_score: willingness,
+                duration_secs,
+                queue_pending,
+                mood: mood_label,
+            };
+        }
+
+        if willingness >= 0.62 {
+            return SongFilterDecision {
+                verdict: SongFilterVerdict::AcceptedAfterConsideration,
+                reason_code: "long_song_accepted_by_mood".to_owned(),
+                explanation_vi: format!(
+                    "Hàng chờ đang thoáng ({queue_pending} bài) và Yuna đang mood {mood_label}, nên nhận chơi luôn bài dài {len_str}!"
+                ),
+                willingness_score: willingness,
+                duration_secs,
+                queue_pending,
+                mood: mood_label,
+            };
+        }
+
+        if willingness >= 0.40 {
+            return SongFilterDecision {
+                verdict: SongFilterVerdict::NeedsReview,
+                reason_code: "long_song_hesitating".to_owned(),
+                explanation_vi: format!(
+                    "Bài dài {len_str} (≥ 6:00): hàng đợi {queue_pending} bài, mood {mood_label} — Yuna hơi đắn đo, anh duyệt giúp em nhé?"
+                ),
+                willingness_score: willingness,
+                duration_secs,
+                queue_pending,
+                mood: mood_label,
+            };
+        }
+
+        return SongFilterDecision {
+            verdict: SongFilterVerdict::Declined,
+            reason_code: "declined_by_mood".to_owned(),
+            explanation_vi: format!(
+                "Hôm nay Yuna hơi {mood_label} nên chưa đủ sức ôm bài dài {len_str}, đổi bài ngắn dưới 5 phút cho sung nha!"
+            ),
+            willingness_score: willingness,
+            duration_secs,
+            queue_pending,
+            mood: mood_label,
+        };
+    }
+
+    // Mid zone: 5:01 .. 5:59
+    if queue_pending >= config.busy_queue_threshold || mood_label == "sleepy" {
+        SongFilterDecision {
+            verdict: SongFilterVerdict::NeedsReview,
+            reason_code: "mid_long_hesitating".to_owned(),
+            explanation_vi: format!(
+                "Bài hơi dài ({len_str}) trong lúc hàng đợi {queue_pending} bài / mood {mood_label} — chờ anh duyệt nhé."
+            ),
+            willingness_score: willingness,
+            duration_secs,
+            queue_pending,
+            mood: mood_label,
+        }
+    } else {
+        SongFilterDecision {
+            verdict: SongFilterVerdict::Accepted,
+            reason_code: "mid_long_ok".to_owned(),
+            explanation_vi: format!("Bài dài {len_str} (< 6:00) — hàng đợi ổn, nhận vào chơi!"),
+            willingness_score: willingness,
+            duration_secs,
+            queue_pending,
+            mood: mood_label,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,6 +258,8 @@ pub struct SongRequestItem {
     pub matched: Option<OsuCatalogEntry>,
     pub status: SongRequestStatus,
     pub requested_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_decision: Option<SongFilterDecision>,
 }
 
 /// Extracts an `osu!` song search query from TikTok/live viewer chat lines
@@ -161,6 +399,25 @@ impl OsuSongQueue {
         matched: Option<OsuCatalogEntry>,
         now_ms: u64,
     ) -> Result<SongRequestItem, String> {
+        self.enqueue_with_status(
+            requester,
+            raw_query,
+            matched,
+            SongRequestStatus::Queued,
+            None,
+            now_ms,
+        )
+    }
+
+    pub fn enqueue_with_status(
+        &mut self,
+        requester: &str,
+        raw_query: &str,
+        matched: Option<OsuCatalogEntry>,
+        status: SongRequestStatus,
+        filter_decision: Option<SongFilterDecision>,
+        now_ms: u64,
+    ) -> Result<SongRequestItem, String> {
         let clean_requester = if requester.trim().is_empty() {
             "host".to_owned()
         } else {
@@ -175,7 +432,9 @@ impl OsuSongQueue {
         let duplicate = self.items.iter().any(|existing| {
             matches!(
                 existing.status,
-                SongRequestStatus::Queued | SongRequestStatus::Active
+                SongRequestStatus::Queued
+                    | SongRequestStatus::PendingReview
+                    | SongRequestStatus::Active
             ) && (matched
                 .as_ref()
                 .zip(existing.matched.as_ref())
@@ -194,8 +453,10 @@ impl OsuSongQueue {
             .items
             .iter()
             .filter(|i| {
-                i.status == SongRequestStatus::Queued
-                    && i.requester.eq_ignore_ascii_case(&clean_requester)
+                matches!(
+                    i.status,
+                    SongRequestStatus::Queued | SongRequestStatus::PendingReview
+                ) && i.requester.eq_ignore_ascii_case(&clean_requester)
             })
             .count();
         if clean_requester != "host"
@@ -215,8 +476,9 @@ impl OsuSongQueue {
             requester: clean_requester,
             raw_query: clean_query,
             matched,
-            status: SongRequestStatus::Queued,
+            status,
             requested_at_ms: now_ms,
+            filter_decision,
         };
         self.items.push(item.clone());
         if self.items.len() > 60 {
@@ -224,6 +486,14 @@ impl OsuSongQueue {
             self.items.drain(..drain_n);
         }
         Ok(item)
+    }
+
+    pub fn approve_review(&mut self, id: &str) -> Option<SongRequestItem> {
+        let target = self.items.iter_mut().find(|i| i.id == id)?;
+        if target.status == SongRequestStatus::PendingReview {
+            target.status = SongRequestStatus::Queued;
+        }
+        Some(target.clone())
     }
 
     pub fn mark_active(&mut self, id: &str) -> Option<SongRequestItem> {
@@ -341,5 +611,67 @@ mod tests {
         let done = q.mark_completed(&item.id).expect("completed");
         assert_eq!(done.status, SongRequestStatus::Completed);
         assert!(q.recently_played_ids().contains(&BUILTIN_ID_SAKURA_STREAM.to_owned()));
+    }
+
+    #[test]
+    fn mood_and_queue_duration_filter_handles_short_marathon_and_review() {
+        let cfg = SongFilterConfig::default();
+        let focused = YunaMoodSnapshot {
+            mood: "focused".to_owned(),
+            pleasure: 0.25,
+            arousal: 0.15,
+            dominance: 0.45,
+            social_energy: 0.78,
+            playfulness: 0.35,
+            boredom: 0.1,
+        };
+        let neutral = YunaMoodSnapshot::default();
+        let sleepy = YunaMoodSnapshot {
+            mood: "sleepy".to_owned(),
+            pleasure: -0.1,
+            arousal: -0.45,
+            dominance: -0.2,
+            social_energy: 0.25,
+            playfulness: 0.15,
+            boredom: 0.4,
+        };
+
+        // <= 5:00 accepted even if sleepy or busy
+        let short = evaluate_song_filter(240_000, 4, &sleepy, &cfg, false);
+        assert_eq!(short.verdict, SongFilterVerdict::Accepted);
+
+        // >= 6:00 declined immediately when queue already has >= 3 songs
+        let busy = evaluate_song_filter(390_000, 3, &focused, &cfg, false);
+        assert_eq!(busy.verdict, SongFilterVerdict::Declined);
+        assert_eq!(busy.reason_code, "queue_too_busy_for_long_song");
+
+        // >= 6:00 accepted after consideration when focused & queue empty
+        let foc_ok = evaluate_song_filter(390_000, 0, &focused, &cfg, false);
+        assert_eq!(foc_ok.verdict, SongFilterVerdict::AcceptedAfterConsideration);
+
+        // >= 6:00 hesitates (NeedsReview) when neutral & queue light
+        let neu_rev = evaluate_song_filter(390_000, 0, &neutral, &cfg, false);
+        assert_eq!(neu_rev.verdict, SongFilterVerdict::NeedsReview);
+
+        // >= 6:00 declined when sleepy
+        let slp_no = evaluate_song_filter(390_000, 0, &sleepy, &cfg, false);
+        assert_eq!(slp_no.verdict, SongFilterVerdict::Declined);
+
+        // PendingReview -> Queued via approve_review
+        let mut q = OsuSongQueue::default();
+        let rev_item = q
+            .enqueue_with_status(
+                "viewer_hoa",
+                "odyssey",
+                None,
+                SongRequestStatus::PendingReview,
+                Some(neu_rev),
+                200,
+            )
+            .expect("enqueue pending review");
+        assert_eq!(q.pending_count(), 0);
+        let approved = q.approve_review(&rev_item.id).expect("approved");
+        assert_eq!(approved.status, SongRequestStatus::Queued);
+        assert_eq!(q.pending_count(), 1);
     }
 }

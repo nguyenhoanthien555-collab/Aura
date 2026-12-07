@@ -7,7 +7,7 @@ use std::{
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -168,13 +168,15 @@ pub(crate) async fn get_mood(State(state): State<Transport>, headers: HeaderMap)
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
-    let mood = state
-        .brain
-        .as_ref()
-        .map_or(Mood::Neutral, |brain| brain.current_mood());
+    let mood = if let Some(brain) = &state.brain {
+        brain.current_mood().as_str().to_owned()
+    } else {
+        state.mind.snapshot().await.mood
+    };
     Json(json!({
-        "mood": mood.as_str(),
+        "mood": mood,
         "brain_enabled": state.brain.is_some(),
+        "mind_synced": true,
     }))
     .into_response()
 }
@@ -187,20 +189,20 @@ pub(crate) async fn set_mood(
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
-    let Some(brain) = &state.brain else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({"detail": {"error": "brain_disabled", "message": "Native Brain is not enabled."}})),
-        )
-            .into_response();
-    };
     let next = parse_mood(&payload.mood);
-    let changed = brain.set_mood(next);
-    tracing::info!(mood = next.as_str(), changed, reason = %payload.reason, "native mood updated");
+    let prev_mind = state.mind.snapshot().await.mood;
+    let updated_snapshot = state.mind.set_mood_preset(next).await;
+    let changed = if let Some(brain) = &state.brain {
+        brain.set_mood(next)
+    } else {
+        prev_mind != updated_snapshot.mood
+    };
+    tracing::info!(mood = next.as_str(), changed, reason = %payload.reason, "mood updated");
     Json(json!({
         "mood": next.as_str(),
         "changed": changed,
         "reason": payload.reason,
+        "affect": updated_snapshot.affect,
     }))
     .into_response()
 }

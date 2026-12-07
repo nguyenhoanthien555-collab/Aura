@@ -210,6 +210,65 @@ impl MindHub {
         Ok(outcome)
     }
 
+    pub async fn set_mood_preset(&self, mood: yuna_brain::mood::Mood) -> MindSnapshotPayload {
+        {
+            let mut engine = self.engine.lock().await;
+            let (pad, drives) = match mood {
+                yuna_brain::mood::Mood::Neutral => (
+                    yuna_brain::emotion_pad::PadState::new(0.0, 0.0, 0.0),
+                    yuna_brain::emotion_pad::DriveState::default(),
+                ),
+                yuna_brain::mood::Mood::Focused => (
+                    yuna_brain::emotion_pad::PadState::new(0.20, 0.12, 0.45),
+                    yuna_brain::emotion_pad::DriveState {
+                        boredom: 0.08,
+                        curiosity: 0.45,
+                        social_energy: 0.80,
+                        playfulness: 0.35,
+                    },
+                ),
+                yuna_brain::mood::Mood::Happy => (
+                    yuna_brain::emotion_pad::PadState::new(0.55, 0.15, 0.20),
+                    yuna_brain::emotion_pad::DriveState {
+                        boredom: 0.05,
+                        curiosity: 0.45,
+                        social_energy: 0.85,
+                        playfulness: 0.55,
+                    },
+                ),
+                yuna_brain::mood::Mood::Curious => (
+                    yuna_brain::emotion_pad::PadState::new(0.15, 0.42, 0.15),
+                    yuna_brain::emotion_pad::DriveState {
+                        boredom: 0.08,
+                        curiosity: 0.78,
+                        social_energy: 0.72,
+                        playfulness: 0.38,
+                    },
+                ),
+                yuna_brain::mood::Mood::Teasing => (
+                    yuna_brain::emotion_pad::PadState::new(0.42, 0.38, 0.35),
+                    yuna_brain::emotion_pad::DriveState {
+                        boredom: 0.10,
+                        curiosity: 0.50,
+                        social_energy: 0.75,
+                        playfulness: 0.80,
+                    },
+                ),
+                yuna_brain::mood::Mood::Sleepy => (
+                    yuna_brain::emotion_pad::PadState::new(-0.12, -0.48, -0.20),
+                    yuna_brain::emotion_pad::DriveState {
+                        boredom: 0.40,
+                        curiosity: 0.15,
+                        social_energy: 0.25,
+                        playfulness: 0.15,
+                    },
+                ),
+            };
+            *engine.affect_mut() = yuna_brain::emotion_pad::AffectState::new(pad, drives);
+        }
+        self.snapshot().await
+    }
+
     pub async fn snapshot(&self) -> MindSnapshotPayload {
         let (rx_snapshot, affect, mood, tick_count, autonomy_level, pending_impulses, in_focus, in_voice) = {
             let engine = self.engine.lock().await;
@@ -267,6 +326,20 @@ pub struct MindSnapshotPayload {
     pub in_voice_call: bool,
     pub last_event: Option<InnerMindEvent>,
     pub stores: StoreAvailability,
+}
+
+pub(crate) fn mood_snapshot_from_mind(
+    snap: &MindSnapshotPayload,
+) -> yuna_world::game_engine::osu_queue::YunaMoodSnapshot {
+    yuna_world::game_engine::osu_queue::YunaMoodSnapshot {
+        mood: snap.mood.clone(),
+        pleasure: snap.affect.pad.pleasure,
+        arousal: snap.affect.pad.arousal,
+        dominance: snap.affect.pad.dominance,
+        social_energy: snap.affect.drives.social_energy,
+        playfulness: snap.affect.drives.playfulness,
+        boredom: snap.affect.drives.boredom,
+    }
 }
 
 /// Deterministic offline-capable Tier-1 thinker for manual ticks and heartbeats.
@@ -1395,13 +1468,23 @@ pub(crate) async fn ingest_stream_chat(
         event.user.clone()
     };
     let chat_text = event.text.clone();
-    let song_request = state
+    let mind_snapshot = state.mind.snapshot().await;
+    let mood_snapshot = mood_snapshot_from_mind(&mind_snapshot);
+    let enqueue_outcome = state
         .osu_service
-        .enqueue_request(&chat_user, &chat_text, true, false)
-        .await
-        .unwrap_or(None);
+        .enqueue_request(&chat_user, &chat_text, true, false, &mood_snapshot, false)
+        .await;
+    let (song_request, song_filter_decision, song_request_declined) = match enqueue_outcome {
+        Ok(crate::osu_service::OsuEnqueueOutcome::Enqueued { item, decision }) => {
+            (Some(item), Some(decision), false)
+        }
+        Ok(crate::osu_service::OsuEnqueueOutcome::Declined { decision, .. }) => {
+            (None, Some(decision), true)
+        }
+        Ok(crate::osu_service::OsuEnqueueOutcome::Ignored) | Err(_) => (None, None, false),
+    };
 
-    let focus_mode = state.mind.snapshot().await.in_focus_mode;
+    let focus_mode = mind_snapshot.in_focus_mode;
     let now_ms = unix_ms();
     let mut queue = state.mind.chat_queue.lock().await;
     let outcome = queue.ingest(event, now_ms, focus_mode);
@@ -1412,6 +1495,8 @@ pub(crate) async fn ingest_stream_chat(
         "dropped": stats.dropped,
         "coalesced_total": stats.coalesced_total,
         "song_request": song_request,
+        "song_filter_decision": song_filter_decision,
+        "song_request_declined": song_request_declined,
     }))
     .into_response()
 }

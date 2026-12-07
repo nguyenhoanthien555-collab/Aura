@@ -13,6 +13,7 @@ pub const BUILTIN_ID_RHYTHM_CALIBRATION: &str = "builtin:rhythm-calibration";
 pub const BUILTIN_ID_SAKURA_STREAM: &str = "builtin:sakura-stream";
 pub const BUILTIN_ID_MIDNIGHT_JUMP: &str = "builtin:midnight-jump";
 pub const BUILTIN_ID_AETHERIA_TECH: &str = "builtin:aetheria-tech";
+pub const BUILTIN_ID_MARATHON_ODYSSEY: &str = "builtin:marathon-odyssey";
 
 pub const SAMPLE_SAKURA_STREAM_OSU_V14: &str = r#"osu file format v14
 
@@ -128,6 +129,44 @@ SliderTickRate:1
 256,192,2650,12,0,3650
 "#;
 
+pub const SAMPLE_MARATHON_ODYSSEY_OSU_V14: &str = r#"osu file format v14
+
+[General]
+AudioFilename: endless_odyssey.mp3
+Mode: 0
+
+[Metadata]
+Title:Endless Odyssey Marathon
+Artist:Yuna Practice
+Creator:Yuna
+Version:Marathon 6:30
+BeatmapID:9005
+
+[Difficulty]
+HPDrainRate:5
+CircleSize:4
+OverallDifficulty:7.5
+ApproachRate:9.0
+SliderMultiplier:1.6
+SliderTickRate:1
+
+[TimingPoints]
+0,352.941,4,2,0,100,1,0
+
+[HitObjects]
+140,180,1000,5,0
+260,180,35000,1,0
+360,220,75000,1,0
+256,280,115000,5,0,L|140:200,1,140
+180,140,155000,1,0
+320,140,195000,1,0
+360,240,235000,5,0
+220,260,275000,1,0
+140,200,315000,1,0
+256,192,355000,5,0
+256,192,385000,12,0,390000
+"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OsuCatalogSource {
@@ -229,6 +268,11 @@ impl OsuLibraryIndex {
                 SAMPLE_AETHERIA_TECH_OSU_V14,
                 vec!["aetheria", "speed", "tech", "energetic", "hard"],
             ),
+            (
+                BUILTIN_ID_MARATHON_ODYSSEY,
+                SAMPLE_MARATHON_ODYSSEY_OSU_V14,
+                vec!["odyssey", "marathon", "long", "focused", "endurance"],
+            ),
         ] {
             if let Ok(parsed) = OsuBeatmap::parse(raw) {
                 let entry = OsuCatalogEntry::from_summary(
@@ -250,6 +294,7 @@ impl OsuLibraryIndex {
             BUILTIN_ID_SAKURA_STREAM => Some(SAMPLE_SAKURA_STREAM_OSU_V14),
             BUILTIN_ID_MIDNIGHT_JUMP => Some(SAMPLE_MIDNIGHT_JUMP_OSU_V14),
             BUILTIN_ID_AETHERIA_TECH => Some(SAMPLE_AETHERIA_TECH_OSU_V14),
+            BUILTIN_ID_MARATHON_ODYSSEY => Some(SAMPLE_MARATHON_ODYSSEY_OSU_V14),
             _ => None,
         }
     }
@@ -531,7 +576,7 @@ mod tests {
     #[test]
     fn builtins_index_four_maps_and_search_supports_fuzzy_and_diacritics() {
         let lib = OsuLibraryIndex::new_with_builtins();
-        assert_eq!(lib.len(), 4);
+        assert_eq!(lib.len(), 5);
 
         let sakura = lib.search("sakura", 10);
         assert!(!sakura.is_empty());
@@ -581,7 +626,7 @@ mod tests {
         let mut lib = OsuLibraryIndex::new_with_builtins();
         let added = lib.scan_directory(&dir, 50);
         assert_eq!(added, 2);
-        assert_eq!(lib.len(), 6);
+        assert_eq!(lib.len(), 7);
         assert_eq!(lib.search("Lazer Hash", 5)[0].title, "Lazer Hash Map");
 
         let _ = fs::remove_dir_all(&dir);

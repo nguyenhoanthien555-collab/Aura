@@ -15,7 +15,10 @@ use yuna_world::game_engine::{
     osu_beatmap::{OsuBeatmap, OsuBeatmapSummary, SAMPLE_DEMO_OSU_V14},
     osu_library::{OsuCatalogEntry, OsuCatalogSource, OsuLibraryIndex},
     osu_player::{HeadlessOsuRunner, OsuAimProfile, OsuFaultInjection, OsuSimulationReport},
-    osu_queue::{OsuSongQueue, SongRequestItem, parse_song_request},
+    osu_queue::{
+        OsuSongQueue, SongFilterConfig, SongFilterDecision, SongFilterVerdict, SongRequestItem,
+        SongRequestStatus, YunaMoodSnapshot, evaluate_song_filter, parse_song_request,
+    },
 };
 
 const MAX_BEATMAP_FILE_BYTES: u64 = 1_048_576;
@@ -70,6 +73,10 @@ pub struct OsuActivateRequest {
     pub viewer_requests_enabled: Option<bool>,
     pub auto_pick_enabled: Option<bool>,
     pub auto_download_enabled: Option<bool>,
+    pub mood_filter_enabled: Option<bool>,
+    pub auto_accept_max_secs: Option<u64>,
+    pub hesitate_min_secs: Option<u64>,
+    pub busy_queue_threshold: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -83,6 +90,22 @@ pub struct OsuQueueRequestBody {
     pub query: String,
     pub from_chat: Option<bool>,
     pub include_online: Option<bool>,
+    pub force_accept: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum OsuEnqueueOutcome {
+    Enqueued {
+        item: SongRequestItem,
+        decision: SongFilterDecision,
+    },
+    Declined {
+        query: String,
+        matched: Option<OsuCatalogEntry>,
+        decision: SongFilterDecision,
+    },
+    Ignored,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -170,6 +193,7 @@ struct OsuServiceInner {
     library: OsuLibraryIndex,
     scanned_dirs: Vec<String>,
     queue: OsuSongQueue,
+    filter_config: SongFilterConfig,
 }
 
 impl Default for OsuServiceInner {
@@ -203,6 +227,7 @@ impl Default for OsuServiceInner {
             library: OsuLibraryIndex::new_with_builtins(),
             scanned_dirs: Vec::new(),
             queue: OsuSongQueue::default(),
+            filter_config: SongFilterConfig::default(),
         }
     }
 }
@@ -559,15 +584,17 @@ impl OsuSessionService {
         raw_text: &str,
         from_chat: bool,
         include_online: bool,
-    ) -> Result<Option<SongRequestItem>, String> {
+        mood: &YunaMoodSnapshot,
+        force_accept: bool,
+    ) -> Result<OsuEnqueueOutcome, String> {
         let (trimmed_query, auto_download) = {
             let guard = self.inner.lock().await;
             if from_chat {
                 if !guard.viewer_requests_enabled {
-                    return Ok(None);
+                    return Ok(OsuEnqueueOutcome::Ignored);
                 }
                 let Some(parsed) = parse_song_request(raw_text) else {
-                    return Ok(None);
+                    return Ok(OsuEnqueueOutcome::Ignored);
                 };
                 (parsed, guard.auto_download_enabled)
             } else {
@@ -605,11 +632,46 @@ impl OsuSessionService {
             }
         }
 
+        let duration_ms = matched.as_ref().map(|m| m.duration_ms).unwrap_or(0);
         let mut guard = self.inner.lock().await;
-        let item = guard
-            .queue
-            .enqueue(requester, &trimmed_query, matched, now_unix_ms())?;
-        Ok(Some(item))
+        let pending_count = guard.queue.pending_count();
+        let decision = evaluate_song_filter(
+            duration_ms,
+            pending_count,
+            mood,
+            &guard.filter_config,
+            force_accept,
+        );
+
+        match decision.verdict {
+            SongFilterVerdict::Declined => Ok(OsuEnqueueOutcome::Declined {
+                query: trimmed_query,
+                matched,
+                decision,
+            }),
+            SongFilterVerdict::NeedsReview => {
+                let item = guard.queue.enqueue_with_status(
+                    requester,
+                    &trimmed_query,
+                    matched,
+                    SongRequestStatus::PendingReview,
+                    Some(decision.clone()),
+                    now_unix_ms(),
+                )?;
+                Ok(OsuEnqueueOutcome::Enqueued { item, decision })
+            }
+            SongFilterVerdict::Accepted | SongFilterVerdict::AcceptedAfterConsideration => {
+                let item = guard.queue.enqueue_with_status(
+                    requester,
+                    &trimmed_query,
+                    matched,
+                    SongRequestStatus::Queued,
+                    Some(decision.clone()),
+                    now_unix_ms(),
+                )?;
+                Ok(OsuEnqueueOutcome::Enqueued { item, decision })
+            }
+        }
     }
 
     pub async fn auto_pick_song(
@@ -639,9 +701,15 @@ impl OsuSessionService {
             "viewer_requests_enabled": guard.viewer_requests_enabled,
             "auto_pick_enabled": guard.auto_pick_enabled,
             "auto_download_enabled": guard.auto_download_enabled,
+            "filter_config": guard.filter_config,
             "pending": guard.queue.pending_count(),
             "items": guard.queue.items(),
         })
+    }
+
+    pub async fn approve_queue_item(&self, id: &str) -> Option<SongRequestItem> {
+        let mut guard = self.inner.lock().await;
+        guard.queue.approve_review(id)
     }
 
     pub async fn skip_queue_item(&self, id: &str) -> bool {
@@ -664,6 +732,19 @@ impl OsuSessionService {
         }
         if let Some(ad) = req.auto_download_enabled {
             guard.auto_download_enabled = ad;
+        }
+        if let Some(mf) = req.mood_filter_enabled {
+            guard.filter_config.enabled = mf;
+        }
+        if let Some(max_s) = req.auto_accept_max_secs {
+            guard.filter_config.auto_accept_max_secs = max_s.max(30);
+        }
+        if let Some(min_s) = req.hesitate_min_secs {
+            guard.filter_config.hesitate_min_secs =
+                min_s.max(guard.filter_config.auto_accept_max_secs);
+        }
+        if let Some(threshold) = req.busy_queue_threshold {
+            guard.filter_config.busy_queue_threshold = threshold.max(1);
         }
         if let Some(confirmed) = req.guest_offline_confirmed {
             guard.guest_offline_confirmed = confirmed;
@@ -697,6 +778,7 @@ impl OsuSessionService {
             "viewer_requests_enabled": guard.viewer_requests_enabled,
             "auto_pick_enabled": guard.auto_pick_enabled,
             "auto_download_enabled": guard.auto_download_enabled,
+            "filter_config": guard.filter_config,
         }))
     }
 
@@ -961,6 +1043,7 @@ impl OsuSessionService {
             "viewer_requests_enabled": guard.viewer_requests_enabled,
             "auto_pick_enabled": guard.auto_pick_enabled,
             "auto_download_enabled": guard.auto_download_enabled,
+            "filter_config": guard.filter_config,
             "downloaded_count": guard.downloaded_sets.len(),
             "downloads_dir": downloads_dir,
             "library_count": guard.library.len(),

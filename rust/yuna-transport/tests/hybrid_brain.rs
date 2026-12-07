@@ -1324,3 +1324,179 @@ async fn osu_mirror_search_download_osz_extract_and_headless_play() {
     acp.shutdown().await.expect("shutdown acp");
     memory.close().await;
 }
+
+#[tokio::test]
+async fn osu_mood_and_queue_duration_filter_governs_long_songs() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    let (transport, acp, _cm, memory) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let app = transport.router();
+
+    // 1. Short song (<= 5:00) passes even when Yuna is sleepy.
+    let (status, mood_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/brain/mood",
+        Some("hybrid-secret"),
+        Some(json!({ "mood": "sleepy" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mood_resp["mood"], "sleepy");
+
+    let (status, short_req) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/queue/request",
+        Some("hybrid-secret"),
+        Some(json!({ "requester": "viewer_short", "query": "sakura", "from_chat": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(short_req["declined"], false);
+    assert_eq!(short_req["decision"]["verdict"], "accepted");
+    assert_eq!(short_req["item"]["status"], "queued");
+
+    // 2. Marathon 6:30 song while sleepy is politely declined without entering queue.
+    let (status, chat_declined) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/chat/ingest",
+        Some("hybrid-secret"),
+        Some(json!({
+            "id": "chat-osu-filter-1",
+            "user": "viewer_sleepy",
+            "name": "viewer_sleepy",
+            "text": "!request odyssey",
+            "kind": "comment"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(chat_declined["song_request_declined"], true);
+    assert!(chat_declined["song_request"].is_null());
+    assert_eq!(chat_declined["song_filter_decision"]["verdict"], "declined");
+    assert_eq!(chat_declined["song_filter_decision"]["reason_code"], "declined_by_mood");
+
+    // 3. Neutral mood pauses 6:30 song in PendingReview; host approves it into Queued.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/brain/mood",
+        Some("hybrid-secret"),
+        Some(json!({ "mood": "neutral" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, hesitating) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/queue/request",
+        Some("hybrid-secret"),
+        Some(json!({ "requester": "viewer_neutral", "query": "odyssey" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hesitating["declined"], false);
+    assert_eq!(hesitating["decision"]["verdict"], "needs_review");
+    assert_eq!(hesitating["item"]["status"], "pending_review");
+    let review_id = hesitating["item"]["id"]
+        .as_str()
+        .expect("pending_review id")
+        .to_owned();
+
+    let (status, approve_resp) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/game/osu/queue/{review_id}/approve"),
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(approve_resp["ok"], true);
+    assert_eq!(approve_resp["item"]["status"], "queued");
+
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/game/osu/queue/{review_id}"),
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 4. Focused mood accepts 6:30 song immediately when queue still has < 3 pending items.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/brain/mood",
+        Some("hybrid-secret"),
+        Some(json!({ "mood": "focused" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, focused_accept) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/queue/request",
+        Some("hybrid-secret"),
+        Some(json!({ "requester": "viewer_focused", "query": "odyssey" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(focused_accept["declined"], false);
+    assert_eq!(focused_accept["decision"]["verdict"], "accepted_after_consideration");
+    assert_eq!(focused_accept["item"]["status"], "queued");
+    let focused_id = focused_accept["item"]["id"]
+        .as_str()
+        .expect("focused id")
+        .to_owned();
+
+    // Replace odyssey with two short songs so queue reaches 3 distinct pending tracks.
+    let _ = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/game/osu/queue/{focused_id}"),
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    for q in ["midnight", "calibration"] {
+        let (st, res) = send_json(
+            &app,
+            Method::POST,
+            "/api/game/osu/queue/request",
+            Some("hybrid-secret"),
+            Some(json!({ "requester": "viewer_filler", "query": q })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(res["declined"], false);
+    }
+
+    // 5. Queue backlog check comes FIRST: at 3 pending items, even focused mood declines 6:30!
+    let (status, busy_declined) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/queue/request",
+        Some("hybrid-secret"),
+        Some(json!({ "requester": "viewer_busy", "query": "odyssey" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(busy_declined["declined"], true);
+    assert_eq!(busy_declined["decision"]["verdict"], "declined");
+    assert_eq!(busy_declined["decision"]["reason_code"], "queue_too_busy_for_long_song");
+
+    acp.shutdown().await.expect("shutdown acp");
+    memory.close().await;
+}

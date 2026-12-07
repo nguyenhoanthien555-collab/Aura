@@ -1,3 +1,7 @@
+## 2026-12-08 02:00 — Mood & Queue-Aware osu! Song Duration Filter
+
+- **Queue-First & Live Mood/PAD Filter (`yuna-world`, `yuna-transport`, `web-studio`)**: Wired `evaluate_song_filter` (`<= 5:00` auto-accept; `>= 6:00` queue load check `< 3` followed by `MindHub` Mood/PAD `willingness_score`) into `OsuSessionService`, `POST /api/stream/chat/ingest`, `POST /api/game/osu/queue/request`, `POST /api/game/osu/queue/{id}/approve`, `POST /api/brain/mood` (`MindHub::set_mood_preset`), and Studio's **Bộ lọc bài dài theo Mood Yuna** strip with `Yuna đang đắn đo` (`Duyệt Chơi`) & `Vẫn thêm (Host duyệt)` controls (`219` Rust tests, `0` Clippy warnings, `23/23` Vitest, Playwright screenshot `studio_osu_mood_filter.png`).
+
 ## 2026-12-08 01:25 — osu! Beatmap Auto-Download (.osz), Extraction & `osu!lazer` In-Game Import
 
 - **`.osz` Download & `osu!lazer` IPC Import (`yuna-transport`, `yuna-world`, `yuna-agent`, `web-studio`)**: Added `POST /api/game/osu/beatmap/download`, `POST /api/game/osu/open-in-game`, safe `osu.download_song` action, Zip-Slip verified `tar.exe` extraction into `data/osu_songs/set_<id>`, automatic viewer `auto_download_enabled`, `osu!lazer` `.osz` / `osu://s/<id>` launch in Live mode (`headless_dry_run` in Headless mode), and Studio controls (`Tải & Nạp Game`, `Mở trong osu!`, `Tự tải beatmap mới`), verified via `217` Rust tests (`0` Clippy warnings), `22/22` Vitest, and mock-mirror Playwright E2E (`studio_osu_download_import.png`).

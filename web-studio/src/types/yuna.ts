@@ -446,7 +446,30 @@ export interface OsuSimulationReport {
 
 export type OsuPlayMode = 'headless' | 'live';
 export type OsuCatalogSource = 'builtin_demo' | 'local_file' | 'online_mirror';
-export type SongRequestStatus = 'queued' | 'active' | 'completed' | 'skipped';
+export type SongRequestStatus = 'queued' | 'pending_review' | 'active' | 'completed' | 'skipped';
+export type SongFilterVerdict =
+  | 'accepted'
+  | 'accepted_after_consideration'
+  | 'needs_review'
+  | 'declined';
+
+export interface SongFilterDecision {
+  verdict: SongFilterVerdict;
+  reason_code: string;
+  explanation_vi: string;
+  willingness_score: number;
+  duration_secs: number;
+  queue_pending: number;
+  mood: string;
+}
+
+export interface SongFilterConfig {
+  enabled: boolean;
+  auto_accept_max_secs: number;
+  hesitate_min_secs: number;
+  hard_reject_max_secs: number;
+  busy_queue_threshold: number;
+}
 
 export interface OsuCatalogEntry {
   id: string;
@@ -478,6 +501,7 @@ export interface OsuSongRequestItem {
   matched: OsuCatalogEntry | null;
   status: SongRequestStatus;
   requested_at_ms: number;
+  filter_decision?: SongFilterDecision | null;
 }
 
 export interface OsuStatusResponse {
@@ -498,6 +522,7 @@ export interface OsuStatusResponse {
   viewer_requests_enabled: boolean;
   auto_pick_enabled: boolean;
   auto_download_enabled: boolean;
+  filter_config?: SongFilterConfig;
   downloaded_count: number;
   downloads_dir?: string;
   osu_lazer_import_ready?: boolean;
@@ -518,6 +543,10 @@ export interface OsuActivateRequest {
   viewer_requests_enabled?: boolean;
   auto_pick_enabled?: boolean;
   auto_download_enabled?: boolean;
+  mood_filter_enabled?: boolean;
+  auto_accept_max_secs?: number;
+  hesitate_min_secs?: number;
+  busy_queue_threshold?: number;
 }
 
 export interface OsuInGameImportStatus {

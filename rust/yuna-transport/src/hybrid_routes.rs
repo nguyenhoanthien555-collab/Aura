@@ -19,9 +19,9 @@ use crate::{
     Transport,
     local_inference::{LocalLlmError, LocalLlmState, LocalLlmStatus},
     osu_service::{
-        OsuActivateRequest, OsuAutoPickRequest, OsuDownloadRequest, OsuLibraryScanRequest,
-        OsuLoadBeatmapRequest, OsuOpenInGameRequest, OsuPlayRequest, OsuQueueRequestBody,
-        OsuSimulateRequest,
+        OsuActivateRequest, OsuAutoPickRequest, OsuDownloadRequest, OsuEnqueueOutcome,
+        OsuLibraryScanRequest, OsuLoadBeatmapRequest, OsuOpenInGameRequest, OsuPlayRequest,
+        OsuQueueRequestBody, OsuSimulateRequest,
     },
     stage_window::StageLaunchRequest,
     unauthorized,
@@ -668,13 +668,45 @@ pub(crate) async fn post_osu_queue_request(
     let requester = body.requester.as_deref().unwrap_or("host");
     let from_chat = body.from_chat.unwrap_or(false);
     let include_online = body.include_online.unwrap_or(false);
+    let force_accept = body.force_accept.unwrap_or(false);
+    let mind_snap = state.mind.snapshot().await;
+    let mood_snap = crate::mind_routes::mood_snapshot_from_mind(&mind_snap);
     match state
         .osu_service
-        .enqueue_request(requester, &body.query, from_chat, include_online)
+        .enqueue_request(
+            requester,
+            &body.query,
+            from_chat,
+            include_online,
+            &mood_snap,
+            force_accept,
+        )
         .await
     {
-        Ok(Some(item)) => Json(json!({ "ok": true, "item": item })).into_response(),
-        Ok(None) => Json(json!({ "ok": true, "ignored": true, "item": null })).into_response(),
+        Ok(OsuEnqueueOutcome::Enqueued { item, decision }) => Json(json!({
+            "ok": true,
+            "declined": false,
+            "item": item,
+            "decision": decision,
+        }))
+        .into_response(),
+        Ok(OsuEnqueueOutcome::Declined {
+            query,
+            matched,
+            decision,
+        }) => Json(json!({
+            "ok": true,
+            "declined": true,
+            "query": query,
+            "matched": matched,
+            "item": null,
+            "decision": decision,
+        }))
+        .into_response(),
+        Ok(OsuEnqueueOutcome::Ignored) => {
+            Json(json!({ "ok": true, "ignored": true, "declined": false, "item": null }))
+                .into_response()
+        }
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "ok": false, "error": err })),
@@ -701,6 +733,24 @@ pub(crate) async fn post_osu_auto_pick(
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_queue_approve(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    match state.osu_service.approve_queue_item(&id).await {
+        Some(item) => Json(json!({ "ok": true, "id": id, "item": item })).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "id": id, "error": "queue item not pending review or not found" })),
         )
             .into_response(),
     }

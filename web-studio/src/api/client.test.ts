@@ -472,4 +472,91 @@ describe('YUNA Web Studio API client', () => {
     expect(opened.in_game_import.deep_link).toBe('osu://s/777001');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('switches Yuna mood, handles mood-filtered song decline, force override, and pending review approval', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ mood: 'sleepy', previous: 'neutral', changed: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            declined: true,
+            query: 'odyssey',
+            item: null,
+            decision: {
+              verdict: 'declined',
+              reason_code: 'declined_by_mood',
+              explanation_vi: 'Hôm nay Yuna hơi sleepy nên chưa đủ sức ôm bài dài 6:30.',
+              willingness_score: 0.12,
+              duration_secs: 390,
+              queue_pending: 0,
+              mood: 'sleepy',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            declined: false,
+            item: {
+              id: 'req-9',
+              requester: 'host',
+              raw_query: 'odyssey',
+              matched: null,
+              status: 'queued',
+              requested_at_ms: 2000,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            id: 'req-10',
+            item: {
+              id: 'req-10',
+              requester: 'viewer',
+              raw_query: 'odyssey',
+              matched: null,
+              status: 'queued',
+              requested_at_ms: 2500,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const moodRes = await yunaApi.setBrainMood('sleepy', 'osu-tok');
+    expect(moodRes.mood).toBe('sleepy');
+
+    const declinedRes = await yunaApi.requestOsuSong(
+      { requester: 'viewer_1', query: 'odyssey' },
+      'osu-tok',
+    );
+    expect(declinedRes.declined).toBe(true);
+    expect(declinedRes.decision?.verdict).toBe('declined');
+
+    const forcedRes = await yunaApi.requestOsuSong(
+      { requester: 'host', query: 'odyssey', force_accept: true },
+      'osu-tok',
+    );
+    expect(forcedRes.item?.status).toBe('queued');
+
+    const approvedRes = await yunaApi.approveOsuQueueItem('req-10', 'osu-tok');
+    expect(approvedRes.ok).toBe(true);
+    expect(approvedRes.item?.status).toBe('queued');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
 });

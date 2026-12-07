@@ -1,5 +1,20 @@
 # Progress
 
+## 2026-12-08 02:00 — Mood & Queue-Aware osu! Song Duration Filter
+
+- **Mood/PAD & Queue Backlog Filter ([osu_queue.rs](../rust/yuna-world/src/game_engine/osu_queue.rs), [osu_library.rs](../rust/yuna-world/src/game_engine/osu_library.rs))**:
+  - Implemented `SongFilterConfig`, `YunaMoodSnapshot`, `SongFilterVerdict::{Accepted, AcceptedAfterConsideration, NeedsReview, Declined}`, `SongFilterDecision`, `evaluate_song_filter(...)`, `SongRequestStatus::PendingReview`, and `OsuSongQueue::approve_review(...)`:
+    - `<= 5:00` (`300s`): always `Accepted`.
+    - `5:01–5:59`: accepted if queue light & mood != `sleepy`, else `NeedsReview`.
+    - `>= 6:00` (`360s+`): declines immediately at `queue_pending >= 3` (`queue_too_busy_for_long_song`), otherwise scores live Mood + PAD/Drives (`focused`/`happy` -> `AcceptedAfterConsideration`; `neutral`/`curious`/`teasing` -> `NeedsReview`/`PendingReview`; `sleepy` or `> 10:00` low willingness -> `Declined`).
+  - Added built-in `BUILTIN_ID_MARATHON_ODYSSEY` (`Endless Odyssey Marathon`, `6:30` / `390_000ms`) for deterministic offline/headless verification (`35` `yuna-world` unit tests passing).
+- **Transport Mood Sync & Queue Review Routes ([mind_routes.rs](../rust/yuna-transport/src/mind_routes.rs), [brain_runtime.rs](../rust/yuna-transport/src/brain_runtime.rs), [osu_service.rs](../rust/yuna-transport/src/osu_service.rs), [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs), [lib.rs](../rust/yuna-transport/src/lib.rs))**:
+  - Synced `POST /api/brain/mood` unconditionally to `MindHub::set_mood_preset(...)` (updating PAD + Drive presets even in Cloud ACP / Fixture modes) and wired `mood_snapshot_from_mind` into both `POST /api/stream/chat/ingest` and `POST /api/game/osu/queue/request` (with `force_accept` override & filter config in `POST /api/game/osu/activate`).
+  - Added `POST /api/game/osu/queue/{id}/approve` and integration test `osu_mood_and_queue_duration_filter_governs_long_songs` in [hybrid_brain.rs](../rust/yuna-transport/tests/hybrid_brain.rs) (`8/8` passing).
+- **Web Studio UI ([OsuGameDeckView.tsx](../web-studio/src/views/OsuGameDeckView.tsx), [client.ts](../web-studio/src/api/client.ts), [yuna.ts](../web-studio/src/types/yuna.ts), [client.test.ts](../web-studio/src/api/client.test.ts))**:
+  - Added **Bộ lọc bài dài theo Mood Yuna** strip (live `Mood` + `Pin xã giao %`, `Lọc theo Mood` checkbox, `6` quick mood buttons), decline banner with **`Vẫn thêm (Host duyệt)`**, duration label on queue rows, and **`Yuna đang đắn đo`** review rows with **`Duyệt Chơi`**.
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace --quiet` (`219` passed, `0` failed, `5` ignored), `pnpm --dir D:\YUNA\web-studio test` (`23/23`), `tsc -b && vite build` clean, release `yuna-transport.exe` + Chrome headless Playwright E2E ([studio_osu_mood_filter.png](../web-studio/screenshots/studio_osu_mood_filter.png), `0` console/page errors, `0` OS input).
+
 ## 2026-12-08 01:25 — osu! Beatmap Auto-Download (.osz), Safe Extraction & In-Game `osu!lazer` Import
 
 - **Rust Download, Extraction & In-Game Import Pipeline ([osu_service.rs](../rust/yuna-transport/src/osu_service.rs), [osu_queue.rs](../rust/yuna-world/src/game_engine/osu_queue.rs), [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs), [lib.rs](../rust/yuna-transport/src/lib.rs))**:

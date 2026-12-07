@@ -1,4 +1,15 @@
-# Current Task — osu! Beatmap Auto-Download (.osz), Safe Extraction & In-Game `osu!lazer` Import — COMPLETE & VERIFIED (2026-12-08 01:25)
+# Current Task — Mood & Queue-Aware osu! Song Duration Filter — COMPLETE & VERIFIED (2026-12-08 02:00)
+
+- **Queue-First & Live Mood/PAD Song Filter ([osu_queue.rs](../rust/yuna-world/src/game_engine/osu_queue.rs), [osu_library.rs](../rust/yuna-world/src/game_engine/osu_library.rs), [mind_routes.rs](../rust/yuna-transport/src/mind_routes.rs), [brain_runtime.rs](../rust/yuna-transport/src/brain_runtime.rs), [osu_service.rs](../rust/yuna-transport/src/osu_service.rs), [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs), [lib.rs](../rust/yuna-transport/src/lib.rs))**:
+  - Songs `<= 5:00` auto-accept; songs `>= 6:00` check viewer queue backlog first (`>= 3` pending declines politely with `queue_too_busy_for_long_song`), then weigh live `MindHub` Mood + PAD/Drives (`willingness_score`) to accept (`AcceptedAfterConsideration`), hesitate (`PendingReview` -> **`Duyệt Chơi`** / **`Từ Chối`**), or decline (`Declined`, with `force_accept` host override).
+  - Added 5th built-in marathon test map `Endless Odyssey Marathon` (`6:30` / `390_000ms`), `POST /api/game/osu/queue/{id}/approve`, and `MindHub::set_mood_preset` synced from `POST /api/brain/mood`.
+- **Web Studio UI ([OsuGameDeckView.tsx](../web-studio/src/views/OsuGameDeckView.tsx), [client.ts](../web-studio/src/api/client.ts), [yuna.ts](../web-studio/src/types/yuna.ts))**:
+  - Added **Bộ lọc bài dài theo Mood Yuna** strip (`6` mood pills + `Pin xã giao %` + `Lọc theo Mood` toggle), polite decline alert with **`Vẫn thêm (Host duyệt)`**, and **`Yuna đang đắn đo`** review rows with **`Duyệt Chơi`**.
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace --quiet` (`219` passed, `0` failed, `5` ignored; including `osu_mood_and_queue_duration_filter_governs_long_songs` in `hybrid_brain.rs`), `pnpm --dir D:\YUNA\web-studio test` (`23/23`), `vite build` clean, release `yuna-transport.exe` + headless Chrome Playwright E2E ([studio_osu_mood_filter.png](../web-studio/screenshots/studio_osu_mood_filter.png), `0` console/page errors, `0` OS input).
+
+---
+
+# Previous Task — osu! Beatmap Auto-Download (.osz), Safe Extraction & In-Game `osu!lazer` Import — COMPLETE & VERIFIED (2026-12-08 01:25)
 
 - **Download, Zip-Slip Verification, Extraction & `osu!lazer` Import ([osu_service.rs](../rust/yuna-transport/src/osu_service.rs), [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs), [tool_router.rs](../rust/yuna-agent/src/tool_router.rs))**:
   - Added `POST /api/game/osu/beatmap/download`, `POST /api/game/osu/open-in-game`, `osu.download_song` `[YUNA_ACTION]`, and `auto_download_enabled` viewer chat auto-download (`curl.exe` + `tar.exe` Zip-Slip check + `.osz` extraction + `osu!lazer` IPC `<file>.osz` / `osu://s/<set_id>` with strict `headless_dry_run` safety gate).

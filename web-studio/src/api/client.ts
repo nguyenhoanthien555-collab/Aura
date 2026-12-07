@@ -30,6 +30,7 @@ import type {
   OsuStatusResponse,
   ReadyResponse,
   RuntimeResponse,
+  SongFilterDecision,
   StageLaunchRequest,
   StageWindowStatus,
   TemporalGraphResponse,
@@ -134,6 +135,17 @@ async function requestJson<T>(
 export const yunaApi = {
   getMindState(token?: string): Promise<MindSnapshotPayload> {
     return requestJson('/api/brain/mind-state', { method: 'GET' }, token);
+  },
+
+  setBrainMood(
+    mood: string,
+    token?: string,
+  ): Promise<{ mood: string; previous?: string; changed?: boolean }> {
+    return requestJson(
+      '/api/brain/mood',
+      { method: 'POST', body: JSON.stringify({ mood }) },
+      token,
+    );
   },
 
   triggerMindTick(body: MindTickRequest, token?: string): Promise<MindTickResponse> {
@@ -397,12 +409,32 @@ export const yunaApi = {
       query: string;
       from_chat?: boolean;
       include_online?: boolean;
+      force_accept?: boolean;
     },
     token?: string,
-  ): Promise<{ ok: boolean; ignored?: boolean; item: OsuSongRequestItem | null }> {
+  ): Promise<{
+    ok: boolean;
+    ignored?: boolean;
+    declined?: boolean;
+    query?: string;
+    matched?: OsuCatalogEntry | null;
+    item: OsuSongRequestItem | null;
+    decision?: SongFilterDecision | null;
+  }> {
     return requestJson(
       '/api/game/osu/queue/request',
       { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  approveOsuQueueItem(
+    id: string,
+    token?: string,
+  ): Promise<{ ok: boolean; id: string; item?: OsuSongRequestItem }> {
+    return requestJson(
+      `/api/game/osu/queue/${encodeURIComponent(id)}/approve`,
+      { method: 'POST' },
       token,
     );
   },
@@ -490,7 +522,12 @@ export const yunaApi = {
     username: string,
     message: string,
     token?: string,
-  ): Promise<{ outcome: unknown; song_request: OsuSongRequestItem | null }> {
+  ): Promise<{
+    outcome: unknown;
+    song_request: OsuSongRequestItem | null;
+    song_filter_decision?: SongFilterDecision | null;
+    song_request_declined?: boolean;
+  }> {
     return requestJson(
       '/api/stream/chat/ingest',
       {
