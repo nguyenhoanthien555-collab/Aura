@@ -19,8 +19,9 @@ use crate::{
     Transport,
     local_inference::{LocalLlmError, LocalLlmState, LocalLlmStatus},
     osu_service::{
-        OsuActivateRequest, OsuAutoPickRequest, OsuLibraryScanRequest, OsuLoadBeatmapRequest,
-        OsuPlayRequest, OsuQueueRequestBody, OsuSimulateRequest,
+        OsuActivateRequest, OsuAutoPickRequest, OsuDownloadRequest, OsuLibraryScanRequest,
+        OsuLoadBeatmapRequest, OsuOpenInGameRequest, OsuPlayRequest, OsuQueueRequestBody,
+        OsuSimulateRequest,
     },
     stage_window::StageLaunchRequest,
     unauthorized,
@@ -781,6 +782,54 @@ pub(crate) async fn post_osu_play(
             }))
             .into_response()
         }
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_download_beatmap(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<OsuDownloadRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    match state.osu_service.download_beatmap(&body).await {
+        Ok(outcome) => Json(json!({
+            "ok": true,
+            "beatmapset_id": outcome.beatmapset_id,
+            "osz_path": outcome.osz_path,
+            "extract_dir": outcome.extract_dir,
+            "extracted_maps": outcome.extracted_maps,
+            "in_game_import": outcome.in_game_import,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_osu_open_in_game(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<OsuOpenInGameRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    match state.osu_service.open_in_game(&body).await {
+        Ok(import_status) => Json(json!({
+            "ok": true,
+            "in_game_import": import_status,
+        }))
+        .into_response(),
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "ok": false, "error": err })),

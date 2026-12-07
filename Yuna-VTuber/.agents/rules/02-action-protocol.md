@@ -15,6 +15,7 @@ trigger: always_on
    - `osu.status`: `{}` (request current `osu!` state from host)
    - `osu.search_song`: `{"query":"song name"}` (search local/online `osu!` beatmap library cleanly)
    - `osu.auto_pick`: `{"mood":"energetic|chill|focused"}` (let Yuna auto-pick a fresh `osu!` song into the queue)
+   - `osu.download_song`: `{"query":"song name"}` or `{"beatmapset_id":12345}` (download `.osz` beatmap and import into `osu!lazer`)
    - `voice.stop`: `{}` (stop current TTS playback immediately)
 4. **Formatting Rules**:
    - Keep spoken text clean; never mention `[YUNA_ACTION]` or JSON in dialogue.

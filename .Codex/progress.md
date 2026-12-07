@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-08 01:25 — osu! Beatmap Auto-Download (.osz), Safe Extraction & In-Game `osu!lazer` Import
+
+- **Rust Download, Extraction & In-Game Import Pipeline ([osu_service.rs](../rust/yuna-transport/src/osu_service.rs), [osu_queue.rs](../rust/yuna-world/src/game_engine/osu_queue.rs), [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs), [lib.rs](../rust/yuna-transport/src/lib.rs))**:
+  - Implemented `POST /api/game/osu/beatmap/download` (`curl.exe` download with `catboy.best` + `api.nerinyan.moe` fallback, `PK\x03\x04` ZIP verification, `tar.exe -tf` Zip-Slip rejection, `tar.exe -xf` extraction into `data/osu_songs/set_<id>`, automatic `OsuLibraryIndex` indexing, and `OsuSongQueue::update_matched_for_set` queue update).
+  - Implemented `POST /api/game/osu/open-in-game` & `perform_in_game_import`: spawns `C:\Users\Hoan Thien\AppData\Local\osulazer\current\osu!.exe` with `<file>.osz` (IPC import) or `osu://s/<set_id>` (in-game overlay) in `Live` mode, while strictly enforcing `"headless_dry_run"` in `Headless` mode (`0` live `osu!.exe` spawns).
+  - Added `auto_download_enabled` so TikTok viewer chat requests for missing songs auto-download `.osz` beatmaps; registered `osu.download_song` (`ToolRisk::Sensitive`) in [tool_router.rs](../rust/yuna-agent/src/tool_router.rs), [02-action-protocol.md](../Yuna-VTuber/.agents/rules/02-action-protocol.md), and [conversation_manager.rs](../rust/yuna-transport/src/conversation_manager.rs).
+- **Web Studio UI ([OsuGameDeckView.tsx](../web-studio/src/views/OsuGameDeckView.tsx), [client.ts](../web-studio/src/api/client.ts), [yuna.ts](../web-studio/src/types/yuna.ts), [client.test.ts](../web-studio/src/api/client.test.ts))**:
+  - Added **`Tải & Nạp Game`**, **`Mở trong osu!`** (`osu://s/<id>`), per-request **`Tải & Nạp`**, and the **`Tự tải beatmap mới`** toggle.
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace --quiet` (`217` passed, `0` failed, `5` ignored; including mock-mirror test `osu_mirror_search_download_osz_extract_and_headless_play`), `pnpm --dir D:\YUNA\web-studio test` (`22/22` passed), `tsc -b && vite build` clean, release `yuna-transport.exe` + local mock-mirror Playwright E2E ([studio_osu_download_import.png](../web-studio/screenshots/studio_osu_download_import.png), `0` console errors, `0` external internet, `0` OS input).
+
 ## 2026-12-07 17:26 — osu! Song Search, Viewer Request Queue & Redesigned Streamer Studio
 
 - **Beatmap Catalog, Local Scanner & Viewer Request Queue (`rust/yuna-world/src/game_engine/`)**:

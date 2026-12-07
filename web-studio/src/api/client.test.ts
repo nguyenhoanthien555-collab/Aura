@@ -417,4 +417,59 @@ describe('YUNA Web Studio API client', () => {
     expect(played.played_entry.title).toBe('Sakura Stream Warmup');
     expect(fetchMock).toHaveBeenCalledTimes(5);
   });
+
+  it('downloads .osz beatmap and triggers in-game import / overlay endpoints', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            beatmapset_id: 777001,
+            osz_path: 'data/osu_downloads/777001.osz',
+            extract_dir: 'data/osu_songs/set_777001',
+            extracted_maps: [],
+            in_game_import: {
+              attempted: false,
+              imported: false,
+              status: 'headless_dry_run',
+              osu_exe: 'C:/Users/Hoan Thien/AppData/Local/osulazer/current/osu!.exe',
+              osz_path: 'data/osu_downloads/777001.osz',
+              deep_link: 'osu://s/777001',
+              command_preview: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            in_game_import: {
+              attempted: false,
+              imported: false,
+              status: 'headless_dry_run',
+              osu_exe: null,
+              osz_path: null,
+              deep_link: 'osu://s/777001',
+              command_preview: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const dl = await yunaApi.downloadOsuBeatmap(
+      { beatmapset_id: 777001, import_to_game: true },
+      'osu-tok',
+    );
+    expect(dl.beatmapset_id).toBe(777001);
+    expect(dl.in_game_import.status).toBe('headless_dry_run');
+
+    const opened = await yunaApi.openOsuInGame({ beatmapset_id: 777001, overlay: true }, 'osu-tok');
+    expect(opened.in_game_import.deep_link).toBe('osu://s/777001');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

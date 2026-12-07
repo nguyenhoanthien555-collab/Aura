@@ -581,6 +581,14 @@ impl Transport {
             )
             .route("/api/game/osu/play", post(hybrid_routes::post_osu_play))
             .route(
+                "/api/game/osu/beatmap/download",
+                post(hybrid_routes::post_osu_download_beatmap),
+            )
+            .route(
+                "/api/game/osu/open-in-game",
+                post(hybrid_routes::post_osu_open_in_game),
+            )
+            .route(
                 "/api/voice/barge-in",
                 post(hybrid_routes::post_voice_barge_in),
             )

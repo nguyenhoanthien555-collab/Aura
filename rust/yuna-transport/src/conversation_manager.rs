@@ -28,7 +28,9 @@ use yuna_world::{
 };
 
 use crate::{
-    acp_provider::AgyAcpProvider, osu_service::OsuSessionService, sanitize_vietnamese_reply,
+    acp_provider::AgyAcpProvider,
+    osu_service::{OsuDownloadRequest, OsuSessionService},
+    sanitize_vietnamese_reply,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -313,6 +315,36 @@ impl ConversationManager {
                     let lib = yuna_world::game_engine::osu_library::OsuLibraryIndex::new_with_builtins();
                     let picked = lib.auto_pick(&[], mood);
                     (true, json!({ "picked": picked }))
+                }
+            }
+            "osu.download_song" => {
+                let beatmapset_id = intent
+                    .args
+                    .get("beatmapset_id")
+                    .and_then(Value::as_u64);
+                let query = intent
+                    .args
+                    .get("query")
+                    .or_else(|| intent.args.get("q"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(svc) = &self.osu_service {
+                    let req = OsuDownloadRequest {
+                        beatmapset_id,
+                        query,
+                        request_id: None,
+                        import_to_game: Some(true),
+                        in_game_overlay_only: Some(false),
+                    };
+                    match svc.download_beatmap(&req).await {
+                        Ok(outcome) => (true, serde_json::to_value(outcome).unwrap_or(Value::Null)),
+                        Err(err) => (false, json!({ "error": err })),
+                    }
+                } else {
+                    (
+                        false,
+                        json!({ "error": "osu download service is not attached" }),
+                    )
                 }
             }
             // `osu.arm` and `osu.tap` must never auto-execute from assistant tags.

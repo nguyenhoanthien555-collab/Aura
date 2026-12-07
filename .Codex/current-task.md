@@ -1,4 +1,14 @@
-# Current Task — osu! Song Search, Viewer Request Queue & Redesigned Streamer Studio — COMPLETE & VERIFIED (2026-12-07 17:26)
+# Current Task — osu! Beatmap Auto-Download (.osz), Safe Extraction & In-Game `osu!lazer` Import — COMPLETE & VERIFIED (2026-12-08 01:25)
+
+- **Download, Zip-Slip Verification, Extraction & `osu!lazer` Import ([osu_service.rs](../rust/yuna-transport/src/osu_service.rs), [hybrid_routes.rs](../rust/yuna-transport/src/hybrid_routes.rs), [tool_router.rs](../rust/yuna-agent/src/tool_router.rs))**:
+  - Added `POST /api/game/osu/beatmap/download`, `POST /api/game/osu/open-in-game`, `osu.download_song` `[YUNA_ACTION]`, and `auto_download_enabled` viewer chat auto-download (`curl.exe` + `tar.exe` Zip-Slip check + `.osz` extraction + `osu!lazer` IPC `<file>.osz` / `osu://s/<set_id>` with strict `headless_dry_run` safety gate).
+- **Web Studio UI ([OsuGameDeckView.tsx](../web-studio/src/views/OsuGameDeckView.tsx), [client.ts](../web-studio/src/api/client.ts), [yuna.ts](../web-studio/src/types/yuna.ts))**:
+  - Added **`Tải & Nạp Game`**, **`Mở trong osu!`**, **`Tải & Nạp`** in queue, and **`Tự tải beatmap mới`**.
+- **Verified**: `cargo clippy` (`0` warnings), `cargo test --workspace` (`217` passed, `0` failed, `5` ignored), `web-studio` (`22/22` Vitest + `vite build`), release `yuna-transport.exe` + local mock-mirror Playwright E2E ([studio_osu_download_import.png](../web-studio/screenshots/studio_osu_download_import.png), `100.0%` headless play on downloaded `"Idol"`, `0` errors).
+
+---
+
+# Previous Task — osu! Song Search, Viewer Request Queue & Redesigned Streamer Studio — COMPLETE & VERIFIED (2026-12-07 17:26)
 
 - **Self-Search, Library Scanner & Viewer Queue ([osu_library.rs](../rust/yuna-world/src/game_engine/osu_library.rs), [osu_queue.rs](../rust/yuna-world/src/game_engine/osu_queue.rs), [osu_service.rs](../rust/yuna-transport/src/osu_service.rs))**:
   - Indexed `4` built-in practice beatmaps + recursive `.osu` & extensionless `osu!lazer` file scanner + optional `catboy.best` online mirror search + mood-aware `auto_pick`.

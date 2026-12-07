@@ -1157,3 +1157,170 @@ async fn osu_song_search_viewer_chat_queue_and_one_click_headless_play() {
     acp.shutdown().await.expect("shutdown acp");
     memory.close().await;
 }
+
+#[tokio::test]
+async fn osu_mirror_search_download_osz_extract_and_headless_play() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    // 1. Build a real ZIP `.osz` archive in TempDir via Windows/Unix `tar`.
+    let src_dir = dir.path().join("osz_src");
+    fs::create_dir_all(&src_dir).expect("src_dir");
+    let idol_osu = yuna_world::game_engine::osu_beatmap::SAMPLE_DEMO_OSU_V14
+        .replace("Title:Rhythm Calibration", "Title:Idol")
+        .replace("Artist:Yuna Demo", "Artist:YOASOBI")
+        .replace("Version:Headless Test", "Version:Oshi No Ko");
+    fs::write(src_dir.join("yoasobi_idol.osu"), idol_osu).expect("write idol.osu");
+    let mock_osz = dir.path().join("777001.osz");
+    let tar_bin = if cfg!(windows) { "tar.exe" } else { "tar" };
+    let tar_out = std::process::Command::new(tar_bin)
+        .args([
+            "--format=zip",
+            "-c",
+            "-f",
+            &mock_osz.to_string_lossy(),
+            "-C",
+            &src_dir.to_string_lossy(),
+            "yoasobi_idol.osu",
+        ])
+        .output()
+        .expect("run tar to create mock .osz");
+    assert!(
+        tar_out.status.success(),
+        "tar create .osz failed: {}",
+        String::from_utf8_lossy(&tar_out.stderr)
+    );
+    let osz_bytes = fs::read(&mock_osz).expect("read mock .osz bytes");
+
+    // 2. Start an isolated local mock mirror on 127.0.0.1:0 (zero real internet).
+    let osz_bytes_clone = osz_bytes.clone();
+    let mirror_app = Router::new()
+        .route(
+            "/api/v2/search",
+            axum::routing::get(|| async {
+                axum::Json(json!([
+                    {
+                        "id": 777001,
+                        "artist": "YOASOBI",
+                        "title": "Idol",
+                        "creator": "MockMapper",
+                        "beatmaps": [
+                            {
+                                "mode_int": 0,
+                                "version": "Oshi No Ko",
+                                "cs": 4.0,
+                                "ar": 9.0,
+                                "accuracy": 7.0,
+                                "drain": 5.0,
+                                "total_length": 180,
+                                "difficulty_rating": 4.8
+                            }
+                        ]
+                    }
+                ]))
+            }),
+        )
+        .route(
+            "/d/777001",
+            axum::routing::get(move || {
+                let payload = osz_bytes_clone.clone();
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, "application/x-osu-beatmap-archive")],
+                        payload,
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local mock mirror");
+    let mirror_addr = listener.local_addr().expect("mirror addr");
+    let mirror_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mirror_app).await;
+    });
+    let mirror_url = format!("http://{mirror_addr}");
+
+    let (transport, acp, _cm, memory) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    let osu_data_dir = dir.path().join("osu_data");
+    transport
+        .osu_service()
+        .configure_for_test(mirror_url, osu_data_dir.clone())
+        .await;
+    let app = transport.router();
+
+    // 3. Online search via local mock mirror returns YOASOBI - Idol.
+    let (status, search_resp) = send_json(
+        &app,
+        Method::GET,
+        "/api/game/osu/songs/search?q=Idol&online=true",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let results = search_resp["results"].as_array().expect("results");
+    assert!(!results.is_empty());
+    assert_eq!(results[0]["title"], "Idol");
+    assert_eq!(results[0]["source"], "online_mirror");
+    assert_eq!(results[0]["beatmapset_id"], 777001);
+
+    // 4. Download .osz, extract cleanly, index locally, and dry-run in-game import in Headless mode.
+    let (status, dl_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/beatmap/download",
+        Some("hybrid-secret"),
+        Some(json!({
+            "beatmapset_id": 777001,
+            "import_to_game": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "download failed: {dl_resp}");
+    assert_eq!(dl_resp["beatmapset_id"], 777001);
+    assert!(Path::new(dl_resp["osz_path"].as_str().expect("osz_path")).is_file());
+    let extracted = dl_resp["extracted_maps"].as_array().expect("extracted_maps");
+    assert_eq!(extracted.len(), 1);
+    assert_eq!(extracted[0]["title"], "Idol");
+    assert_eq!(extracted[0]["source"], "local_file");
+    assert_eq!(dl_resp["in_game_import"]["status"], "headless_dry_run");
+    assert_eq!(dl_resp["in_game_import"]["deep_link"], "osu://s/777001");
+
+    // 5. Open-in-game endpoint also refuses to spawn osu!.exe during headless mode.
+    let (status, open_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/open-in-game",
+        Some("hybrid-secret"),
+        Some(json!({ "beatmapset_id": 777001, "overlay": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(open_resp["in_game_import"]["status"], "headless_dry_run");
+    assert_eq!(open_resp["in_game_import"]["imported"], false);
+
+    // 6. Extracted beatmap plays immediately in Headless runner with 100.0% accuracy.
+    let idol_id = extracted[0]["id"].as_str().expect("extracted song id");
+    let (status, play_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/play",
+        Some("hybrid-secret"),
+        Some(json!({ "song_id": idol_id, "mode": "headless" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(play_resp["played_entry"]["title"], "Idol");
+    assert_eq!(play_resp["report"]["completed"], true);
+    assert!(play_resp["report"]["accuracy_pct"].as_f64().unwrap_or(0.0) >= 99.0);
+    assert_eq!(play_resp["report"]["safety_audit"]["zero_real_os_input"], true);
+
+    mirror_task.abort();
+    acp.shutdown().await.expect("shutdown acp");
+    memory.close().await;
+}

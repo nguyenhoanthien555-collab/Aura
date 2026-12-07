@@ -258,6 +258,25 @@ impl OsuSongQueue {
         self.items.len() != before
     }
 
+    pub fn update_matched_for_set(
+        &mut self,
+        request_id: Option<&str>,
+        beatmapset_id: u64,
+        entry: &OsuCatalogEntry,
+    ) {
+        for item in &mut self.items {
+            let matches_id = request_id.is_some_and(|rid| item.id == rid);
+            let matches_set = item
+                .matched
+                .as_ref()
+                .and_then(|m| m.beatmapset_id)
+                .is_some_and(|sid| sid == beatmapset_id);
+            if matches_id || matches_set {
+                item.matched = Some(entry.clone());
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
     }

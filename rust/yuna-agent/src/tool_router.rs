@@ -177,7 +177,7 @@ pub fn classify_action(action_type: &str) -> ActionClassification {
             risk: ToolRisk::Safe,
             side_effect: SideEffect::ReadOnly,
         },
-        "memory.remember" => ActionClassification {
+        "memory.remember" | "osu.download_song" => ActionClassification {
             registered: true,
             risk: ToolRisk::Sensitive,
             side_effect: SideEffect::Mutating,
@@ -205,6 +205,7 @@ pub fn default_yuna_action_allowlist() -> BTreeSet<String> {
         "osu.status",
         "osu.search_song",
         "osu.auto_pick",
+        "osu.download_song",
         "memory.remember",
         "osu.arm",
         "osu.tap",

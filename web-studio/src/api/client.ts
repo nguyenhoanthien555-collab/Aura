@@ -18,7 +18,11 @@ import type {
   OsuActivateRequest,
   OsuBeatmapSummary,
   OsuCatalogEntry,
+  OsuDownloadRequest,
+  OsuDownloadResponse,
+  OsuInGameImportStatus,
   OsuLoadBeatmapRequest,
+  OsuOpenInGameRequest,
   OsuPlayRequest,
   OsuSimulateRequest,
   OsuSimulationReport,
@@ -455,6 +459,28 @@ export const yunaApi = {
   }> {
     return requestJson(
       '/api/game/osu/play',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  downloadOsuBeatmap(
+    payload: OsuDownloadRequest,
+    token?: string,
+  ): Promise<OsuDownloadResponse> {
+    return requestJson(
+      '/api/game/osu/beatmap/download',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  openOsuInGame(
+    payload: OsuOpenInGameRequest,
+    token?: string,
+  ): Promise<{ ok: boolean; in_game_import: OsuInGameImportStatus }> {
+    return requestJson(
+      '/api/game/osu/open-in-game',
       { method: 'POST', body: JSON.stringify(payload) },
       token,
     );

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Download,
+  ExternalLink,
   FolderSearch,
   ListMusic,
   MessageCircle,
@@ -56,6 +58,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
   const [guestConfirmed, setGuestConfirmed] = useState(false);
   const [viewerReqEnabled, setViewerReqEnabled] = useState(true);
   const [autoPickEnabled, setAutoPickEnabled] = useState(true);
+  const [autoDownloadEnabled, setAutoDownloadEnabled] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [includeOnline, setIncludeOnline] = useState(false);
@@ -88,6 +91,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         setGuestConfirmed(st.guest_offline_confirmed);
         setViewerReqEnabled(st.viewer_requests_enabled);
         setAutoPickEnabled(st.auto_pick_enabled);
+        setAutoDownloadEnabled(st.auto_download_enabled);
         if (st.last_simulation) {
           setReport(st.last_simulation);
         }
@@ -115,6 +119,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           guest_offline_confirmed: guestConfirmed,
           viewer_requests_enabled: viewerReqEnabled,
           auto_pick_enabled: autoPickEnabled,
+          auto_download_enabled: autoDownloadEnabled,
         },
         token,
       );
@@ -160,11 +165,88 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           guest_offline_confirmed: guestConfirmed,
           viewer_requests_enabled: checked,
           auto_pick_enabled: autoPickEnabled,
+          auto_download_enabled: autoDownloadEnabled,
         },
         token,
       )
       .catch(() => null);
     await refreshAll();
+  };
+
+  const handleToggleAutoDownload = async (checked: boolean) => {
+    setAutoDownloadEnabled(checked);
+    await yunaApi
+      .activateOsuMode(
+        {
+          active: status?.game_mode_active ?? false,
+          mode: selectedMode,
+          guest_offline_confirmed: guestConfirmed,
+          viewer_requests_enabled: viewerReqEnabled,
+          auto_pick_enabled: autoPickEnabled,
+          auto_download_enabled: checked,
+        },
+        token,
+      )
+      .catch(() => null);
+    await refreshAll();
+  };
+
+  const handleDownloadAndImport = async (opts: {
+    beatmapsetId?: number;
+    query?: string;
+    requestId?: string;
+  }) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.downloadOsuBeatmap(
+        {
+          beatmapset_id: opts.beatmapsetId,
+          query: opts.query,
+          request_id: opts.requestId,
+          import_to_game: true,
+        },
+        token,
+      );
+      const firstTitle = res.extracted_maps[0]?.title ?? `set ${res.beatmapset_id}`;
+      const importLabel =
+        res.in_game_import.status === 'imported_in_game'
+          ? 'Đã nạp vào osu!lazer'
+          : res.in_game_import.status === 'headless_dry_run'
+            ? 'Headless Dry-Run (không mở osu!.exe)'
+            : res.in_game_import.status;
+      setNotice({
+        ok: true,
+        text: `Đã tải "${firstTitle}" (.osz, ${res.extracted_maps.length} map) · ${importLabel}.`,
+      });
+      await refreshAll(searchQuery, false);
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Tải beatmap thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenInGame = async (beatmapsetId: number) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.openOsuInGame({ beatmapset_id: beatmapsetId, overlay: true }, token);
+      setNotice({
+        ok: true,
+        text:
+          res.in_game_import.status === 'headless_dry_run'
+            ? `Headless Dry-Run: link ${res.in_game_import.deep_link ?? ''} sẵn sàng mở trong osu!lazer (Live Mode).`
+            : `Đã mở trang tải ${res.in_game_import.deep_link ?? ''} trong osu!lazer.`,
+      });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Không mở được trong osu!.' });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -497,31 +579,61 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            style={{ padding: '6px 10px', fontSize: 12 }}
-                            onClick={() => void handleEnqueueSong(song)}
-                            disabled={busy}
-                          >
-                            <Plus size={13} />
-                            Hàng Đợi
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            style={{ padding: '6px 11px', fontSize: 12 }}
-                            onClick={() => void handlePlay({ songId: song.id })}
-                            disabled={busy || song.source === 'online_mirror'}
-                            title={
-                              song.source === 'online_mirror'
-                                ? 'Cần tải file .osu về máy trước khi chạy headless'
-                                : 'Chạy bài này ở chế độ Headless'
-                            }
-                          >
-                            <Play size={12} />
-                            Chơi
-                          </button>
+                          {song.source === 'online_mirror' ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                style={{ padding: '6px 11px', fontSize: 12 }}
+                                onClick={() =>
+                                  void handleDownloadAndImport({
+                                    beatmapsetId: song.beatmapset_id ?? undefined,
+                                    query: song.title,
+                                  })
+                                }
+                                disabled={busy || !song.beatmapset_id}
+                              >
+                                <Download size={12} />
+                                Tải &amp; Nạp Game
+                              </button>
+                              {song.beatmapset_id && (
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  onClick={() => void handleOpenInGame(song.beatmapset_id!)}
+                                  disabled={busy}
+                                  title="Mở trang tải beatmap ngay bên trong osu!lazer"
+                                >
+                                  <ExternalLink size={12} />
+                                  Mở trong osu!
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                style={{ padding: '6px 10px', fontSize: 12 }}
+                                onClick={() => void handleEnqueueSong(song)}
+                                disabled={busy}
+                              >
+                                <Plus size={13} />
+                                Hàng Đợi
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                style={{ padding: '6px 11px', fontSize: 12 }}
+                                onClick={() => void handlePlay({ songId: song.id })}
+                                disabled={busy}
+                                title="Chạy bài này ở chế độ Headless"
+                              >
+                                <Play size={12} />
+                                Chơi
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -541,7 +653,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   Hàng Đợi Yêu Cầu Viewers ({status?.queue_pending ?? 0} đang chờ)
                 </h2>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <label className="stage-checkbox-pill">
                   <input
                     type="checkbox"
@@ -549,6 +661,17 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                     onChange={(e) => void handleToggleViewerReq(e.target.checked)}
                   />
                   <span>Tự nhận !req</span>
+                </label>
+                <label
+                  className="stage-checkbox-pill"
+                  title="Tự tải .osz từ mirror nếu bài viewer yêu cầu chưa có trong máy"
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoDownloadEnabled}
+                    onChange={(e) => void handleToggleAutoDownload(e.target.checked)}
+                  />
+                  <span>Tự tải beatmap mới</span>
                 </label>
                 <button
                   type="button"
@@ -630,12 +753,30 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                           {item.status === 'queued' && (
                             <>
+                              {(!item.matched || item.matched.source === 'online_mirror') && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: '5px 10px', fontSize: 11.5 }}
+                                  onClick={() =>
+                                    void handleDownloadAndImport({
+                                      beatmapsetId: item.matched?.beatmapset_id ?? undefined,
+                                      query: item.raw_query,
+                                      requestId: item.id,
+                                    })
+                                  }
+                                  disabled={busy}
+                                >
+                                  <Download size={11} />
+                                  Tải &amp; Nạp
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="btn-primary"
                                 style={{ padding: '5px 10px', fontSize: 11.5 }}
                                 onClick={() => void handlePlay({ requestId: item.id })}
-                                disabled={busy}
+                                disabled={busy || !item.matched || item.matched.source === 'online_mirror'}
                               >
                                 <Play size={11} />
                                 Chơi

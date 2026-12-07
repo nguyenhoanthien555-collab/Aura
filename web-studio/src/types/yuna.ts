@@ -497,6 +497,10 @@ export interface OsuStatusResponse {
   guest_offline_confirmed: boolean;
   viewer_requests_enabled: boolean;
   auto_pick_enabled: boolean;
+  auto_download_enabled: boolean;
+  downloaded_count: number;
+  downloads_dir?: string;
+  osu_lazer_import_ready?: boolean;
   library_count: number;
   scanned_dirs: string[];
   queue_pending: number;
@@ -513,6 +517,40 @@ export interface OsuActivateRequest {
   guest_offline_confirmed?: boolean;
   viewer_requests_enabled?: boolean;
   auto_pick_enabled?: boolean;
+  auto_download_enabled?: boolean;
+}
+
+export interface OsuInGameImportStatus {
+  attempted: boolean;
+  imported: boolean;
+  status: string;
+  osu_exe: string | null;
+  osz_path: string | null;
+  deep_link: string | null;
+  command_preview: string | null;
+}
+
+export interface OsuDownloadRequest {
+  beatmapset_id?: number;
+  query?: string;
+  request_id?: string;
+  import_to_game?: boolean;
+  in_game_overlay_only?: boolean;
+}
+
+export interface OsuDownloadResponse {
+  ok: boolean;
+  beatmapset_id: number;
+  osz_path: string;
+  extract_dir: string;
+  extracted_maps: OsuCatalogEntry[];
+  in_game_import: OsuInGameImportStatus;
+}
+
+export interface OsuOpenInGameRequest {
+  beatmapset_id?: number;
+  osz_path?: string;
+  overlay?: boolean;
 }
 
 export interface OsuPlayRequest {

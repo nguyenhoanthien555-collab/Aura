@@ -1,3 +1,7 @@
+## 2026-12-08 01:25 — osu! Beatmap Auto-Download (.osz), Extraction & `osu!lazer` In-Game Import
+
+- **`.osz` Download & `osu!lazer` IPC Import (`yuna-transport`, `yuna-world`, `yuna-agent`, `web-studio`)**: Added `POST /api/game/osu/beatmap/download`, `POST /api/game/osu/open-in-game`, safe `osu.download_song` action, Zip-Slip verified `tar.exe` extraction into `data/osu_songs/set_<id>`, automatic viewer `auto_download_enabled`, `osu!lazer` `.osz` / `osu://s/<id>` launch in Live mode (`headless_dry_run` in Headless mode), and Studio controls (`Tải & Nạp Game`, `Mở trong osu!`, `Tự tải beatmap mới`), verified via `217` Rust tests (`0` Clippy warnings), `22/22` Vitest, and mock-mirror Playwright E2E (`studio_osu_download_import.png`).
+
 ## 2026-12-07 17:26 — osu! Song Search, Viewer Request Queue & Redesigned Streamer Studio
 
 - **Song Search, Viewer Queue & Redesigned Studio (`yuna-world`, `yuna-agent`, `yuna-transport`, `web-studio`)**: Added `osu_library.rs` (4 built-in maps, recursive `.osu`/lazer scanner, fuzzy search, `auto_pick`), `osu_queue.rs` (TikTok `!req`/`!play`/`chơi bài` parser + bounded queue), safe `[YUNA_ACTION]` `osu.search_song`/`osu.auto_pick`, `9` `/api/game/osu/*` endpoints + auto chat-to-queue capture in `mind_routes.rs`, and redesigned PRISMA Studio (`Live Studio` 3-step launch bar + dedicated `osu! & Chọn Bài` deck), verified via `216` Rust tests (`0` Clippy warnings), `21/21` Vitest, and headless Playwright screenshots (`studio_redesign_live.png`, `studio_redesign_osu_deck.png`).
