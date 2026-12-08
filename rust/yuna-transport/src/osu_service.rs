@@ -217,6 +217,7 @@ struct OsuServiceInner {
     live_playing: bool,
     f9_soft_stopped: bool,
     last_outro_message: Option<String>,
+    last_error: Option<String>,
     live_stop_flag: Arc<AtomicBool>,
     live_kill_switch: OsuKillSwitch,
     auto_play_generation: u64,
@@ -259,6 +260,14 @@ impl Default for OsuServiceInner {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("data"));
+        let mut library = OsuLibraryIndex::new_with_builtins();
+        let mut scanned_dirs = Vec::new();
+        if env::var_os("YUNA_STUDIO_DIR").is_some()
+            && let Some((cached_dirs, cached_entries)) = load_library_cache(&data_dir)
+        {
+            library.load_cached_entries(cached_entries);
+            scanned_dirs = cached_dirs;
+        }
         Self {
             mode: OsuSessionMode::Idle,
             play_mode: OsuPlayMode::Headless,
@@ -273,6 +282,7 @@ impl Default for OsuServiceInner {
             live_playing: false,
             f9_soft_stopped: false,
             last_outro_message: None,
+            last_error: None,
             live_stop_flag: Arc::new(AtomicBool::new(false)),
             live_kill_switch: OsuKillSwitch::new(),
             auto_play_generation: 0,
@@ -286,8 +296,8 @@ impl Default for OsuServiceInner {
             loaded_source: None,
             last_simulation: None,
             recent_brain_events: Vec::new(),
-            library: OsuLibraryIndex::new_with_builtins(),
-            scanned_dirs: Vec::new(),
+            library,
+            scanned_dirs,
             queue: OsuSongQueue::default(),
             filter_config: SongFilterConfig::default(),
         }
@@ -395,15 +405,37 @@ impl OsuSessionService {
         .await
         .map_err(|e| format!("library scan failed: {e}"))?;
 
-        let mut guard = self.inner.lock().await;
-        guard.library = updated_lib;
-        for label in &scanned_labels {
-            if !guard.scanned_dirs.contains(label) {
-                guard.scanned_dirs.push(label.clone());
+        let (indexed_total, all_scanned, cache_snapshot) = {
+            let mut guard = self.inner.lock().await;
+            guard.library = updated_lib;
+            for label in &scanned_labels {
+                if !guard.scanned_dirs.contains(label) {
+                    guard.scanned_dirs.push(label.clone());
+                }
             }
+            let local_entries: Vec<OsuCatalogEntry> = guard
+                .library
+                .entries()
+                .iter()
+                .filter(|e| e.source == OsuCatalogSource::LocalFile)
+                .cloned()
+                .collect();
+            (
+                guard.library.len(),
+                guard.scanned_dirs.clone(),
+                (extra_dir.is_none() && !local_entries.is_empty()).then_some((
+                    guard.data_dir.clone(),
+                    guard.scanned_dirs.clone(),
+                    local_entries,
+                )),
+            )
+        };
+        if let Some((dir, dirs, entries)) = cache_snapshot {
+            let _ = tokio::task::spawn_blocking(move || {
+                save_library_cache(&dir, &dirs, &entries);
+            })
+            .await;
         }
-        let indexed_total = guard.library.len();
-        let all_scanned = guard.scanned_dirs.clone();
         Ok(OsuScanOutcome {
             indexed_total,
             newly_added,
@@ -806,11 +838,28 @@ impl OsuSessionService {
         req: &OsuActivateRequest,
         mind: Option<Arc<MindHub>>,
     ) -> Result<Value, String> {
+        let should_auto_scan = {
+            let guard = self.inner.lock().await;
+            let target_mode = req.mode.unwrap_or(guard.play_mode);
+            let confirmed = req
+                .guest_offline_confirmed
+                .unwrap_or(guard.guest_offline_confirmed);
+            req.active
+                && target_mode == OsuPlayMode::Live
+                && confirmed
+                && !guard.library.has_local_entries()
+                && guard.scanned_dirs.is_empty()
+        };
+        if should_auto_scan {
+            let _ = self.scan_library(None).await;
+        }
+
         let mut spawn_f9_watcher: Option<(Arc<AtomicBool>, u64)> = None;
         let mut spawn_auto_play: Option<(Arc<AtomicBool>, u64, OsuPlayMode)> = None;
 
         let response = {
             let mut guard = self.inner.lock().await;
+            guard.last_error = None;
             if let Some(vr) = req.viewer_requests_enabled {
                 guard.viewer_requests_enabled = vr;
             }
@@ -1056,21 +1105,75 @@ impl OsuSessionService {
                     social_energy: Some(live_energy),
                     auto_focus_window: Some(loop_mode == OsuPlayMode::Live),
                     search_in_game: Some(loop_mode == OsuPlayMode::Live),
+                    start_delay_ms: if loop_mode == OsuPlayMode::Live {
+                        Some(2_500)
+                    } else {
+                        None
+                    },
                     ..OsuPlayRequest::default()
                 };
 
                 match svc.play_song(&play_req).await {
                     Ok(outcome) => {
-                        if stop_flag.load(Ordering::SeqCst)
-                            || outcome.report.outcome == OsuPlayOutcomeKind::Aborted
-                        {
+                        if stop_flag.load(Ordering::SeqCst) {
                             break;
                         }
-                    }
-                    Err(_) => {
+                        if outcome.report.outcome == OsuPlayOutcomeKind::Aborted {
+                            let reason = outcome.report.aborted_reason.as_deref().unwrap_or("");
+                            let hard_abort = reason == "emergency_stop_hotkey_triggered"
+                                || reason == "kill_switch_triggered"
+                                || reason == "stop_flag_triggered";
+                            if hard_abort || loop_mode == OsuPlayMode::Headless {
+                                let mut guard = inner_arc.lock().await;
+                                if guard.auto_play_generation == loop_gen {
+                                    guard.auto_play_enabled = false;
+                                }
+                                break;
+                            }
+                            {
+                                let mut guard = inner_arc.lock().await;
+                                guard.last_error = Some(
+                                    "Tạm dừng vì cửa sổ osu!lazer bị mất focus — sẽ tự tiếp tục sau 3s (bấm F9 để nghỉ game)."
+                                        .to_owned(),
+                                );
+                            }
+                            if !sleep_cancellable(
+                                Duration::from_millis(3_000),
+                                &stop_flag,
+                                &weak_inner,
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         let mut guard = inner_arc.lock().await;
-                        if guard.auto_play_generation == loop_gen {
-                            guard.auto_play_enabled = false;
+                        guard.last_error = None;
+                    }
+                    Err(err) => {
+                        let recoverable_focus = loop_mode == OsuPlayMode::Live
+                            && !stop_flag.load(Ordering::SeqCst)
+                            && (err.contains("minimized or not focused")
+                                || err.contains("osu! window not found"));
+                        {
+                            let mut guard = inner_arc.lock().await;
+                            guard.last_error = Some(err);
+                            if !recoverable_focus && guard.auto_play_generation == loop_gen {
+                                guard.auto_play_enabled = false;
+                            }
+                        }
+                        if recoverable_focus {
+                            if !sleep_cancellable(
+                                Duration::from_millis(3_000),
+                                &stop_flag,
+                                &weak_inner,
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            continue;
                         }
                         break;
                     }
@@ -1592,6 +1695,7 @@ impl OsuSessionService {
             "live_playing": guard.live_playing,
             "f9_soft_stopped": guard.f9_soft_stopped,
             "last_outro_message": guard.last_outro_message,
+            "last_error": guard.last_error,
             "tiktok_bridge": tiktok_bridge,
             "filter_config": guard.filter_config,
             "downloaded_count": guard.downloaded_sets.len(),
@@ -1605,6 +1709,41 @@ impl OsuSessionService {
             "last_simulation": guard.last_simulation,
             "recent_brain_events": guard.recent_brain_events,
         })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct OsuLibraryCacheFile {
+    scanned_dirs: Vec<String>,
+    entries: Vec<OsuCatalogEntry>,
+}
+
+fn library_cache_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("osu_library_cache.json")
+}
+
+fn load_library_cache(data_dir: &Path) -> Option<(Vec<String>, Vec<OsuCatalogEntry>)> {
+    let raw = fs::read_to_string(library_cache_path(data_dir)).ok()?;
+    let parsed: OsuLibraryCacheFile = serde_json::from_str(&raw).ok()?;
+    if parsed.entries.is_empty() {
+        return None;
+    }
+    Some((parsed.scanned_dirs, parsed.entries))
+}
+
+fn save_library_cache(data_dir: &Path, scanned_dirs: &[String], entries: &[OsuCatalogEntry]) {
+    let _ = fs::create_dir_all(data_dir);
+    let payload = OsuLibraryCacheFile {
+        scanned_dirs: scanned_dirs.to_vec(),
+        entries: entries.to_vec(),
+    };
+    if let Ok(json_bytes) = serde_json::to_vec(&payload) {
+        let tmp = data_dir.join("osu_library_cache.json.tmp");
+        let dest = library_cache_path(data_dir);
+        if fs::write(&tmp, json_bytes).is_ok() {
+            let _ = fs::rename(&tmp, &dest).or_else(|_| fs::copy(&tmp, &dest).map(|_| ()));
+            let _ = fs::remove_file(&tmp);
+        }
     }
 }
 

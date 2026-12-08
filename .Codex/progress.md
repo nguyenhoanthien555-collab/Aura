@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-08 18:45 — Real-Time Live osu!lazer Focus, Client-Rect, Instant 3,047-Map Cache & Resilient Auto-Play Fix
+
+- **Real-Time Live osu! Diagnosis & Fixes (`rust/yuna-world/`, `rust/yuna-transport/`, `web-studio/`)**:
+  - Diagnosed 5 live runtime blockers from running `http://127.0.0.1:8012/api/game/osu/status` (`library_count: 5` picking fake `builtin:midnight-jump`, DWM `GetWindowRect` `[-8,-8,1936,1048]` border offset, background `SetForegroundWindow` rejection, `start_delay_ms = 0` firing before `osu!lazer` loaded the map, and Auto-Play loop dying permanently on first `unfocus`).
+  - Fixed in [osu_library.rs](../rust/yuna-world/src/game_engine/osu_library.rs) (size pre-filter `80..=1_048_576`, `load_cached_entries`, `+2000` `LocalFile` priority), [osu_state.rs](../rust/yuna-world/src/game_engine/osu_state.rs) (`GetClientRect` + `ClientToScreen`, `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow` + `VK_MENU` fallback), [osu_actuator.rs](../rust/yuna-world/src/game_engine/osu_actuator.rs) (`Ctrl+A` → `Backspace` clear + `700ms` settle before `Enter`), [osu_player.rs](../rust/yuna-world/src/game_engine/osu_player.rs) (`10×120ms` focus wait + `2.4s` default map load delay), [osu_service.rs](../rust/yuna-transport/src/osu_service.rs) (`data/osu_library_cache.json` instant boot load, auto-scan on Live activation, `3s` unfocus pause/retry, `last_error`), and [OsuGameDeckView.tsx](../web-studio/src/views/OsuGameDeckView.tsx) / [yuna.ts](../web-studio/src/types/yuna.ts) (`3s` live status polling, `live_playing` & `last_error` banners, immediate Live Auto-Play activation on checkbox toggle).
+- **Verified**: `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --offline --workspace --quiet` (`229` passed, `0` failed, `5` ignored), `pnpm --dir D:\YUNA\web-studio test` (`25/25`), `tsc -b && vite build` clean, restarted release `yuna-transport.exe` on `:8012` confirming instant boot cache (`library_count: 3047`), and Playwright E2E ([studio_osu_live_ready_7_8_star.png](../web-studio/screenshots/studio_osu_live_ready_7_8_star.png), `0` console/page errors).
+
 ## 2026-12-08 03:20 — Live 7★–8★ Humanlike osu! Play, Mood Auto-Pick, F9 Graceful Outro & TikTok Live Chat Bridge
 
 - **7★–8★ Humanlike Skill Engine, Star Rating & Win32 Live Primitives (`rust/yuna-world/src/game_engine/`)**:

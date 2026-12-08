@@ -214,6 +214,16 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  useEffect(() => {
+    if (!status?.game_mode_active && !status?.live_playing && !status?.auto_play_enabled) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refreshAll();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [refreshAll, status?.auto_play_enabled, status?.game_mode_active, status?.live_playing]);
+
   const buildActivatePayload = (
     overrides?: Partial<{
       active: boolean;
@@ -324,15 +334,31 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
 
   const handleToggleAutoPlay = async (checked: boolean) => {
     setAutoPlayEnabled(checked);
-    await yunaApi
-      .activateOsuMode(buildActivatePayload({ auto_play_enabled: checked }), token)
-      .catch(() => null);
-    setNotice({
-      ok: true,
-      text: checked
-        ? 'Đã bật Auto-Play theo Mood (tự nối bài trong hàng chờ hoặc tự chọn bài phù hợp).'
-        : 'Đã tắt Auto-Play tự động.',
-    });
+    const shouldActivate =
+      checked && (selectedMode === 'headless' || (selectedMode === 'live' && guestConfirmed));
+    try {
+      await yunaApi.activateOsuMode(
+        buildActivatePayload({
+          active: shouldActivate ? true : status?.game_mode_active ?? false,
+          auto_play_enabled: checked,
+        }),
+        token,
+      );
+      setNotice({
+        ok: true,
+        text: checked
+          ? selectedMode === 'live'
+            ? 'Đã bật Auto-Play Live theo Mood — Yuna sẽ tự nạp thư viện, focus osu!lazer và bắt đầu chơi!'
+            : 'Đã bật Auto-Play theo Mood (tự nối bài trong hàng chờ hoặc tự chọn bài phù hợp).'
+          : 'Đã tắt Auto-Play tự động.',
+      });
+    } catch (err) {
+      setAutoPlayEnabled(!checked);
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể bật Auto-Play.',
+      });
+    }
     await refreshAll();
   };
 
@@ -930,6 +956,22 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 </span>
               </div>
               <span>&ldquo;{outroNotice.spoken}&rdquo;</span>
+            </div>
+          )}
+
+          {status?.live_playing && (
+            <div className="alert-inline mint" role="status">
+              <strong>Đang chơi Live trên osu!lazer:</strong>{' '}
+              {status.loaded_beatmap
+                ? `${status.loaded_beatmap.artist} - ${status.loaded_beatmap.title} [${status.loaded_beatmap.version}]`
+                : 'Đang nạp bài...'}
+              {' · '}Bấm <strong>F9</strong> bất kỳ lúc nào để nghỉ game mềm &amp; chào viewers.
+            </div>
+          )}
+
+          {status?.last_error && (
+            <div className="alert-inline" role="status">
+              {status.last_error}
             </div>
           )}
 

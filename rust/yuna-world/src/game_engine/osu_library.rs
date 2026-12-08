@@ -328,6 +328,22 @@ impl OsuLibraryIndex {
         true
     }
 
+    pub fn load_cached_entries(&mut self, entries: Vec<OsuCatalogEntry>) -> usize {
+        let mut added = 0usize;
+        for entry in entries {
+            if self.insert_entry(entry) {
+                added += 1;
+            }
+        }
+        added
+    }
+
+    pub fn has_local_entries(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.source == OsuCatalogSource::LocalFile)
+    }
+
     /// Recursively scans `dir` for `.osu` beatmaps (plus extensionless `osu!lazer`
     /// file store entries beginning with `osu file format v`). Never follows symlinks.
     pub fn scan_directory(&mut self, dir: &Path, max_files: usize) -> usize {
@@ -362,16 +378,19 @@ impl OsuLibraryIndex {
                     }
                     continue;
                 }
-                if !file_type.is_file() || !looks_like_osu_beatmap(&path) {
+                if !file_type.is_file() {
                     continue;
                 }
-                inspected += 1;
                 let Ok(meta) = fs::metadata(&path) else {
                     continue;
                 };
-                if meta.len() > 1_048_576 {
+                if meta.len() < 80 || meta.len() > 1_048_576 {
                     continue;
                 }
+                if !looks_like_osu_beatmap(&path) {
+                    continue;
+                }
+                inspected += 1;
                 let Ok(content) = fs::read_to_string(&path) else {
                     continue;
                 };
@@ -544,7 +563,7 @@ impl OsuLibraryIndex {
                 score += 1_000;
             }
             if entry.source == OsuCatalogSource::LocalFile {
-                score += 260;
+                score += 2_000;
             }
 
             let sr = entry.star_rating.unwrap_or(4.5);

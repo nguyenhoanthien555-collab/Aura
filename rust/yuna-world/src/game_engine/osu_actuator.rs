@@ -307,6 +307,10 @@ mod win32_mouse_and_hotkey {
     }
 
     pub fn send_unicode_search_and_enter(query: &str) -> io::Result<()> {
+        const VK_CONTROL: u16 = 0x11;
+        const VK_A: u16 = 0x41;
+        const VK_BACK: u16 = 0x08;
+
         let sanitized: String = query
             .trim()
             .chars()
@@ -315,6 +319,91 @@ mod win32_mouse_and_hotkey {
             .collect();
 
         if !sanitized.is_empty() {
+            // Clear any previous Song Select search text first (Ctrl+A, Backspace).
+            let clear_seq = [
+                Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_CONTROL,
+                            w_scan: 0,
+                            dw_flags: 0,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+                Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_A,
+                            w_scan: 0,
+                            dw_flags: 0,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+                Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_A,
+                            w_scan: 0,
+                            dw_flags: KEYEVENTF_KEYUP,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+                Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_CONTROL,
+                            w_scan: 0,
+                            dw_flags: KEYEVENTF_KEYUP,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+                Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_BACK,
+                            w_scan: 0,
+                            dw_flags: 0,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+                Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_BACK,
+                            w_scan: 0,
+                            dw_flags: KEYEVENTF_KEYUP,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                    },
+                },
+            ];
+            // SAFETY: `clear_seq` is stack-allocated with exact Win32 `INPUT` layout and size.
+            let _ = unsafe {
+                SendInput(
+                    clear_seq.len() as u32,
+                    clear_seq.as_ptr(),
+                    std::mem::size_of::<Input>() as i32,
+                )
+            };
+            std::thread::sleep(std::time::Duration::from_millis(120));
+
             let mut inputs: Vec<Input> = Vec::with_capacity(sanitized.len() * 2);
             for unit in sanitized.encode_utf16() {
                 inputs.push(Input {
@@ -353,7 +442,8 @@ mod win32_mouse_and_hotkey {
             if sent != inputs.len() as u32 {
                 return Err(io::Error::last_os_error());
             }
-            std::thread::sleep(std::time::Duration::from_millis(180));
+            // Allow osu!lazer beatmap carousel filter animation to settle before pressing Enter.
+            std::thread::sleep(std::time::Duration::from_millis(700));
         }
 
         let enter = [

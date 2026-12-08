@@ -663,7 +663,7 @@ pub fn run_live_playback(
 
     if (window.minimized || !window.focused) && cfg.auto_focus_window {
         let _ = Win32OsuWindowReader::restore_and_focus_window(window.hwnd);
-        for _ in 0..4 {
+        for _ in 0..10 {
             live_abort_signal_check(stop_flag, kill_switch)?;
             std::thread::sleep(Duration::from_millis(120));
             window = reader.query_window();
@@ -715,9 +715,21 @@ pub fn run_live_playback(
     let star_rating = beatmap_summary.star_rating;
     let skill_tier = cfg.profile.skill.tier;
 
-    if cfg.start_delay_ms > 0 {
+    let effective_start_delay_ms = if cfg.start_delay_ms > 0 {
+        cfg.start_delay_ms
+    } else if cfg
+        .search_and_enter_title
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
+        2_400
+    } else {
+        0
+    };
+
+    if effective_start_delay_ms > 0 {
         let delay_start = Instant::now();
-        while (delay_start.elapsed().as_millis() as u64) < cfg.start_delay_ms {
+        while (delay_start.elapsed().as_millis() as u64) < effective_start_delay_ms {
             if let Err(reason) =
                 live_guard_check(&reader, &mut guard, &mut actuator, stop_flag, kill_switch)
             {

@@ -565,6 +565,7 @@ export interface OsuStatusResponse {
   live_playing?: boolean;
   f9_soft_stopped?: boolean;
   last_outro_message?: string | null;
+  last_error?: string | null;
   tiktok_bridge?: TikTokBridgeStatus;
 }
 

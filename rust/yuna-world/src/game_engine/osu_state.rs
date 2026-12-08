@@ -105,6 +105,12 @@ impl Win32OsuWindowReader {
             bottom: i32,
         }
 
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+
         struct SearchState {
             fg_hwnd: isize,
             found: Option<OsuWindowState>,
@@ -123,6 +129,8 @@ impl Win32OsuWindowReader {
             fn GetWindowTextW(hwnd: isize, lpstring: *mut u16, nmaxcount: i32) -> i32;
             fn GetWindowThreadProcessId(hwnd: isize, lpdwprocessid: *mut u32) -> u32;
             fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+            fn GetClientRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+            fn ClientToScreen(hwnd: isize, lp_point: *mut Point) -> i32;
         }
 
         unsafe extern "system" fn enum_cb(hwnd: isize, l_param: isize) -> i32 {
@@ -157,22 +165,44 @@ impl Win32OsuWindowReader {
                     return 1;
                 }
                 let minimized = IsIconic(hwnd) != 0;
-                let mut rect = Rect {
+                let mut client_rect = Rect {
                     left: 0,
                     top: 0,
                     right: 0,
                     bottom: 0,
                 };
-                let got_rect = GetWindowRect(hwnd, &mut rect) != 0;
-                let width = if got_rect {
-                    rect.right.saturating_sub(rect.left)
+                let mut origin = Point { x: 0, y: 0 };
+                let (left, top, width, height) = if !minimized
+                    && GetClientRect(hwnd, &mut client_rect) != 0
+                    && ClientToScreen(hwnd, &mut origin) != 0
+                    && client_rect.right > client_rect.left
+                    && client_rect.bottom > client_rect.top
+                {
+                    (
+                        origin.x,
+                        origin.y,
+                        client_rect.right.saturating_sub(client_rect.left),
+                        client_rect.bottom.saturating_sub(client_rect.top),
+                    )
                 } else {
-                    0
-                };
-                let height = if got_rect {
-                    rect.bottom.saturating_sub(rect.top)
-                } else {
-                    0
+                    let mut rect = Rect {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    let got_rect = GetWindowRect(hwnd, &mut rect) != 0;
+                    let w = if got_rect {
+                        rect.right.saturating_sub(rect.left)
+                    } else {
+                        0
+                    };
+                    let h = if got_rect {
+                        rect.bottom.saturating_sub(rect.top)
+                    } else {
+                        0
+                    };
+                    (rect.left, rect.top, w, h)
                 };
                 if !minimized && (width <= 0 || height <= 0) {
                     return 1;
@@ -181,7 +211,7 @@ impl Win32OsuWindowReader {
                 state.found = Some(OsuWindowState {
                     hwnd: hwnd as u64,
                     pid,
-                    viewport: (rect.left, rect.top, width.max(0), height.max(0)),
+                    viewport: (left, top, width.max(0), height.max(0)),
                     focused: !minimized && hwnd == state.fg_hwnd,
                     valid: true,
                     minimized,
@@ -213,16 +243,27 @@ impl Win32OsuWindowReader {
             return false;
         }
         const SW_RESTORE: i32 = 9;
+        const VK_MENU: u8 = 0x12;
+        const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
         #[link(name = "user32")]
         unsafe extern "system" {
             fn IsWindow(hwnd: isize) -> i32;
             fn IsIconic(hwnd: isize) -> i32;
             fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+            fn BringWindowToTop(hwnd: isize) -> i32;
             fn SetForegroundWindow(hwnd: isize) -> i32;
             fn GetForegroundWindow() -> isize;
+            fn GetWindowThreadProcessId(hwnd: isize, lpdwprocessid: *mut u32) -> u32;
+            fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+            fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThreadId() -> u32;
         }
         let h = hwnd as isize;
-        // SAFETY: Validated `hwnd != 0` and checked with `IsWindow` before invoking `ShowWindow` / `SetForegroundWindow`.
+        // SAFETY: Validated `hwnd != 0` and checked with `IsWindow` before Win32 focus transfer.
         unsafe {
             if IsWindow(h) == 0 {
                 return false;
@@ -230,8 +271,40 @@ impl Win32OsuWindowReader {
             if IsIconic(h) != 0 {
                 let _ = ShowWindow(h, SW_RESTORE);
             }
-            let focused = SetForegroundWindow(h) != 0;
-            focused || GetForegroundWindow() == h
+            let fg = GetForegroundWindow();
+            if fg == h {
+                return true;
+            }
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if fg != 0 {
+                GetWindowThreadProcessId(fg, std::ptr::null_mut())
+            } else {
+                0
+            };
+            let target_tid = GetWindowThreadProcessId(h, std::ptr::null_mut());
+
+            let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            let attached_target =
+                target_tid != 0 && target_tid != cur_tid && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+
+            let _ = BringWindowToTop(h);
+            let mut ok = SetForegroundWindow(h) != 0 || GetForegroundWindow() == h;
+            if !ok {
+                // Standard Windows workaround when background process lacks foreground lock:
+                // tap ALT briefly so OS grants SetForegroundWindow permission.
+                keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, 0);
+                keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
+                let _ = BringWindowToTop(h);
+                ok = SetForegroundWindow(h) != 0 || GetForegroundWindow() == h;
+            }
+
+            if attached_target {
+                let _ = AttachThreadInput(cur_tid, target_tid, 0);
+            }
+            if attached_fg {
+                let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+            }
+            ok || GetForegroundWindow() == h
         }
     }
 
