@@ -7,6 +7,8 @@ import type {
   CoreBlocksResponse,
   CoreBlockUpdateRequest,
   DiaryResponse,
+  FaceTrackingFrame,
+  GoLiveRequest,
   HealthResponse,
   KillSwitchResponse,
   LocalLlmStatusResponse,
@@ -17,13 +19,17 @@ import type {
   NeuroHubSnapshot,
   OsuActivateRequest,
   OsuBeatmapSummary,
+  OsuCalibrationConfig,
+  OsuCalibrationProbeResult,
   OsuCatalogEntry,
+  OsuConfigFixReport,
   OsuDownloadRequest,
   OsuDownloadResponse,
   OsuInGameImportStatus,
   OsuLoadBeatmapRequest,
   OsuOpenInGameRequest,
   OsuPlayRequest,
+  OsuPreflightReport,
   OsuSimulateRequest,
   OsuSimulationReport,
   OsuSoftStopResponse,
@@ -34,8 +40,11 @@ import type {
   SongFilterDecision,
   StageLaunchRequest,
   StageWindowStatus,
+  StreamLiveStatusResponse,
+  StreamProfile,
   TemporalGraphResponse,
   TikTokBridgeStatus,
+  TrackingStatusResponse,
   VoiceBargeInResponse,
 } from '../types/yuna';
 
@@ -85,6 +94,25 @@ export function buildMindStreamUrl(token: string): string {
     return '/api/brain/mind-stream';
   }
   return `/api/brain/mind-stream?token=${encodeURIComponent(cleaned)}`;
+}
+
+export function buildTrackingWsUrl(
+  token: string,
+  role: 'publisher' | 'subscriber' | 'both' = 'both',
+): string {
+  const cleaned = token.trim();
+  const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  const proto = isHttps ? 'wss:' : 'ws:';
+  const host =
+    typeof window !== 'undefined' && window.location?.host
+      ? window.location.host
+      : '127.0.0.1:8012';
+  const params = new URLSearchParams();
+  params.set('role', role);
+  if (cleaned) {
+    params.set('token', cleaned);
+  }
+  return `${proto}//${host}/ws/tracking?${params.toString()}`;
 }
 
 async function requestJson<T>(
@@ -398,11 +426,13 @@ export const yunaApi = {
     includeOnline = false,
     limit = 12,
     token?: string,
+    liveOnly = false,
   ): Promise<{ ok: boolean; query: string; include_online: boolean; results: OsuCatalogEntry[] }> {
     const qs = new URLSearchParams({
       q: query,
       online: includeOnline ? 'true' : 'false',
       limit: String(limit),
+      ...(liveOnly ? { live_only: 'true' } : {}),
     });
     return requestJson(`/api/game/osu/songs/search?${qs.toString()}`, { method: 'GET' }, token);
   },
@@ -512,13 +542,96 @@ export const yunaApi = {
     token?: string,
   ): Promise<{
     ok: boolean;
-    played_entry: OsuCatalogEntry;
-    request_id: string | null;
-    report: OsuSimulationReport;
+    started?: boolean;
+    async_job?: boolean;
+    played_entry?: OsuCatalogEntry;
+    request_id?: string | null;
+    report?: OsuSimulationReport;
   }> {
     return requestJson(
       '/api/game/osu/play',
       { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  getOsuPreflight(token?: string): Promise<{ ok: boolean; preflight: OsuPreflightReport }> {
+    return requestJson('/api/game/osu/preflight', { method: 'GET' }, token);
+  },
+
+  applyOsuPreflightFix(
+    token?: string,
+  ): Promise<{ ok: boolean; fix: OsuConfigFixReport; preflight: OsuPreflightReport }> {
+    return requestJson('/api/game/osu/preflight/fix', { method: 'POST' }, token);
+  },
+
+  getOsuCalibration(token?: string): Promise<{ ok: boolean; calibration: OsuCalibrationConfig }> {
+    return requestJson('/api/game/osu/calibrate', { method: 'GET' }, token);
+  },
+
+  calibrateOsu(
+    payload: Partial<OsuCalibrationConfig> & { run_probe?: boolean },
+    token?: string,
+  ): Promise<{
+    ok: boolean;
+    calibration: OsuCalibrationConfig;
+    probe: OsuCalibrationProbeResult | null;
+  }> {
+    return requestJson(
+      '/api/game/osu/calibrate',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  getStreamLiveStatus(token?: string): Promise<StreamLiveStatusResponse> {
+    return requestJson('/api/stream/live-status', { method: 'GET' }, token);
+  },
+
+  goLive(
+    payload: GoLiveRequest = {},
+    token?: string,
+  ): Promise<{
+    ok: boolean;
+    is_live: boolean;
+    steps: Array<Record<string, unknown>>;
+    live_status: StreamLiveStatusResponse;
+  }> {
+    return requestJson(
+      '/api/stream/go-live',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token,
+    );
+  },
+
+  stopLive(
+    mode: 'soft_outro' | 'hard_stop' = 'soft_outro',
+    token?: string,
+  ): Promise<{
+    ok: boolean;
+    mode: string;
+    is_live: boolean;
+    outro?: OsuSoftStopResponse;
+    live_status: StreamLiveStatusResponse;
+  }> {
+    return requestJson(
+      '/api/stream/stop-live',
+      { method: 'POST', body: JSON.stringify({ mode }) },
+      token,
+    );
+  },
+
+  getStreamProfile(token?: string): Promise<{ ok: boolean; profile: StreamProfile }> {
+    return requestJson('/api/stream/profile', { method: 'GET' }, token);
+  },
+
+  saveStreamProfile(
+    profile: StreamProfile,
+    token?: string,
+  ): Promise<{ ok: boolean; profile: StreamProfile }> {
+    return requestJson(
+      '/api/stream/profile',
+      { method: 'PUT', body: JSON.stringify(profile) },
       token,
     );
   },
@@ -568,6 +681,21 @@ export const yunaApi = {
           source: 'studio_sim',
         }),
       },
+      token,
+    );
+  },
+
+  getTrackingStatus(token?: string): Promise<TrackingStatusResponse> {
+    return requestJson('/api/tracking/status', { method: 'GET' }, token);
+  },
+
+  pushTrackingFrame(
+    frame: FaceTrackingFrame,
+    token?: string,
+  ): Promise<{ ok: boolean; frame: FaceTrackingFrame; status: TrackingStatusResponse }> {
+    return requestJson(
+      '/api/tracking/frame',
+      { method: 'POST', body: JSON.stringify(frame) },
       token,
     );
   },

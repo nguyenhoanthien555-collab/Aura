@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { useFaceTrackingReceiver } from '../hooks/useFaceTracking';
 import type { AffectState } from '../types/yuna';
 import {
   applyNaturalIdlePose,
+  applyTrackedVrmPose,
   attachYunaAccessories,
   enhanceVrmLookDev,
   setupAnimeVrmLighting,
@@ -18,6 +20,7 @@ interface YunaCompanionAuraProps {
   inFocusMode: boolean;
   inVoiceCall: boolean;
   previewPaused?: boolean;
+  token?: string;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -31,12 +34,17 @@ export function YunaCompanionAura({
   inFocusMode,
   inVoiceCall,
   previewPaused = false,
+  token = '',
 }: YunaCompanionAuraProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'fallback' | 'paused'>(
     previewPaused ? 'paused' : 'loading'
   );
+
+  const { getActiveFrame } = useFaceTrackingReceiver(token, !previewPaused);
+  const getTrackedFrameRef = useRef(getActiveFrame);
+  getTrackedFrameRef.current = getActiveFrame;
 
   const affectRef = useRef({ affect, mood, killActive });
   affectRef.current = { affect, mood, killActive };
@@ -166,31 +174,47 @@ export function YunaCompanionAura({
         const p = clamp(cur.affect.pad.pleasure, -1, 1);
         const a = clamp(cur.affect.pad.arousal, -1, 1);
         const t = cur.killActive ? 0 : elapsed;
+        const tracked = !cur.killActive ? getTrackedFrameRef.current(now) : null;
 
-        blinkTimer += dt;
-        let blink = cur.killActive ? 0.4 : 0;
-        if (!cur.killActive) {
-          if (blinkDuration > 0) {
-            blinkDuration -= dt;
-            blink = Math.sin((1 - Math.max(0, blinkDuration) / 0.14) * Math.PI);
-          } else if (blinkTimer >= 4.0 - a * 1.1) {
-            blinkTimer = 0;
-            blinkDuration = 0.14;
+        if (tracked) {
+          applyTrackedVrmPose(activeVrm, tracked, t, dt);
+        } else {
+          blinkTimer += dt;
+          let blink = cur.killActive ? 0.4 : 0;
+          if (!cur.killActive) {
+            if (blinkDuration > 0) {
+              blinkDuration -= dt;
+              blink = Math.sin((1 - Math.max(0, blinkDuration) / 0.14) * Math.PI);
+            } else if (blinkTimer >= 4.0 - a * 1.1) {
+              blinkTimer = 0;
+              blinkDuration = 0.14;
+            }
           }
-        }
 
-        applyNaturalIdlePose(activeVrm, t);
+          applyNaturalIdlePose(activeVrm, t);
 
-        const em = activeVrm.expressionManager;
-        if (em) {
-          em.setValue(
-            'happy',
-            cur.killActive ? 0 : clamp(0.04 + Math.max(0, p - 0.15) * 0.42, 0, 0.42)
-          );
-          em.setValue('relaxed', cur.killActive ? 0 : 0.08);
-          em.setValue('surprised', cur.mood === 'curious' ? clamp(Math.max(0, a) * 0.32, 0, 0.35) : 0);
-          em.setValue('sad', cur.killActive ? 0.25 : clamp(Math.max(0, -p) * 0.3, 0, 0.32));
-          em.setValue('blink', blink);
+          const em = activeVrm.expressionManager;
+          if (em) {
+            em.setValue(
+              'happy',
+              cur.killActive ? 0 : clamp(0.04 + Math.max(0, p - 0.15) * 0.42, 0, 0.42)
+            );
+            em.setValue('relaxed', cur.killActive ? 0 : 0.08);
+            em.setValue(
+              'surprised',
+              cur.mood === 'curious' ? clamp(Math.max(0, a) * 0.32, 0, 0.35) : 0
+            );
+            em.setValue('sad', cur.killActive ? 0.25 : clamp(Math.max(0, -p) * 0.3, 0, 0.32));
+            em.setValue('blinkLeft', 0);
+            em.setValue('blinkRight', 0);
+            em.setValue('blink', blink);
+            em.setValue('aa', 0);
+            em.setValue('ih', 0);
+            em.setValue('ou', 0);
+            em.setValue('ee', 0);
+            em.setValue('oh', 0);
+            em.setValue('angry', 0);
+          }
         }
 
         activeVrm.update(dt);

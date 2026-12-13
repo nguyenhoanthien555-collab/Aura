@@ -20,6 +20,7 @@ export interface Rig25DPose {
   hairLagX: number;
   hairLagDeg: number;
   bodyRollDeg: number;
+  bodyOffsetX: number;
   breathY: number;
   headBreathY: number;
   breathScaleX: number;
@@ -53,6 +54,9 @@ export interface Rig25DInput {
   killActive: boolean;
   pointer?: { x: number; y: number } | null;
   override?: Partial<Rig25DTargets> | null;
+  trackingMode?: boolean;
+  bodyLeanX?: number;
+  smileBoost?: number;
 }
 
 export function clamp(v: number, min: number, max: number): number {
@@ -223,21 +227,28 @@ export function stepRig25D(
   }
 
   // Integrate springs (faster eye saccades, weighty organic head, grounded torso, trailing hair physics)
-  const headStiff = input.override ? 160 : 22;
-  const headDamp = input.override ? 22 : 6.2;
+  const trackingActive = Boolean(input.trackingMode) && !input.killActive;
+  const headStiff = trackingActive ? 95 : input.override ? 160 : 22;
+  const headDamp = trackingActive ? 15 : input.override ? 22 : 6.2;
   state.yaw = stepSpring(state.yaw, targetYaw, headStiff, headDamp, dt);
   state.pitch = stepSpring(state.pitch, targetPitch, headStiff + 6, headDamp + 0.5, dt);
   state.roll = stepSpring(state.roll, targetRoll, headStiff - 3, headDamp - 0.4, dt);
-  state.bodyRoll = stepSpring(state.bodyRoll, bodyRollTarget, 6.5, 4.8, dt);
+  state.bodyRoll = stepSpring(state.bodyRoll, bodyRollTarget, trackingActive ? 14 : 6.5, trackingActive ? 7.2 : 4.8, dt);
 
-  const eyeStiff = input.override ? 220 : 95;
-  const eyeDamp = input.override ? 26 : 13.5;
+  const eyeStiff = trackingActive ? 175 : input.override ? 220 : 95;
+  const eyeDamp = trackingActive ? 21 : input.override ? 26 : 13.5;
   state.gazeX = stepSpring(state.gazeX, targetGazeX, eyeStiff, eyeDamp, dt);
   state.gazeY = stepSpring(state.gazeY, targetGazeY, eyeStiff, eyeDamp, dt);
 
   // Hair lags slightly behind head yaw + roll with under-damped bounce
   const hairTarget = state.yaw.value * 0.65 + state.roll.value * 0.55;
-  state.hairLag = stepSpring(state.hairLag, hairTarget, 15, 3.8, dt);
+  state.hairLag = stepSpring(
+    state.hairLag,
+    hairTarget,
+    trackingActive ? 18 : 15,
+    trackingActive ? 4.2 : 3.8,
+    dt,
+  );
 
   // Continuous phase-accumulated human breathing (~15 BPM) so cycle transitions never jump
   const t = input.killActive ? 0 : state.elapsed;
@@ -252,17 +263,26 @@ export function stepRig25D(
   const energyScale = 1 + Math.max(0, arousal) * 0.25 + state.speechPresence * 0.10;
 
   // Subtle multi-harmonic organic drift so idle feels calm & alive, never frozen or twitchy
-  const microRoll = input.killActive ? 0 : Math.sin(t * 0.52) * 0.85 + Math.sin(t * 0.23) * 0.45;
-  const microPitch = input.killActive ? 0 : -headBreath * 0.055;
+  const driftScale = trackingActive ? 0.25 : 1.0;
+  const microRoll = input.killActive
+    ? 0
+    : (Math.sin(t * 0.52) * 0.85 + Math.sin(t * 0.23) * 0.45) * driftScale;
+  const microPitch = input.killActive ? 0 : -headBreath * 0.055 * driftScale;
 
   const breathY = -chestBreath * 3.8 * energyScale;
   const headBreathY = -headBreath * 4.4 * energyScale;
   const breathScaleX = 1 + chestBreath * 0.0042 * energyScale;
   const breathScaleY = 1 + chestBreath * 0.0085 * energyScale;
+  const bodyOffsetX = input.killActive
+    ? 0
+    : trackingActive
+      ? clamp((input.bodyLeanX ?? 0) * 18, -22, 22)
+      : 0;
 
+  const smileBonus = trackingActive ? clamp(input.smileBoost ?? 0, 0, 1) * 0.24 : 0;
   const blushAlpha = input.killActive
     ? 0
-    : clamp((pleasure - 0.15) * 0.55 + state.speechPresence * 0.08, 0, 0.38);
+    : clamp((pleasure - 0.15) * 0.55 + state.speechPresence * 0.08 + smileBonus, 0, 0.45);
 
   return {
     yaw: clamp(state.yaw.value, -1.1, 1.1),
@@ -272,7 +292,8 @@ export function stepRig25D(
     gazeY: clamp(state.gazeY.value, -1.1, 1.1),
     hairLagX: clamp(-state.hairLag.value * 7.5, -10, 10),
     hairLagDeg: clamp(state.hairLag.value * 4.5 + microRoll * 0.4, -6.5, 6.5),
-    bodyRollDeg: clamp(state.bodyRoll.value * 1.35 + Math.sin(t * 0.48) * 0.55, -3.2, 3.2),
+    bodyRollDeg: clamp(state.bodyRoll.value * 1.35 + Math.sin(t * 0.48) * 0.55 * driftScale, -3.2, 3.2),
+    bodyOffsetX,
     breathY,
     headBreathY,
     breathScaleX,

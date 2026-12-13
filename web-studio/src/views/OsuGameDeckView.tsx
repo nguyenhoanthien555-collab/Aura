@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Coffee,
+  Crosshair,
   Download,
   ExternalLink,
   FolderSearch,
@@ -22,13 +23,17 @@ import {
   Trash2,
   Wifi,
   WifiOff,
+  Wrench,
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
 import type {
   MindSnapshotPayload,
+  OsuCalibrationConfig,
+  OsuCalibrationProbeResult,
   OsuCatalogEntry,
   OsuPlayMode,
   OsuPlayOutcomeKind,
+  OsuPreflightReport,
   OsuSimulationReport,
   OsuSkillTier,
   OsuStatusResponse,
@@ -153,39 +158,66 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     'none' | 'unfocus' | 'kill_switch' | 'stale_frame' | 'emergency_stop'
   >('none');
   const [report, setReport] = useState<OsuSimulationReport | null>(null);
+  const [preflight, setPreflight] = useState<OsuPreflightReport | null>(null);
+  const [calib, setCalib] = useState<OsuCalibrationConfig>({
+    offset_x_px: 0,
+    offset_y_px: 0,
+    scale_mult: 1.0,
+    audio_offset_ms: 0,
+  });
+  const [probeResult, setProbeResult] = useState<OsuCalibrationProbeResult | null>(null);
+  const [calibBusy, setCalibBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const controlsSyncedRef = useRef(false);
 
   const refreshAll = useCallback(
-    async (queryOverride?: string, onlineOverride?: boolean) => {
+    async (
+      queryOverride?: string,
+      onlineOverride?: boolean,
+      forceSyncControls = false,
+      modeForSearch?: OsuPlayMode,
+    ) => {
       const q = queryOverride !== undefined ? queryOverride : searchQuery;
       const onl = onlineOverride !== undefined ? onlineOverride : includeOnline;
-      const [st, found, mind, ttStatus] = await Promise.all([
+      const liveOnly = (modeForSearch ?? selectedMode) === 'live';
+      const [st, found, mind, ttStatus, pfRes, calRes] = await Promise.all([
         yunaApi.getOsuStatus(token).catch(() => null),
-        yunaApi.searchOsuSongs(q, onl, 14, token).catch(() => null),
+        yunaApi.searchOsuSongs(q, onl, 14, token, liveOnly).catch(() => null),
         yunaApi.getMindState(token).catch(() => null),
         yunaApi.getTikTokBridgeStatus(token).catch(() => null),
+        yunaApi.getOsuPreflight(token).catch(() => null),
+        !controlsSyncedRef.current ? yunaApi.getOsuCalibration(token).catch(() => null) : Promise.resolve(null),
       ]);
       if (mind) {
         setMindState(mind);
       }
+      if (pfRes?.preflight) {
+        setPreflight(pfRes.preflight);
+      }
+      if (calRes?.calibration) {
+        setCalib(calRes.calibration);
+      }
       if (st) {
         setStatus(st);
-        setSelectedMode(st.play_mode);
-        if (st.skill_tier) {
-          setSkillTier(st.skill_tier);
+        if (!controlsSyncedRef.current || forceSyncControls) {
+          controlsSyncedRef.current = true;
+          setSelectedMode(st.play_mode);
+          if (st.skill_tier) {
+            setSkillTier(st.skill_tier);
+          }
+          if (typeof st.humanize_enabled === 'boolean') {
+            setHumanizeEnabled(st.humanize_enabled);
+          }
+          if (typeof st.auto_play_enabled === 'boolean') {
+            setAutoPlayEnabled(st.auto_play_enabled);
+          }
+          setGuestConfirmed(st.guest_offline_confirmed);
+          setViewerReqEnabled(st.viewer_requests_enabled);
+          setAutoPickEnabled(st.auto_pick_enabled);
+          setAutoDownloadEnabled(st.auto_download_enabled);
+          setMoodFilterEnabled(st.filter_config?.enabled ?? true);
         }
-        if (typeof st.humanize_enabled === 'boolean') {
-          setHumanizeEnabled(st.humanize_enabled);
-        }
-        if (typeof st.auto_play_enabled === 'boolean') {
-          setAutoPlayEnabled(st.auto_play_enabled);
-        }
-        setGuestConfirmed(st.guest_offline_confirmed);
-        setViewerReqEnabled(st.viewer_requests_enabled);
-        setAutoPickEnabled(st.auto_pick_enabled);
-        setAutoDownloadEnabled(st.auto_download_enabled);
-        setMoodFilterEnabled(st.filter_config?.enabled ?? true);
         if (st.f9_soft_stopped && st.last_outro_message) {
           setOutroNotice((prev) =>
             prev ?? { spoken: st.last_outro_message!, ttsAndAgyAlive: true },
@@ -206,7 +238,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         setSearchResults(found.results);
       }
     },
-    [includeOnline, searchQuery, token],
+    [includeOnline, searchQuery, selectedMode, token],
   );
 
   useEffect(() => {
@@ -526,7 +558,13 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await yunaApi.searchOsuSongs(searchQuery, includeOnline, 14, token);
+      const res = await yunaApi.searchOsuSongs(
+        searchQuery,
+        includeOnline,
+        14,
+        token,
+        selectedMode === 'live',
+      );
       setSearchResults(res.results);
       setNotice({
         ok: true,
@@ -536,6 +574,54 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : 'Lỗi tìm kiếm bài hát.' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveCalibration = async (runProbe: boolean) => {
+    setCalibBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.calibrateOsu({ ...calib, run_probe: runProbe }, token);
+      setCalib(res.calibration);
+      if (res.probe) {
+        setProbeResult(res.probe);
+        setNotice({
+          ok: res.probe.ok,
+          text: res.probe.message_vi,
+        });
+      } else {
+        setNotice({
+          ok: true,
+          text: `Đã lưu Calibration (X:${res.calibration.offset_x_px}px, Y:${res.calibration.offset_y_px}px, Audio:${res.calibration.audio_offset_ms}ms).`,
+        });
+      }
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Lỗi hiệu chỉnh chuột / offset.',
+      });
+    } finally {
+      setCalibBusy(false);
+    }
+  };
+
+  const handleFixPreflightIni = async () => {
+    setCalibBusy(true);
+    setNotice(null);
+    try {
+      const res = await yunaApi.applyOsuPreflightFix(token);
+      setPreflight(res.preflight);
+      setNotice({
+        ok: true,
+        text: res.fix.message_vi,
+      });
+    } catch (err) {
+      setNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể sửa framework.ini (hãy đóng osu!lazer trước).',
+      });
+    } finally {
+      setCalibBusy(false);
     }
   };
 
@@ -712,6 +798,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           humanize: humanizeEnabled,
           auto_focus_window: true,
           search_in_game: effectiveMode === 'live',
+          background: effectiveMode === 'live',
           mood: mindState?.mood,
           social_energy: mindState?.affect.drives.social_energy,
           inject_fault: effectiveMode === 'headless' ? faultMode : 'none',
@@ -719,18 +806,28 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         },
         token,
       );
-      setReport(res.report);
-      const badge = outcomeBadge(res.report.outcome, res.report.completed);
-      const modeText = effectiveMode === 'live' ? 'Live osu!lazer' : 'Headless · 0 Input OS';
-      setNotice({
-        ok: res.report.completed && res.report.outcome !== 'failed',
-        text:
-          res.report.outcome === 'failed'
-            ? `Yuna bị FAIL "${res.played_entry.title}" (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
-            : res.report.completed
-              ? `Yuna chơi xong "${res.played_entry.title}" [${badge.text}] (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
-              : `Guard đã ngắt an toàn khi chơi "${res.played_entry.title}": ${res.report.aborted_reason ?? 'stopped'}`,
-      });
+      if (res.async_job) {
+        setNotice({
+          ok: true,
+          text: 'Yuna đã chuyển sang osu!lazer, tự tìm bài và bắt đầu đánh Live! (Nhấn F9 để nghỉ game, Ctrl+Shift+Y dừng khẩn).',
+        });
+        await refreshAll();
+        return;
+      }
+      if (res.report && res.played_entry) {
+        setReport(res.report);
+        const badge = outcomeBadge(res.report.outcome, res.report.completed);
+        const modeText = effectiveMode === 'live' ? 'Live osu!lazer' : 'Headless · 0 Input OS';
+        setNotice({
+          ok: res.report.completed && res.report.outcome !== 'failed',
+          text:
+            res.report.outcome === 'failed'
+              ? `Yuna bị FAIL "${res.played_entry.title}" (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
+              : res.report.completed
+                ? `Yuna chơi xong "${res.played_entry.title}" [${badge.text}] (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
+                : `Guard đã ngắt an toàn khi chơi "${res.played_entry.title}": ${res.report.aborted_reason ?? 'stopped'}`,
+        });
+      }
       await refreshAll();
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : 'Không thể phát bài osu!' });
@@ -785,14 +882,20 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               <button
                 type="button"
                 className={`osu-mode-pill ${selectedMode === 'headless' ? 'active' : ''}`}
-                onClick={() => setSelectedMode('headless')}
+                onClick={() => {
+                  setSelectedMode('headless');
+                  void refreshAll(searchQuery, includeOnline, false, 'headless');
+                }}
               >
                 Test Headless (An toàn · 0 Input OS)
               </button>
               <button
                 type="button"
                 className={`osu-mode-pill ${selectedMode === 'live' ? 'active' : ''}`}
-                onClick={() => setSelectedMode('live')}
+                onClick={() => {
+                  setSelectedMode('live');
+                  void refreshAll(searchQuery, includeOnline, false, 'live');
+                }}
               >
                 Chơi Thật (osu!lazer Guest/Offline)
               </button>
@@ -849,7 +952,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 disabled={busy}
               >
                 <Square size={12} />
-                Dừng &amp; Ngắt Phím (F9 / Esc)
+                Dừng &amp; Ngắt Phím (Ctrl+Shift+Y)
               </button>
             </div>
           </div>
@@ -1689,6 +1792,127 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           </div>
         </section>
       </div>
+
+      {/* Preflight Diagnostics & 4-Corner Live Cursor Calibration */}
+      <section className="panel" aria-label="Kiểm tra cấu hình và hiệu chỉnh chuột osu!lazer">
+        <div className="panel-header">
+          <div className="panel-title-group">
+            <span className="kicker">PREFLIGHT &amp; HARDWARE CURSOR CALIBRATION</span>
+            <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Crosshair size={16} color="#B79EEB" />
+              Căn Chỉnh Chuột 4 Góc &amp; Offset Nhịp osu!lazer
+            </h2>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <span className={`tag ${preflight?.tosu_connected ? 'mint' : 'sky'}`}>
+              Sync: {preflight?.tosu_connected ? 'tosu ±2ms' : 'Visual Fallback'}
+            </span>
+            <span className={`tag ${preflight?.raw_input_enabled ? 'amber' : 'mint'}`}>
+              RawInput: {preflight?.raw_input_enabled === true ? 'BẬT (Nên tắt)' : preflight?.raw_input_enabled === false ? 'TẮT (Chuẩn)' : 'Chưa rõ'}
+            </span>
+            <span className="tag violet">
+              Window: {preflight?.window_mode ?? 'Borderless'}
+            </span>
+          </div>
+        </div>
+        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="calib-grid">
+            <label className="go-live-field">
+              <span>Audio Offset (ms)</span>
+              <input
+                type="number"
+                className="field-input"
+                min={-400}
+                max={400}
+                value={calib.audio_offset_ms}
+                onChange={(e) =>
+                  setCalib((c) => ({ ...c, audio_offset_ms: Number(e.target.value) || 0 }))
+                }
+              />
+            </label>
+            <label className="go-live-field">
+              <span>Lệch X (px)</span>
+              <input
+                type="number"
+                className="field-input"
+                min={-200}
+                max={200}
+                value={calib.offset_x_px}
+                onChange={(e) =>
+                  setCalib((c) => ({ ...c, offset_x_px: Number(e.target.value) || 0 }))
+                }
+              />
+            </label>
+            <label className="go-live-field">
+              <span>Lệch Y (px)</span>
+              <input
+                type="number"
+                className="field-input"
+                min={-200}
+                max={200}
+                value={calib.offset_y_px}
+                onChange={(e) =>
+                  setCalib((c) => ({ ...c, offset_y_px: Number(e.target.value) || 0 }))
+                }
+              />
+            </label>
+            <label className="go-live-field">
+              <span>Scale (0.75–1.25)</span>
+              <input
+                type="number"
+                step="0.01"
+                min={0.75}
+                max={1.25}
+                className="field-input"
+                value={calib.scale_mult}
+                onChange={(e) =>
+                  setCalib((c) => ({ ...c, scale_mult: Number(e.target.value) || 1.0 }))
+                }
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ padding: '7px 14px', fontSize: 12.5 }}
+              onClick={() => void handleSaveCalibration(true)}
+              disabled={calibBusy}
+            >
+              <Crosshair size={14} />
+              {calibBusy ? 'Đang đo chuột...' : 'Test Chuột 4 Góc (Live)'}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ padding: '7px 13px', fontSize: 12.5 }}
+              onClick={() => void handleSaveCalibration(false)}
+              disabled={calibBusy}
+            >
+              Lưu Offset
+            </button>
+            {preflight?.issues.some((i) => i.auto_fixable) && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '7px 13px', fontSize: 12.5 }}
+                onClick={() => void handleFixPreflightIni()}
+                disabled={calibBusy}
+              >
+                <Wrench size={14} />
+                Tự chỉnh tối ưu framework.ini (Borderless + RawInput=0)
+              </button>
+            )}
+          </div>
+
+          {probeResult && (
+            <div className={`go-live-feedback ${probeResult.ok ? 'ok' : 'err'}`}>
+              <strong>{probeResult.message_vi}</strong> (sai số tối đa: {probeResult.max_error_px.toFixed(1)}px · viewport {probeResult.viewport[2]}x{probeResult.viewport[3]})
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

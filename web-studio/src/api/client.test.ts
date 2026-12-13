@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { ApiError, buildMindStreamUrl, yunaApi } from './client';
+import { ApiError, buildMindStreamUrl, buildTrackingWsUrl, yunaApi } from './client';
 
 describe('YUNA Web Studio API client', () => {
   afterEach(() => {
@@ -414,7 +414,7 @@ describe('YUNA Web Studio API client', () => {
     expect(act.ok).toBe(true);
 
     const played = await yunaApi.playOsuSong({ next_in_queue: true, mode: 'headless' }, 'osu-tok');
-    expect(played.played_entry.title).toBe('Sakura Stream Warmup');
+    expect(played.played_entry?.title).toBe('Sakura Stream Warmup');
     expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
@@ -638,5 +638,115 @@ describe('YUNA Web Studio API client', () => {
     expect(discUrl).toBe('/api/stream/tiktok/disconnect');
     expect(discInit.method).toBe('POST');
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('calls 1-click go-live, stop-live, preflight, and calibration endpoints with auth', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            preflight: { ready_for_live: true, osu_running: true, issues: [] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            calibration: { offset_x_px: 4, offset_y_px: -2, scale_mult: 1.0, audio_offset_ms: -10 },
+            probe: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            is_live: true,
+            steps: [{ step: 'gameplay', ok: true }],
+            live_status: { is_live: true, gameplay_mode: 'auto_dj_and_takeover' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            mode: 'soft_outro',
+            is_live: false,
+            live_status: { is_live: false },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pf = await yunaApi.getOsuPreflight('live-tok');
+    expect(pf.preflight.ready_for_live).toBe(true);
+
+    const cal = await yunaApi.calibrateOsu({ offset_x_px: 4, audio_offset_ms: -10 }, 'live-tok');
+    expect(cal.calibration.audio_offset_ms).toBe(-10);
+
+    const live = await yunaApi.goLive(
+      { tiktok_username: 'yuna_live', gameplay_mode: 'auto_dj_and_takeover' },
+      'live-tok',
+    );
+    expect(live.is_live).toBe(true);
+
+    const stopped = await yunaApi.stopLive('soft_outro', 'live-tok');
+    expect(stopped.is_live).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('builds tracking WebSocket URL and reads/posts tracking status & frame', async () => {
+    expect(buildTrackingWsUrl('', 'subscriber')).toContain('/ws/tracking?role=subscriber');
+    expect(buildTrackingWsUrl('cam tok', 'publisher')).toContain(
+      '/ws/tracking?role=publisher&token=cam+tok',
+    );
+
+    const statusPayload = {
+      active: true,
+      source: 'webcam_mediapipe',
+      publisher_count: 1,
+      subscriber_count: 2,
+      last_frame_ms: 1765000000000,
+      last_frame: {
+        active: true,
+        ts: 1765000000000,
+        source: 'webcam_mediapipe',
+        head: { yaw: 0.2, pitch: -0.1, roll: 0.05, x: 0, y: 0 },
+        eyes: { blinkLeft: 0, blinkRight: 0, gazeX: 0, gazeY: 0 },
+        mouth: { open: 0.4, aa: 0.4, ih: 0, ou: 0, ee: 0, oh: 0 },
+        expressions: { smile: 0.5, browUp: 0, browDown: 0, frown: 0 },
+      },
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(statusPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, frame: statusPayload.last_frame, status: statusPayload }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const st = await yunaApi.getTrackingStatus('cam-tok');
+    expect(st.active).toBe(true);
+    expect(st.subscriber_count).toBe(2);
+
+    const pushed = await yunaApi.pushTrackingFrame(statusPayload.last_frame, 'cam-tok');
+    expect(pushed.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

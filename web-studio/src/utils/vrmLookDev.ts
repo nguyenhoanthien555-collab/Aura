@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { VRM } from '@pixiv/three-vrm';
+import type { FaceTrackingFrame } from '../types/yuna';
 
 interface MToonLikeMaterial extends THREE.Material {
   color?: THREE.Color;
@@ -129,11 +130,33 @@ function rotateVrmBone(
   }
 }
 
+function lerpVrmBone(
+  vrm: VRM,
+  name: Parameters<NonNullable<VRM['humanoid']>['getNormalizedBoneNode']>[0],
+  tx: number,
+  ty: number,
+  tz: number,
+  alpha: number
+) {
+  const bone = vrm.humanoid?.getNormalizedBoneNode(name);
+  if (bone) {
+    bone.rotation.x += (tx - bone.rotation.x) * alpha;
+    bone.rotation.y += (ty - bone.rotation.y) * alpha;
+    bone.rotation.z += (tz - bone.rotation.z) * alpha;
+  }
+}
+
+function clampUnit(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(min, Math.min(max, value));
+}
+
 /**
  * Natural relaxed 3/4VTuber stance with soft breathing sway and expressive head tilt
  * replacing stiff passport-style alignment.
  */
 export function applyNaturalIdlePose(vrm: VRM, t: number): void {
+  vrm.scene.position.x += (0 - vrm.scene.position.x) * 0.08;
   rotateVrmBone(vrm, 'spine', Math.sin(t * 1.45) * 0.008, 0.04, Math.sin(t * 0.5) * 0.012);
   rotateVrmBone(
     vrm,
@@ -142,6 +165,7 @@ export function applyNaturalIdlePose(vrm: VRM, t: number): void {
     Math.sin(t * 0.35) * 0.015 + 0.025,
     -Math.sin(t * 0.5) * 0.006
   );
+  rotateVrmBone(vrm, 'neck', 0, 0, 0);
   rotateVrmBone(
     vrm,
     'head',
@@ -149,10 +173,79 @@ export function applyNaturalIdlePose(vrm: VRM, t: number): void {
     -0.065 + Math.sin(t * 0.36) * 0.034,
     0.038 + Math.sin(t * 0.52) * 0.022
   );
+  rotateVrmBone(vrm, 'leftEye', 0, 0, 0);
+  rotateVrmBone(vrm, 'rightEye', 0, 0, 0);
   rotateVrmBone(vrm, 'leftUpperArm', -0.06, 0.04, -1.39 + Math.sin(t * 0.76) * 0.013);
   rotateVrmBone(vrm, 'rightUpperArm', -0.08, -0.04, 1.41 + Math.sin(t * 0.76 + 1) * 0.013);
   rotateVrmBone(vrm, 'leftLowerArm', -0.22, -0.1, -0.08);
   rotateVrmBone(vrm, 'rightLowerArm', -0.22, 0.1, 0.08);
+}
+
+/**
+ * Drive Yuna's 3D VRM skeleton (neck/head/chest/spine + eye bones) and VRM 1.0
+ * expressions (independent blinkLeft/blinkRight, 5 vowels, smile/brow/frown) from webcam tracking.
+ */
+export function applyTrackedVrmPose(
+  vrm: VRM,
+  frame: FaceTrackingFrame,
+  t: number,
+  dt: number
+): void {
+  const alpha = 1 - Math.exp(-clampUnit(dt, 0.001, 0.08) * 18);
+  const yaw = clampUnit(frame.head.yaw, -1, 1);
+  const pitch = clampUnit(frame.head.pitch, -1, 1);
+  const roll = clampUnit(frame.head.roll, -1, 1);
+  const leanX = clampUnit(frame.head.x, -1, 1);
+  const gazeX = clampUnit(frame.eyes.gazeX, -1, 1);
+  const gazeY = clampUnit(frame.eyes.gazeY, -1, 1);
+
+  vrm.scene.position.x += (leanX * 0.04 - vrm.scene.position.x) * alpha;
+
+  lerpVrmBone(
+    vrm,
+    'spine',
+    Math.sin(t * 1.45) * 0.005 + pitch * 0.04,
+    yaw * 0.08,
+    -roll * 0.06 + Math.sin(t * 0.5) * 0.004,
+    alpha
+  );
+  lerpVrmBone(
+    vrm,
+    'chest',
+    Math.sin(t * 1.45) * 0.008 + pitch * 0.06,
+    yaw * 0.12,
+    -roll * 0.08,
+    alpha
+  );
+  lerpVrmBone(vrm, 'neck', pitch * 0.16, yaw * 0.22, -roll * 0.16, alpha);
+  lerpVrmBone(vrm, 'head', pitch * 0.34, yaw * 0.44, -roll * 0.32, alpha);
+
+  lerpVrmBone(vrm, 'leftEye', gazeY * 0.16, gazeX * 0.22, 0, alpha);
+  lerpVrmBone(vrm, 'rightEye', gazeY * 0.16, gazeX * 0.22, 0, alpha);
+
+  rotateVrmBone(vrm, 'leftUpperArm', -0.06, 0.04, -1.39 + Math.sin(t * 0.76) * 0.01);
+  rotateVrmBone(vrm, 'rightUpperArm', -0.08, -0.04, 1.41 + Math.sin(t * 0.76 + 1) * 0.01);
+  rotateVrmBone(vrm, 'leftLowerArm', -0.22, -0.1, -0.08);
+  rotateVrmBone(vrm, 'rightLowerArm', -0.22, 0.1, 0.08);
+
+  const em = vrm.expressionManager;
+  if (em) {
+    const aaVal = clampUnit(frame.mouth.aa * 0.62, 0, 0.62);
+    const happyScale = 1 - aaVal * 0.4;
+    em.setValue('blink', 0);
+    em.setValue('blinkLeft', clampUnit(frame.eyes.blinkLeft, 0, 1));
+    em.setValue('blinkRight', clampUnit(frame.eyes.blinkRight, 0, 1));
+    em.setValue('aa', aaVal);
+    em.setValue('ih', clampUnit(frame.mouth.ih * 0.48, 0, 0.48));
+    em.setValue('ou', clampUnit(frame.mouth.ou * 0.48, 0, 0.48));
+    em.setValue('ee', clampUnit(frame.mouth.ee * 0.42, 0, 0.42));
+    em.setValue('oh', clampUnit(frame.mouth.oh * 0.48, 0, 0.48));
+    em.setValue('happy', clampUnit(frame.expressions.smile * 0.55 * happyScale, 0, 0.55));
+    em.setValue('surprised', clampUnit(frame.expressions.browUp * 0.6, 0, 0.6));
+    em.setValue('angry', clampUnit(frame.expressions.browDown * 0.6, 0, 0.6));
+    em.setValue('sad', clampUnit(frame.expressions.frown * 0.55, 0, 0.55));
+    em.setValue('relaxed', 0.04);
+  }
 }
 
 /**

@@ -30,7 +30,7 @@ use yuna_agent::{
 };
 use yuna_autonomy::{
     arbiter::{AttentionArbiter, Impulse, ImpulsePriority, PushOutcome, SuppressionWindow},
-    chat_queue::{IncomingChatEvent, ViewerChatQueue},
+    chat_queue::{IncomingChatEvent, QueuedChatEvent, ViewerChatQueue},
     inner_mind::{
         InnerMindConfig, InnerMindEngine, InnerMindError, InnerMindEvent, MindContextSnapshot,
         MindThinkInput, MindThinker, ThinkFuture, TickOutcome,
@@ -137,6 +137,18 @@ impl MindHub {
 
     pub fn subscribe_lip_sync(&self) -> broadcast::Receiver<LipSyncBroadcast> {
         self.lip_sync_tx.subscribe()
+    }
+
+    pub async fn pop_next_chat_event(&self) -> Option<QueuedChatEvent> {
+        let focus_mode = self.snapshot().await.in_focus_mode;
+        let now_ms = unix_ms();
+        let mut queue = self.chat_queue.lock().await;
+        queue.pop(now_ms, focus_mode)
+    }
+
+    pub async fn set_focus_mode(&self, in_focus: bool) {
+        let mut engine = self.engine.lock().await;
+        engine.arbiter_mut().window.in_focus_mode = in_focus;
     }
 
     pub fn kill_switch(&self) -> KillSwitch {

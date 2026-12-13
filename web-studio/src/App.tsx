@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   AlertOctagon,
   Brain,
+  Camera,
   Database,
   Gamepad2,
   KeyRound,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { getStoredToken, setStoredToken, yunaApi } from './api/client';
 import { YunaCrystalCrest } from './components/YunaCrystalCrest';
+import { FaceTrackingProvider, useFaceTrackingController } from './hooks/useFaceTracking';
 import { useMindStream } from './hooks/useMindStream';
 import type { AutonomyLevel, InnerMindEvent, KillSignal, MindSnapshotPayload } from './types/yuna';
 
@@ -45,6 +47,17 @@ const TABS: { id: StudioTab; label: string; icon: typeof Brain }[] = [
   { id: 'memory', label: 'Ký Ức', icon: Database },
   { id: 'neuro', label: 'Hệ Thống', icon: Gamepad2 },
 ];
+
+function HeaderCamPill() {
+  const { running, fps } = useFaceTrackingController();
+  if (!running) return null;
+  return (
+    <span className="tag mint" title="Camera Face Tracking đang chạy trực tiếp">
+      <Camera size={12} />
+      CAM LIVE · {fps}
+    </span>
+  );
+}
 
 export function App() {
   const isOutputStage =
@@ -132,53 +145,55 @@ export function App() {
   };
 
   return (
-    <div className="studio-shell">
-      <header className="studio-header">
-        <div className="brand-cluster">
-          <YunaCrystalCrest size={30} paused={killActive} />
-          <div className="brand-title-group">
-            <div className="brand-name">
-              YUNA STUDIO
-              <span className="stream-badge" title={`Mind stream: ${status}`}>
-                <span
-                  className={`stream-dot ${
-                    status === 'live' ? 'live' : status === 'auth_required' ? 'error' : ''
-                  }`}
-                />
-                {status === 'live' ? 'LIVE SSE' : status.toUpperCase()}
-              </span>
+    <FaceTrackingProvider token={token}>
+      <div className="studio-shell">
+        <header className="studio-header">
+          <div className="brand-cluster">
+            <YunaCrystalCrest size={30} paused={killActive} />
+            <div className="brand-title-group">
+              <div className="brand-name">
+                YUNA STUDIO
+                <span className="stream-badge" title={`Mind stream: ${status}`}>
+                  <span
+                    className={`stream-dot ${
+                      status === 'live' ? 'live' : status === 'auth_required' ? 'error' : ''
+                    }`}
+                  />
+                  {status === 'live' ? 'LIVE SSE' : status.toUpperCase()}
+                </span>
+              </div>
+              <span className="brand-sub">PRISMA v3.0 · RUST-FIRST OBSERVATORY</span>
             </div>
-            <span className="brand-sub">PRISMA v3.0 · RUST-FIRST OBSERVATORY</span>
           </div>
-        </div>
 
-        <nav className="nav-rail" aria-label="Studio Sections">
-          {TABS.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                className={`nav-tab ${active ? 'active' : ''}`}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <Icon size={15} />
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
+          <nav className="nav-rail" aria-label="Studio Sections">
+            {TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`nav-tab ${active ? 'active' : ''}`}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <Icon size={15} />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
 
-        <div className="header-actions">
-          <button
-            type="button"
-            className="autonomy-pill"
-            onClick={() => setActiveTab('autonomy')}
-            title="Current Autonomy Level"
-          >
-            {autonomyLevel}
-          </button>
+          <div className="header-actions">
+            <HeaderCamPill />
+            <button
+              type="button"
+              className="autonomy-pill"
+              onClick={() => setActiveTab('autonomy')}
+              title="Current Autonomy Level"
+            >
+              {autonomyLevel}
+            </button>
 
           <button
             type="button"
@@ -332,7 +347,8 @@ export function App() {
           </form>
         </div>
       )}
-    </div>
+      </div>
+    </FaceTrackingProvider>
   );
 }
 

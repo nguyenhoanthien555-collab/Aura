@@ -1311,7 +1311,7 @@ async fn osu_mirror_search_download_osz_extract_and_headless_play() {
         Method::POST,
         "/api/game/osu/play",
         Some("hybrid-secret"),
-        Some(json!({ "song_id": idol_id, "mode": "headless" })),
+        Some(json!({ "song_id": idol_id, "mode": "headless", "humanize": false })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1762,6 +1762,163 @@ async fn osu_humanized_7_8_star_mood_autopick_and_f9_soft_stop_outro() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(tt_disc["running"], false);
+
+    acp.shutdown().await.expect("shutdown acp");
+    memory.close().await;
+}
+
+#[tokio::test]
+async fn one_click_live_status_profile_preflight_calibration_and_unified_kill_switch() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.path().join("Yuna-VTuber");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let state_file = dir.path().join("acp_state.json");
+    let db_path = dir.path().join("yuna_mind.db");
+
+    let (transport, acp, _cm, memory) =
+        build_hybrid_transport(dir.path(), &state_file, &db_path, &workspace).await;
+    transport
+        .osu_service()
+        .configure_for_test("http://127.0.0.1:9".to_owned(), dir.path().to_path_buf())
+        .await;
+    let app = transport.router();
+
+    // 1. All new 1-click Live Stream / Preflight / Calibrate endpoints fail closed without auth.
+    for (method, path, payload) in [
+        (Method::GET, "/api/game/osu/preflight", None),
+        (Method::POST, "/api/game/osu/preflight/fix", None),
+        (Method::GET, "/api/game/osu/calibrate", None),
+        (Method::POST, "/api/game/osu/calibrate", Some(json!({ "offset_x_px": 2 }))),
+        (Method::GET, "/api/stream/live-status", None),
+        (Method::POST, "/api/stream/go-live", Some(json!({}))),
+        (Method::POST, "/api/stream/stop-live", Some(json!({ "mode": "soft_outro" }))),
+        (Method::GET, "/api/stream/profile", None),
+    ] {
+        let (st, _) = send_json(&app, method.clone(), path, None, payload).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {path} must require auth");
+    }
+
+    // 2. Calibration updates persist and sanitize out-of-range offsets.
+    let (status, cal_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/calibrate",
+        Some("hybrid-secret"),
+        Some(json!({
+            "offset_x_px": 14,
+            "offset_y_px": -8,
+            "scale_mult": 1.05,
+            "audio_offset_ms": -18,
+            "run_probe": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cal_resp["calibration"]["offset_x_px"], 14);
+    assert_eq!(cal_resp["calibration"]["offset_y_px"], -8);
+    assert_eq!(cal_resp["calibration"]["audio_offset_ms"], -18);
+
+    // 3. Stream profile PUT/GET persists cleanly.
+    let (status, saved_prof) = send_json(
+        &app,
+        Method::PUT,
+        "/api/stream/profile",
+        Some("hybrid-secret"),
+        Some(json!({
+            "tiktok_username": "yuna_test_live",
+            "skill_tier": "expert_7_to_8_star",
+            "humanize_enabled": true,
+            "gameplay_mode": "takeover_only",
+            "auto_launch_osu": false,
+            "auto_launch_stage": false,
+            "auto_start_tts": false,
+            "auto_connect_tiktok": false,
+            "viewer_requests_enabled": true,
+            "guest_offline_confirmed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved_prof["profile"]["tiktok_username"], "yuna_test_live");
+    assert_eq!(saved_prof["profile"]["gameplay_mode"], "takeover_only");
+
+    // 4. Unified live-status returns preflight, telemetry, director, stage, tiktok, and osu blocks.
+    let (status, live_st) = send_json(
+        &app,
+        Method::GET,
+        "/api/stream/live-status",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(live_st["preflight"].is_object());
+    assert!(live_st["telemetry"].is_object());
+    assert!(live_st["director"].is_object());
+    assert_eq!(live_st["profile"]["tiktok_username"], "yuna_test_live");
+
+    // 5. Global KillSwitch blocks 1-click go-live AND osu stop does NOT mutate global KillSwitch.
+    let (status, stop_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/game/osu/stop",
+        Some("hybrid-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stop_resp["ok"], true);
+    assert!(!transport.mind().kill_switch().is_triggered());
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/autonomy/kill",
+        Some("hybrid-secret"),
+        Some(json!({ "active": true, "reason": "test_unified_kill" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, blocked_live) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/go-live",
+        Some("hybrid-secret"),
+        Some(json!({
+            "auto_launch_osu": false,
+            "auto_launch_stage": false,
+            "auto_start_tts": false,
+            "auto_connect_tiktok": false,
+            "guest_offline_confirmed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(blocked_live["ok"], false);
+
+    // Reset KillSwitch and verify soft_outro stop-live works cleanly.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/autonomy/kill",
+        Some("hybrid-secret"),
+        Some(json!({ "active": false, "action": "reset" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, stopped) = send_json(
+        &app,
+        Method::POST,
+        "/api/stream/stop-live",
+        Some("hybrid-secret"),
+        Some(json!({ "mode": "soft_outro" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stopped["ok"], true);
+    assert_eq!(stopped["is_live"], false);
 
     acp.shutdown().await.expect("shutdown acp");
     memory.close().await;

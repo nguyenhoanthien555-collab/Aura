@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   AppWindow,
   Check,
   Copy,
@@ -8,16 +9,19 @@ import {
   MessageSquare,
   Music2,
   PauseCircle,
-  Play,
   PlayCircle,
+  Radio,
   Send,
+  ShieldCheck,
   Sparkles,
   Square,
   Volume2,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
+import { CameraTrackerPanel } from '../components/CameraTrackerPanel';
 import { Yuna2DAvatar } from '../components/Yuna2DAvatar';
 import { DEMO_LIP_SYNC_TEXT, buildSpeechCadenceFrames } from '../utils/lipSync';
 import type {
@@ -27,8 +31,11 @@ import type {
   InnerMindEvent,
   LocalLlmStatusResponse,
   MindSnapshotPayload,
+  OsuLiveGameplayMode,
+  OsuSkillTier,
   OsuStatusResponse,
   StageWindowStatus,
+  StreamLiveStatusResponse,
 } from '../types/yuna';
 
 const YunaCompanionAura = lazy(() =>
@@ -189,18 +196,29 @@ export function StudioMindView({
   const [acpStatus, setAcpStatus] = useState<AcpStatusResponse | null>(null);
   const [localLlmStatus, setLocalLlmStatus] = useState<LocalLlmStatusResponse | null>(null);
   const [osuStatus, setOsuStatus] = useState<OsuStatusResponse | null>(null);
-  const [osuQuickBusy, setOsuQuickBusy] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<StreamLiveStatusResponse | null>(null);
+  const [liveTiktokUser, setLiveTiktokUser] = useState('');
+  const [liveSkillTier, setLiveSkillTier] = useState<OsuSkillTier>('expert_7_to_8_star');
+  const [liveGameplayMode, setLiveGameplayMode] =
+    useState<OsuLiveGameplayMode>('auto_dj_and_takeover');
+  const [profileInitialized, setProfileInitialized] = useState(false);
+  const [goLiveBusy, setGoLiveBusy] = useState(false);
+  const [preflightFixing, setPreflightFixing] = useState(false);
+  const [goLiveFeedback, setGoLiveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [bargingIn, setBargingIn] = useState(false);
   const [bargeInNote, setBargeInNote] = useState<string | null>(null);
   const bargeInTimerRef = useRef<number | null>(null);
 
   const loadHybridTelemetry = useCallback(async (): Promise<void> => {
-    const [acpResult, localResult, stageResult, osuResult] = await Promise.allSettled([
-      yunaApi.getAcpStatus(token),
-      yunaApi.getLocalLlmStatus(token),
-      yunaApi.getStageStatus(token),
-      yunaApi.getOsuStatus(token),
-    ]);
+    const [acpResult, localResult, stageResult, osuResult, streamResult] = await Promise.allSettled(
+      [
+        yunaApi.getAcpStatus(token),
+        yunaApi.getLocalLlmStatus(token),
+        yunaApi.getStageStatus(token),
+        yunaApi.getOsuStatus(token),
+        yunaApi.getStreamLiveStatus(token),
+      ],
+    );
     setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
     setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
     if (stageResult.status === 'fulfilled') {
@@ -209,56 +227,118 @@ export function StudioMindView({
     if (osuResult.status === 'fulfilled') {
       setOsuStatus(osuResult.value);
     }
-  }, [token]);
+    if (streamResult.status === 'fulfilled') {
+      const nextLive = streamResult.value;
+      setLiveStatus(nextLive);
+      if (!profileInitialized && nextLive.profile) {
+        setLiveTiktokUser(nextLive.profile.tiktok_username || '');
+        setLiveSkillTier(nextLive.profile.skill_tier);
+        setLiveGameplayMode(nextLive.profile.gameplay_mode);
+        setProfileInitialized(true);
+      }
+    }
+  }, [profileInitialized, token]);
 
   useEffect(() => {
     let active = true;
     const poll = async () => {
-      const [acpResult, localResult, stageResult, osuResult] = await Promise.allSettled([
-        yunaApi.getAcpStatus(token),
-        yunaApi.getLocalLlmStatus(token),
-        yunaApi.getStageStatus(token),
-        yunaApi.getOsuStatus(token),
-      ]);
       if (!active) return;
-      setAcpStatus(acpResult.status === 'fulfilled' ? acpResult.value : null);
-      setLocalLlmStatus(localResult.status === 'fulfilled' ? localResult.value : null);
-      if (stageResult.status === 'fulfilled') {
-        setStageStatus(stageResult.value);
-      }
-      if (osuResult.status === 'fulfilled') {
-        setOsuStatus(osuResult.value);
-      }
+      await loadHybridTelemetry();
     };
     void poll();
+    const pollMs = liveStatus?.is_live || liveStatus?.osu.live_playing ? 2500 : 8000;
     const timer = window.setInterval(() => {
       void poll();
-    }, 10000);
+    }, pollMs);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [token]);
+  }, [liveStatus?.is_live, liveStatus?.osu.live_playing, loadHybridTelemetry]);
 
-  const handleQuickActivateOsu = async () => {
-    setOsuQuickBusy(true);
+  const handleGoLive = async () => {
+    setGoLiveBusy(true);
+    setGoLiveFeedback(null);
     try {
-      if (osuStatus?.game_mode_active) {
-        await yunaApi.stopOsuSession(token);
-      } else {
-        await yunaApi.activateOsuMode(
-          {
-            active: true,
-            mode: 'headless',
-            viewer_requests_enabled: true,
-            auto_pick_enabled: true,
-          },
-          token,
-        );
-      }
+      const resp = await yunaApi.goLive(
+        {
+          tiktok_username: liveTiktokUser.trim().replace(/^@+/, ''),
+          skill_tier: liveSkillTier,
+          gameplay_mode: liveGameplayMode,
+          humanize_enabled: true,
+          auto_launch_osu: true,
+          auto_launch_stage: true,
+          auto_start_tts: true,
+          auto_connect_tiktok: liveTiktokUser.trim().length > 0,
+          viewer_requests_enabled: true,
+          guest_offline_confirmed: true,
+        },
+        token,
+      );
+      setLiveStatus(resp.live_status);
+      setGoLiveFeedback({
+        ok: true,
+        text:
+          liveGameplayMode === 'auto_dj_and_takeover'
+            ? 'Yuna ĐÃ LÊN SÓNG! Tự mở osu!lazer, Stage, TTS và bắt đầu Auto-DJ + Tự bắt nhịp!'
+            : 'Yuna ĐÃ LÊN SÓNG (Chế độ Tự Bắt Nhịp)! Anh mở bài nào trong osu!lazer là Yuna tự đánh ngay.',
+      });
       await loadHybridTelemetry();
+    } catch (err) {
+      setGoLiveFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể bắt đầu phiên Live osu!lazer.',
+      });
     } finally {
-      setOsuQuickBusy(false);
+      setGoLiveBusy(false);
+    }
+  };
+
+  const handleStopLive = async (mode: 'soft_outro' | 'hard_stop') => {
+    setGoLiveBusy(true);
+    setGoLiveFeedback(null);
+    try {
+      const resp = await yunaApi.stopLive(mode, token);
+      setLiveStatus(resp.live_status);
+      setGoLiveFeedback({
+        ok: true,
+        text:
+          mode === 'soft_outro'
+            ? resp.outro?.outro_spoken_vi ||
+              'Đã dừng chơi game (F9) — Yuna giữ mic & Stage để chào khán giả.'
+            : 'Đã dừng khẩn cấp toàn bộ game, giọng nói và cầu chat.',
+      });
+      await loadHybridTelemetry();
+    } catch (err) {
+      setGoLiveFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Lỗi dừng phiên Live.',
+      });
+    } finally {
+      setGoLiveBusy(false);
+    }
+  };
+
+  const handleFixPreflight = async () => {
+    setPreflightFixing(true);
+    setGoLiveFeedback(null);
+    try {
+      const resp = await yunaApi.applyOsuPreflightFix(token);
+      setGoLiveFeedback({
+        ok: true,
+        text: `Đã tối ưu framework.ini (${resp.fix.changes.join(', ')}) và lưu backup tự động!`,
+      });
+      await loadHybridTelemetry();
+    } catch (err) {
+      setGoLiveFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Cần đóng osu!lazer trước khi tự động sửa framework.ini.',
+      });
+    } finally {
+      setPreflightFixing(false);
     }
   };
 
@@ -391,73 +471,246 @@ export function StudioMindView({
     }
   };
 
+  const isLive = liveStatus?.is_live ?? false;
+  const preflight = liveStatus?.preflight ?? null;
+  const telem = liveStatus?.telemetry ?? null;
+  const director = liveStatus?.director ?? null;
+  const preflightBlockers = (preflight?.issues ?? [])
+    .filter((i) => i.severity === 'blocker' && i.code !== 'osu_not_installed')
+    .map((i) => i.message_vi);
+  const preflightWarnings = (preflight?.issues ?? [])
+    .filter((i) => i.severity !== 'blocker')
+    .map((i) => i.message_vi);
+  const canAutoFixPreflight = (preflight?.issues ?? []).some((i) => i.auto_fixable);
+  const hasRealTosu = telem?.connected && telem.source === 'tosu_websocket';
+  const banchoBlocked = Boolean(telem?.bancho_logged_in) || preflight?.guest_offline_verified === false;
+  const liveSongTitle =
+    (telem?.connected && telem.beatmap_title) ||
+    liveStatus?.osu.current_song?.title ||
+    osuStatus?.loaded_beatmap?.title ||
+    null;
+
   return (
     <div className="mind-layout">
-      {/* Top 3-Step Streamer Launch Bar */}
-      <div className="launch-stepper" aria-label="Quy trình lên sóng nhanh">
-        <div className="launch-step-card">
-          <div className="launch-step-meta">
-            <span className="kicker">BƯỚC 1 · TIKTOK STAGE</span>
-            <span className="launch-step-title">Cửa sổ Yuna (No-BG)</span>
-            <span className="launch-step-sub">
-              {stageStatus?.running ? 'Đang mở · Sẵn sàng Window Capture' : 'Chưa mở · Bấm để share lên TikTok'}
-            </span>
+      {/* 1-Click Live Stream Command Hero */}
+      <section
+        className={`go-live-hero ${isLive ? 'is-live' : ''}`}
+        aria-label="Điều khiển Live Stream osu!lazer 1 nút bấm"
+      >
+        <div className="go-live-hero-top">
+          <div className="go-live-brand-col">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="kicker">ONE-CLICK VTUBER STREAM COMMAND · OSU!LAZER LIVE</span>
+              {isLive && (
+                <span className="tag sakura" style={{ fontWeight: 700 }}>
+                  <span className="stream-dot live" />
+                  ON AIR · LIVE
+                </span>
+              )}
+              {liveStatus?.osu.live_playing && (
+                <span className="tag mint" style={{ fontWeight: 700 }}>
+                  ĐANG ĐIỀU KHIỂN CHUỘT &amp; Z/X
+                </span>
+              )}
+            </div>
+            <h2 className="go-live-heading">
+              {isLive
+                ? 'Yuna Đang Livestream Chơi osu!lazer'
+                : 'Bấm 1 Nút Để Yuna Lên Sóng Chơi osu!lazer'}
+            </h2>
+            <p className="go-live-sub">
+              Tự động mở osu!lazer (Guest/Offline), đồng bộ nhạc {hasRealTosu ? 'tosu ±2ms' : 'Visual Fallback'}, bật Stage trong suốt, giọng nói TTS &amp; đọc chat TikTok. Nhấn <strong>F9</strong> bất cứ lúc nào để nghỉ game, <strong>Ctrl+Shift+Y</strong> để dừng khẩn.
+            </p>
           </div>
-          <button
-            type="button"
-            className="btn-primary stage-launch-btn"
-            onClick={() => void handleLaunchStageWindow()}
-            disabled={stageBusy}
-          >
-            <AppWindow size={14} />
-            {stageStatus?.running ? 'Cập Nhật' : 'Mở Cửa Sổ'}
-          </button>
+
+          <div className="go-live-cta-col">
+            {!isLive ? (
+              <button
+                type="button"
+                className="go-live-primary-btn"
+                onClick={() => void handleGoLive()}
+                disabled={goLiveBusy || killActive || preflightBlockers.length > 0}
+              >
+                <Radio size={18} />
+                {goLiveBusy ? 'Đang khởi chạy hệ thống...' : 'BẮT ĐẦU LIVE CHƠI OSU!'}
+              </button>
+            ) : (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="go-live-softstop-btn"
+                  onClick={() => void handleStopLive('soft_outro')}
+                  disabled={goLiveBusy}
+                >
+                  <Square size={15} />
+                  {goLiveBusy ? 'Đang dừng...' : 'F9 · NGHỈ GAME & CHÀO VIEWERS'}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn barge-in-btn"
+                  onClick={() => void handleStopLive('hard_stop')}
+                  disabled={goLiveBusy}
+                  title="Dừng ngay cả osu!, giọng TTS và cầu chat TikTok"
+                >
+                  <X size={14} />
+                  Dừng Khẩn
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="launch-step-card">
-          <div className="launch-step-meta">
-            <span className="kicker">BƯỚC 2 · VIEWER REQUEST &amp; SEARCH</span>
-            <span className="launch-step-title">Chọn &amp; Tìm Bài osu!</span>
-            <span className="launch-step-sub">
-              {osuStatus
-                ? `${osuStatus.queue_pending} bài đang chờ · ${osuStatus.library_count} bài thư viện`
-                : 'Hỗ trợ !req từ chat & tự tìm bài'}
-            </span>
+        {/* Compact Persisted Stream Config Row */}
+        <div className="go-live-config-row">
+          <label className="go-live-field">
+            <span>Kênh TikTok Live</span>
+            <input
+              type="text"
+              className="field-input"
+              placeholder="@tiktok_id (tùy chọn)"
+              value={liveTiktokUser}
+              onChange={(e) => setLiveTiktokUser(e.target.value)}
+              disabled={isLive || goLiveBusy}
+            />
+          </label>
+          <label className="go-live-field">
+            <span>Trình độ Yuna</span>
+            <select
+              className="field-select"
+              value={liveSkillTier}
+              onChange={(e) => setLiveSkillTier(e.target.value as OsuSkillTier)}
+              disabled={goLiveBusy}
+            >
+              <option value="casual_5_star">5★ Giải trí</option>
+              <option value="expert_7_to_8_star">7★–8★ Cao thủ</option>
+              <option value="challenge_8_plus">8★+ Thử thách</option>
+            </select>
+          </label>
+          <label className="go-live-field">
+            <span>Kiểu chơi Live</span>
+            <select
+              className="field-select"
+              value={liveGameplayMode}
+              onChange={(e) => setLiveGameplayMode(e.target.value as OsuLiveGameplayMode)}
+              disabled={goLiveBusy}
+            >
+              <option value="auto_dj_and_takeover">Auto-DJ + Tự Bắt Nhịp (Khuyên dùng)</option>
+              <option value="takeover_only">Chỉ Tự Bắt Nhịp (Anh chọn bài)</option>
+            </select>
+          </label>
+          <div className="go-live-quick-links">
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ padding: '8px 13px', fontSize: 12 }}
+              onClick={onOpenOsuDeck}
+            >
+              <Music2 size={14} />
+              Chọn Bài &amp; Calib ({liveStatus?.osu.library_local_count ?? osuStatus?.library_count ?? 0})
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            style={{ padding: '7px 12px', fontSize: 12 }}
-            onClick={onOpenOsuDeck}
-          >
-            <Music2 size={14} />
-            Mở Chọn Bài
-          </button>
         </div>
 
-        <div className="launch-step-card">
-          <div className="launch-step-meta">
-            <span className="kicker">BƯỚC 3 · OSU! GAME ENGINE</span>
-            <span className="launch-step-title">Chế Độ Chơi Game</span>
-            <span className="launch-step-sub">
-              {osuStatus?.game_mode_active
-                ? `Đang bật (${osuStatus.play_mode === 'live' ? 'LIVE' : 'HEADLESS SAFE'})`
-                : osuStatus?.osu_install_detected
-                  ? 'osu!lazer Ready · Đang tắt input'
-                  : 'Sẵn sàng Headless Test'}
-            </span>
-          </div>
-          <button
-            type="button"
-            className={osuStatus?.game_mode_active ? 'icon-btn barge-in-btn' : 'btn-primary stage-launch-btn'}
-            onClick={() => void handleQuickActivateOsu()}
-            disabled={osuQuickBusy}
-          >
-            <Play size={13} />
-            {osuStatus?.game_mode_active ? 'Tắt Game' : 'Kích Hoạt'}
-          </button>
+        {/* 6 Live Readiness Pills */}
+        <div className="readiness-pills" role="status" aria-label="Trạng thái sẵn sàng livestream">
+          <span className={`tag ${preflight?.osu_running ? 'mint' : preflight?.osu_installed || osuStatus?.osu_install_detected ? 'sky' : 'amber'}`}>
+            osu!lazer: {preflight?.osu_running ? 'Đang mở' : preflight?.osu_installed || osuStatus?.osu_install_detected ? 'Sẵn sàng tự mở' : 'Chưa thấy'}
+          </span>
+          <span className={`tag ${hasRealTosu ? 'mint' : 'sky'}`}>
+            Sync: {hasRealTosu ? 'tosu ±2ms' : 'Visual Fallback'}
+          </span>
+          <span className={`tag ${stageStatus?.running ? 'mint' : ''}`}>
+            Stage: {stageStatus?.running ? 'Đang mở' : 'Tự mở khi Live'}
+          </span>
+          <span className={`tag ${director?.tts_ready ? 'mint' : 'amber'}`}>
+            Voice TTS: {director?.tts_ready ? director.tts_backend || 'Ready' : 'Tự bật khi Live'}
+          </span>
+          <span className={`tag ${liveStatus?.tiktok.running ? 'mint' : ''}`}>
+            TikTok: {liveStatus?.tiktok.running ? `@${liveStatus.tiktok.username}` : 'Chưa nối'}
+          </span>
+          <span className={`tag ${banchoBlocked ? 'danger' : 'mint'}`}>
+            <ShieldCheck size={11} />
+            {banchoBlocked ? 'BLOCKED · Bancho Online' : 'Guest / Offline Safe'}
+          </span>
         </div>
-      </div>
+
+        {/* Live Telemetry Bar when active */}
+        {(isLive || liveStatus?.osu.live_playing || hasRealTosu) && (
+          <div className="live-telemetry-bar">
+            <div className="live-telemetry-metric">
+              <span className="flag-label">Bài hiện tại</span>
+              <span className="live-telemetry-value">
+                {liveSongTitle ? `${liveSongTitle}${telem?.beatmap_version ? ` [${telem.beatmap_version}]` : ''}` : 'Đang chờ bài...'}
+              </span>
+            </div>
+            <div className="live-telemetry-metric">
+              <span className="flag-label">Cảnh</span>
+              <span className="live-telemetry-value">{(telem?.scene ?? 'unknown').toUpperCase()}</span>
+            </div>
+            <div className="live-telemetry-metric">
+              <span className="flag-label">Combo / Acc</span>
+              <span className="live-telemetry-value">
+                {hasRealTosu ? `${telem.combo}x · ${telem.accuracy_pct.toFixed(1)}%` : 'Visual Mode'}
+              </span>
+            </div>
+            <div className="live-telemetry-metric">
+              <span className="flag-label">HP / Miss</span>
+              <span className="live-telemetry-value">
+                {hasRealTosu ? `${Math.round(telem.hp_pct)}% · ${telem.misses} miss` : '—'}
+              </span>
+            </div>
+            {director?.last_spoken_text && (
+              <div className="live-telemetry-metric" style={{ flex: '1 1 260px' }}>
+                <span className="flag-label">Yuna vừa nói</span>
+                <span className="live-telemetry-value" style={{ fontWeight: 500 }}>
+                  &ldquo;{director.last_spoken_text}&rdquo;
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Preflight Blockers / Warnings + 1-Click Config Auto-Fix */}
+        {(preflightBlockers.length > 0 || preflightWarnings.length > 0) && (
+          <div className={`preflight-banner ${preflightBlockers.length > 0 ? 'blocker' : 'warning'}`}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {preflightBlockers.map((b, i) => (
+                  <div key={`blk-${i}`} style={{ fontWeight: 700 }}>
+                    Chặn an toàn: {b}
+                  </div>
+                ))}
+                {preflightWarnings.map((w, i) => (
+                  <div key={`warn-${i}`}>{w}</div>
+                ))}
+              </div>
+            </div>
+            {canAutoFixPreflight && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '7px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
+                onClick={() => void handleFixPreflight()}
+                disabled={preflightFixing}
+              >
+                <Wrench size={13} />
+                {preflightFixing ? 'Đang sửa...' : 'Tự chỉnh tối ưu osu!'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {(goLiveFeedback || liveStatus?.osu.last_error) && (
+          <div
+            className={`go-live-feedback ${
+              goLiveFeedback ? (goLiveFeedback.ok ? 'ok' : 'err') : 'err'
+            }`}
+          >
+            {goLiveFeedback ? goLiveFeedback.text : liveStatus?.osu.last_error}
+          </div>
+        )}
+      </section>
 
       {/* Left Visual Anchor: Companion Aura + PAD & 4-Drive Telemetry */}
       <section className="panel" aria-label="Yuna Companion Aura and Affect">
@@ -500,6 +753,7 @@ export function StudioMindView({
                   pleasure={affect.pad.pleasure}
                   arousal={affect.pad.arousal}
                   killActive={killActive}
+                  token={token}
                   latestSpoken={
                     events[0]?.outcome.status === 'thought_applied'
                       ? events[0].outcome.spoken_text
@@ -519,6 +773,7 @@ export function StudioMindView({
                   inFocusMode={snapshot?.in_focus_mode ?? false}
                   inVoiceCall={snapshot?.in_voice_call ?? false}
                   previewPaused={previewPaused}
+                  token={token}
                 />
               </Suspense>
             )}
@@ -577,8 +832,10 @@ export function StudioMindView({
         </div>
       </section>
 
-      {/* Right Column: Dedicated TikTok Stage -> Hybrid Brain Telemetry -> Inner Thought Stream -> Collapsible Dev Tick */}
+      {/* Right Column: Camera Face Tracking -> Dedicated TikTok Stage -> Hybrid Brain Telemetry -> Inner Thought Stream -> Collapsible Dev Tick */}
       <div className="mind-right-stack">
+        <CameraTrackerPanel token={token} />
+
         <section className="panel" aria-label="Dedicated Yuna Live Stage Window">
           <div className="panel-header">
             <div className="panel-title-group">

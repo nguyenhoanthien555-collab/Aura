@@ -21,9 +21,10 @@ use crate::{
     Transport,
     local_inference::{LocalLlmError, LocalLlmState, LocalLlmStatus},
     osu_service::{
-        OsuActivateRequest, OsuAutoPickRequest, OsuDownloadRequest, OsuEnqueueOutcome,
-        OsuLibraryScanRequest, OsuLoadBeatmapRequest, OsuOpenInGameRequest, OsuPlayRequest,
-        OsuQueueRequestBody, OsuSessionService, OsuSimulateRequest,
+        GoLiveRequest, OsuActivateRequest, OsuAutoPickRequest, OsuCalibrateRequest,
+        OsuDownloadRequest, OsuEnqueueOutcome, OsuLibraryScanRequest, OsuLoadBeatmapRequest,
+        OsuOpenInGameRequest, OsuPlayMode, OsuPlayRequest, OsuQueueRequestBody, OsuSessionService,
+        OsuSimulateRequest, StopLiveRequest, StreamProfile,
     },
     stage_window::StageLaunchRequest,
     unauthorized,
@@ -609,6 +610,12 @@ pub(crate) async fn post_osu_soft_stop(
     let spoken = payload["outro_spoken_vi"].as_str().unwrap_or("").to_owned();
     let prompt = payload["outro_prompt"].as_str().unwrap_or("").to_owned();
     OsuSessionService::broadcast_outro_to_mind(&state.mind, &spoken, &prompt).await;
+    if !spoken.is_empty() {
+        state
+            .osu_service
+            .speak_via_director(&spoken, "osu_soft_stop")
+            .await;
+    }
     let kill_active = state.mind.kill_switch().is_triggered();
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("kill_switch_active".to_owned(), json!(kill_active));
@@ -705,6 +712,7 @@ pub(crate) struct OsuSearchQuery {
     q: String,
     online: Option<bool>,
     limit: Option<usize>,
+    live_only: Option<bool>,
 }
 
 pub(crate) async fn get_osu_song_search(
@@ -717,14 +725,16 @@ pub(crate) async fn get_osu_song_search(
     }
     let include_online = query.online.unwrap_or(false);
     let limit = query.limit.unwrap_or(12).clamp(1, 30);
+    let exclude_builtins = query.live_only.unwrap_or(false);
     let results = state
         .osu_service
-        .search_songs(&query.q, include_online, limit)
+        .search_songs_filtered(&query.q, include_online, limit, exclude_builtins)
         .await;
     Json(json!({
         "ok": true,
         "query": query.q,
         "include_online": include_online,
+        "live_only": exclude_builtins,
         "results": results,
     }))
     .into_response()
@@ -938,7 +948,28 @@ pub(crate) async fn post_osu_play(
             req.social_energy = Some(mind_snap.affect.drives.social_energy as f32);
         }
     }
-    match state.osu_service.play_song(&req).await {
+    // Non-blocking background execution for Live Play so Studio UI stays instant & responsive
+    // across 2-6 minute songs (while Headless Play stays synchronous for deterministic reports/tests).
+    if req.mode == Some(OsuPlayMode::Live) && req.background.unwrap_or(true) {
+        return match state
+            .osu_service
+            .start_live_play_background(req, Some(Arc::clone(&state.mind)))
+            .await
+        {
+            Ok(started) => (StatusCode::ACCEPTED, Json(started)).into_response(),
+            Err(err) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "ok": false, "error": err })),
+            )
+                .into_response(),
+        };
+    }
+
+    match state
+        .osu_service
+        .play_song_with_mind(&req, Some(Arc::clone(&state.mind)))
+        .await
+    {
         Ok(outcome) => {
             if req.record_to_memory.unwrap_or(false)
                 && let Some(cm) = &state.conversation_manager
@@ -1207,6 +1238,165 @@ pub(crate) async fn post_stage_close(
         return unauthorized(reason);
     }
     Json(state.stage_window().close()).into_response()
+}
+
+pub(crate) async fn get_osu_preflight(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let report = state.osu_service.preflight_report().await;
+    Json(json!({ "ok": true, "preflight": report })).into_response()
+}
+
+pub(crate) async fn post_osu_preflight_fix(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    match state.osu_service.apply_preflight_fix().await {
+        Ok(fix) => {
+            let preflight = state.osu_service.preflight_report().await;
+            Json(json!({
+                "ok": true,
+                "fix": fix,
+                "preflight": preflight,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn get_osu_calibrate(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let calibration = state.osu_service.calibration_config().await;
+    Json(json!({ "ok": true, "calibration": calibration })).into_response()
+}
+
+pub(crate) async fn post_osu_calibrate(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    body: Option<Json<OsuCalibrateRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    match state.osu_service.update_calibration_and_probe(&req).await {
+        Ok((calibration, probe)) => Json(json!({
+            "ok": true,
+            "calibration": calibration,
+            "probe": probe,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn get_stream_live_status(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let snapshot = state
+        .osu_service
+        .live_status_snapshot(&state.mind, state.stage_window())
+        .await;
+    Json(snapshot).into_response()
+}
+
+pub(crate) async fn post_stream_go_live(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    body: Option<Json<GoLiveRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let port = resolve_transport_port(&headers);
+    let transport_url = format!("http://127.0.0.1:{port}");
+    match state
+        .osu_service
+        .go_live(
+            &req,
+            Arc::clone(&state.mind),
+            state.stage_window(),
+            &transport_url,
+            state.auth_token(),
+        )
+        .await
+    {
+        Ok(result) => Json(result).into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "ok": false, "is_live": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub(crate) async fn post_stream_stop_live(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    body: Option<Json<StopLiveRequest>>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    if let Some(cm) = &state.conversation_manager {
+        let mut ctrl = cm.osu_controller().lock().await;
+        let _ = ctrl.disarm();
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let result = state
+        .osu_service
+        .stop_live(&req, &state.mind, state.stage_window())
+        .await;
+    Json(result).into_response()
+}
+
+pub(crate) async fn get_stream_profile(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let profile = state.osu_service.get_stream_profile().await;
+    Json(json!({ "ok": true, "profile": profile })).into_response()
+}
+
+pub(crate) async fn put_stream_profile(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<StreamProfile>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    let saved = state.osu_service.save_stream_profile(body).await;
+    Json(json!({ "ok": true, "profile": saved })).into_response()
 }
 
 fn acp_disabled_response() -> Response {

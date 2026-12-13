@@ -163,3 +163,7 @@ scratch/
 
 # fast-anything local workspace (compiled .pyd, Cargo target/, call recordings)
 .fast/
+
+# Web Studio MediaPipe WASM/model assets (populated by web-studio/scripts/sync-mediapipe.mjs) and build output
+web-studio/public/mediapipe/
+web-studio/dist/

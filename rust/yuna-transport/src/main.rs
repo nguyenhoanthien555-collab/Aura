@@ -73,6 +73,9 @@ impl BridgeOptions {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    // Enable Per-Monitor DPI Awareness v2 before any Win32 window/cursor coordinate query
+    // so `osu!lazer` playfield coordinates match physical pixels across 100%/125%/150% DPI scaling.
+    let _ = yuna_world::game_engine::osu_state::enable_process_dpi_awareness();
     tracing_subscriber::fmt().with_target(false).try_init().ok();
     let port = match env::var("YUNA_TRANSPORT_PORT") {
         Ok(value) => value.parse::<u16>()?,
@@ -695,9 +698,16 @@ async fn serve_acp(
     let game_summarizer = Arc::new(tokio::sync::Mutex::new(
         yuna_world::game_engine::event_summarizer::GameEventSummarizer::default(),
     ));
+    let shared_osu_kill = yuna_world::game_engine::osu_input::KillSwitch::from_shared(
+        transport.mind().kill_switch().active_flag(),
+    );
     let osu_controller = Arc::new(tokio::sync::Mutex::new(
-        yuna_world::game_engine::osu_input::OsuKeyController::new(
+        yuna_world::game_engine::osu_input::OsuKeyController::with_guard(
             yuna_world::game_engine::osu_input::Win32KeyBackend::new(),
+            yuna_world::game_engine::osu_input::OsuInputGuard::new(
+                shared_osu_kill,
+                yuna_world::game_engine::osu_input::DEFAULT_MAX_FRAME_AGE_MS,
+            ),
         ),
     ));
     let voice_engine = Arc::new(tokio::sync::Mutex::new(

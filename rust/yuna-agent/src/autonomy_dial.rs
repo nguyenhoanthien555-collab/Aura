@@ -156,6 +156,12 @@ impl KillSwitch {
         self.active.load(Ordering::SeqCst)
     }
 
+    /// Exposes the underlying lock-free atomic kill flag so low-level hardware guards
+    /// (such as `yuna-world`'s osu! input guard) share the exact same `< 2ms` abort signal.
+    pub fn active_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.active)
+    }
+
     pub fn snapshot(&self) -> KillSignal {
         self.tx.borrow().clone()
     }

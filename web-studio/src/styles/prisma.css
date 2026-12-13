@@ -1430,3 +1430,393 @@ button {
   border: 1px solid var(--border-hairline);
   background: var(--bg-sunken);
 }
+
+/* One-Click Go-Live Stream Command Hero */
+.go-live-hero {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid rgba(183, 158, 235, 0.28);
+  background:
+    radial-gradient(circle at 12% 0%, rgba(183, 158, 235, 0.14), transparent 48%),
+    radial-gradient(circle at 92% 10%, rgba(217, 155, 190, 0.12), transparent 44%),
+    var(--bg-panel);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 16px 36px -18px rgba(8, 6, 14, 0.72);
+}
+
+.go-live-hero.is-live {
+  border-color: rgba(122, 208, 167, 0.48);
+  background:
+    radial-gradient(circle at 12% 0%, rgba(122, 208, 167, 0.14), transparent 48%),
+    radial-gradient(circle at 92% 10%, rgba(217, 155, 190, 0.14), transparent 44%),
+    var(--bg-panel);
+}
+
+.go-live-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.go-live-brand-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 360px;
+}
+
+.go-live-heading {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.go-live-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.go-live-sub strong {
+  color: var(--text-primary);
+}
+
+.go-live-cta-col {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.go-live-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 13px 22px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: linear-gradient(135deg, #d99bbe 0%, #b79eeb 55%, #7ad0a7 100%);
+  color: #16131f;
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  box-shadow: 0 10px 28px -8px rgba(183, 158, 235, 0.6);
+  transition: transform 140ms var(--ease-out), box-shadow 140ms var(--ease-out), opacity 140ms;
+}
+
+.go-live-primary-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 34px -8px rgba(183, 158, 235, 0.8);
+}
+
+.go-live-primary-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.go-live-softstop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 18px;
+  border-radius: 10px;
+  border: 1px solid rgba(232, 186, 120, 0.45);
+  background: rgba(232, 186, 120, 0.16);
+  color: #f8d9a6;
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out);
+}
+
+.go-live-softstop-btn:hover:not(:disabled) {
+  background: rgba(232, 186, 120, 0.26);
+}
+
+.go-live-config-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.1fr) minmax(150px, 0.9fr) minmax(210px, 1.3fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.go-live-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.go-live-field > span {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.go-live-quick-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.readiness-pills {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.live-telemetry-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-sunken);
+}
+
+.live-telemetry-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 110px;
+}
+
+.live-telemetry-value {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.preflight-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.preflight-banner.warning {
+  border: 1px solid rgba(232, 186, 120, 0.35);
+  background: rgba(232, 186, 120, 0.1);
+  color: #f4d5a0;
+}
+
+.preflight-banner.blocker {
+  border: 1px solid rgba(236, 111, 136, 0.45);
+  background: rgba(236, 111, 136, 0.13);
+  color: #ffb8c6;
+}
+
+.go-live-feedback {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.go-live-feedback.ok {
+  border: 1px solid rgba(122, 208, 167, 0.38);
+  background: rgba(122, 208, 167, 0.1);
+  color: #b7f0d4;
+}
+
+.go-live-feedback.err {
+  border: 1px solid rgba(236, 111, 136, 0.42);
+  background: rgba(236, 111, 136, 0.12);
+  color: #ffbecb;
+}
+
+.calib-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 980px) {
+  .go-live-config-row,
+  .calib-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .go-live-config-row,
+  .calib-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Webcam Face Tracking Panel */
+.camera-tracker-badges {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.camera-tracker-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.camera-tracker-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.camera-tracker-primary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.camera-device-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.camera-device-select-wrap .field-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.camera-tracker-toggles-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.camera-tracker-sliders {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.camera-slider-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-sunken);
+}
+
+.camera-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.camera-slider-field input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent-violet);
+}
+
+.camera-preview-row {
+  display: grid;
+  grid-template-columns: minmax(210px, 240px) 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.camera-preview-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: #120f1c;
+  overflow: hidden;
+}
+
+.camera-preview-video,
+.camera-preview-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.camera-preview-overlay {
+  pointer-events: none;
+}
+
+.camera-preview-pill {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(20, 17, 30, 0.78);
+  border: 1px solid rgba(183, 158, 235, 0.28);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.camera-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.camera-telemetry-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-sunken);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+@media (max-width: 720px) {
+  .camera-tracker-sliders,
+  .camera-preview-row {
+    grid-template-columns: 1fr;
+  }
+}

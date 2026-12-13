@@ -7,17 +7,22 @@ use serde::{Deserialize, Serialize};
 use crate::game_engine::{
     event_summarizer::{GameEventSummarizer, GameSummaryEvent, SummarizerConfig},
     osu_actuator::{
-        MockOsuActuator, OsuActuatorBackend, RecordedActuatorEvent, Win32OsuActuator, is_f9_pressed,
+        MockOsuActuator, OsuActuatorBackend, RecordedActuatorEvent, Win32HighResTimer,
+        Win32OsuActuator, is_f9_pressed, is_global_kill_hotkey_pressed,
     },
     osu_beatmap::{
-        HitObject, HitObjectKind, OSU_PLAYFIELD_HEIGHT, OSU_PLAYFIELD_WIDTH, OsuBeatmap,
-        OsuBeatmapSummary, OsuPlayfieldTransform,
+        HitObject, HitObjectKind, OSU_PLAYFIELD_HEIGHT, OSU_PLAYFIELD_WIDTH, OsuActiveMods,
+        OsuBeatmap, OsuBeatmapSummary, OsuPlayfieldTransform,
     },
     osu_input::{
-        DEFAULT_MAX_FRAME_AGE_MS, DEFAULT_TAP_DURATION_MS, KillSwitch, OsuInputGuard,
+        DEFAULT_MAX_FRAME_AGE_MS, DEFAULT_TAP_DURATION_MS, KillSwitch, OsuInputGuard, OsuKey,
         OsuNoteTiming, OsuTimingPlanner,
     },
-    osu_state::{OsuGameplayState, OsuScene, OsuWindowState, Win32OsuWindowReader},
+    osu_preflight::OsuCalibrationConfig,
+    osu_state::{
+        OsuGameplayState, OsuScene, OsuTelemetrySource, OsuWindowState, SharedOsuTelemetry,
+        Win32OsuWindowReader, is_bound_window_focused, query_client_viewport,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +155,8 @@ pub struct OsuSimulationReport {
     pub star_rating: f32,
     #[serde(default)]
     pub skill_tier: OsuSkillTier,
+    #[serde(default)]
+    pub telemetry_source: OsuTelemetrySource,
 }
 
 #[derive(Clone, Debug)]
@@ -158,6 +165,12 @@ pub struct LiveOsuPlaybackConfig {
     pub auto_focus_window: bool,
     pub start_delay_ms: u64,
     pub search_and_enter_title: Option<String>,
+    pub calibration: OsuCalibrationConfig,
+    pub active_mods: OsuActiveMods,
+    /// When true (e.g. Auto-Takeover), immediately skips notes earlier than current song clock.
+    pub allow_mid_song_join: bool,
+    /// Initial song clock (ms) when running without `tosu` WebSocket telemetry.
+    pub fallback_start_song_ms: i64,
 }
 
 impl Default for LiveOsuPlaybackConfig {
@@ -167,6 +180,10 @@ impl Default for LiveOsuPlaybackConfig {
             auto_focus_window: true,
             start_delay_ms: 1_500,
             search_and_enter_title: None,
+            calibration: OsuCalibrationConfig::default(),
+            active_mods: OsuActiveMods::default(),
+            allow_mid_song_join: true,
+            fallback_start_song_ms: 0,
         }
     }
 }
@@ -197,6 +214,7 @@ impl HeadlessOsuRunner {
             focused: true,
             valid: true,
             minimized: false,
+            elevated_mismatch: false,
         };
 
         let mut actuator = MockOsuActuator::new();
@@ -631,34 +649,475 @@ impl HeadlessOsuRunner {
             final_hp_pct,
             star_rating,
             skill_tier,
+            telemetry_source: OsuTelemetrySource::None,
         }
     }
 }
 
+/// Independent chronological key transition for decoupled 500 Hz live playback.
+/// Allows alternating `Z`/`X` overlap on 180-260 BPM streams while the cursor moves continuously.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlannedKeyEvent {
+    pub at_ms: f64,
+    pub key: OsuKey,
+    pub is_down: bool,
+    pub note_index: usize,
+}
+
+#[derive(Clone, Debug)]
+enum CursorSegment {
+    /// Holds steady at `pos` until `end_ms`.
+    Hold {
+        start_ms: f64,
+        end_ms: f64,
+        pos: (f64, f64),
+    },
+    /// Smoothly travels from `from` to `to` across `[start_ms, end_ms]` with optional human curve.
+    Approach {
+        start_ms: f64,
+        end_ms: f64,
+        from: (f64, f64),
+        to: (f64, f64),
+        humanize: bool,
+        arc_sign: f64,
+        arc_mag: f64,
+    },
+    /// Continuously tracks a Slider or Spinner object across `[start_ms, end_ms]`.
+    TrackObject {
+        start_ms: f64,
+        end_ms: f64,
+        object: HitObject,
+        spinner_rpm: f64,
+        aim_jitter_px: f64,
+        note_index: usize,
+    },
+}
+
+impl CursorSegment {
+    fn start_ms(&self) -> f64 {
+        match self {
+            Self::Hold { start_ms, .. }
+            | Self::Approach { start_ms, .. }
+            | Self::TrackObject { start_ms, .. } => *start_ms,
+        }
+    }
+
+    fn end_ms(&self) -> f64 {
+        match self {
+            Self::Hold { end_ms, .. }
+            | Self::Approach { end_ms, .. }
+            | Self::TrackObject { end_ms, .. } => *end_ms,
+        }
+    }
+
+    fn eval(&self, t_ms: f64) -> (f64, f64) {
+        match self {
+            Self::Hold { pos, .. } => *pos,
+            Self::Approach {
+                start_ms,
+                end_ms,
+                from,
+                to,
+                humanize,
+                arc_sign,
+                arc_mag,
+            } => {
+                let span = (end_ms - start_ms).max(1e-6);
+                let frac = ((t_ms - start_ms) / span).clamp(0.0, 1.0);
+                if *humanize {
+                    human_cursor_position(*from, *to, frac, *arc_sign, *arc_mag)
+                } else {
+                    let ease = minimum_jerk(frac);
+                    (
+                        (from.0 + (to.0 - from.0) * ease).clamp(0.0, OSU_PLAYFIELD_WIDTH),
+                        (from.1 + (to.1 - from.1) * ease).clamp(0.0, OSU_PLAYFIELD_HEIGHT),
+                    )
+                }
+            }
+            Self::TrackObject {
+                object,
+                spinner_rpm,
+                aim_jitter_px,
+                note_index,
+                ..
+            } => {
+                let clamped_ms = t_ms.max(0.0).round() as u64;
+                let follow = object.position_at_ms(clamped_ms, *spinner_rpm);
+                if *aim_jitter_px > 0.0 {
+                    apply_deterministic_jitter(
+                        follow,
+                        (*note_index as u64)
+                            .wrapping_mul(31)
+                            .wrapping_add(clamped_ms / 8),
+                        *aim_jitter_px,
+                    )
+                } else {
+                    follow
+                }
+            }
+        }
+    }
+}
+
+/// Precomputed decoupled timeline for live `osu!lazer` playback:
+/// cursor motion (`cursor_segments`) and `Z`/`X` keystroke events (`key_events`) advance
+/// independently on the same song clock so fast streams never freeze the cursor during taps.
+#[derive(Clone, Debug)]
+pub struct LiveTimelinePlan {
+    cursor_segments: Vec<CursorSegment>,
+    key_events: Vec<PlannedKeyEvent>,
+    initial_pos: (f64, f64),
+    final_pos: (f64, f64),
+    first_note_ms: f64,
+    end_song_ms: f64,
+}
+
+impl LiveTimelinePlan {
+    pub fn build(
+        beatmap: &OsuBeatmap,
+        profile: &OsuAimProfile,
+        active_mods: OsuActiveMods,
+    ) -> Self {
+        let prepared = beatmap.prepared_for_play(active_mods);
+        let center = (OSU_PLAYFIELD_WIDTH * 0.5, OSU_PLAYFIELD_HEIGHT * 0.5);
+        if prepared.hit_objects.is_empty() {
+            return Self {
+                cursor_segments: Vec::new(),
+                key_events: Vec::new(),
+                initial_pos: center,
+                final_pos: center,
+                first_note_ms: 0.0,
+                end_song_ms: 0.0,
+            };
+        }
+
+        let aim_lead = profile.aim_lead_ms.max(40) as f64;
+        let radius_px = prepared.difficulty.circle_radius_osu_px();
+        let humanize = profile.skill.humanize;
+        let star_rating = prepared.estimate_star_rating();
+        let mut human_engine =
+            HumanPlayEngine::new(&profile.skill, star_rating, prepared.difficulty.hp_drain_rate);
+        let mut planner = OsuTimingPlanner::new();
+
+        let mut cursor_segments: Vec<CursorSegment> =
+            Vec::with_capacity(prepared.hit_objects.len() * 2 + 2);
+        let mut raw_key_events: Vec<PlannedKeyEvent> =
+            Vec::with_capacity(prepared.hit_objects.len() * 2);
+
+        // Precompute note press times & humanized target offsets so cursor and keys share targets.
+        struct PlannedNoteMeta {
+            press_ms: f64,
+            end_ms: f64,
+            target: (f64, f64),
+            arc_sign: f64,
+            arc_mag: f64,
+            is_hold: bool,
+        }
+
+        let mut metas: Vec<PlannedNoteMeta> = Vec::with_capacity(prepared.hit_objects.len());
+        let mut prev_pos = center;
+        let mut prev_time_ms: Option<u64> = None;
+
+        for (idx, obj) in prepared.hit_objects.iter().enumerate() {
+            let dt_since_prev_ms = prev_time_ms
+                .map(|p| obj.time_ms.saturating_sub(p))
+                .unwrap_or(400);
+            let jump_dist = ((obj.x - prev_pos.0).powi(2) + (obj.y - prev_pos.1).powi(2)).sqrt();
+
+            let (press_ms, target, arc_sign, arc_mag) = if humanize {
+                let sample = human_engine.sample_note_variance(
+                    idx as u64,
+                    dt_since_prev_ms,
+                    jump_dist,
+                    radius_px,
+                    matches!(obj.kind, HitObjectKind::Spinner { .. }),
+                );
+                // Keep humanized live timing realistic without wildly sabotaging real gameplay.
+                let clamped_timing = sample.timing_jitter_ms.clamp(-24.0, 24.0);
+                let signed = profile.timing_offset_ms as f64 + clamped_timing;
+                let press = (obj.time_ms as f64 + signed).max(0.0);
+                let max_aim_err = (radius_px * 0.65).max(8.0);
+                let base_target = (
+                    (obj.x + sample.aim_dx.clamp(-max_aim_err, max_aim_err))
+                        .clamp(0.0, OSU_PLAYFIELD_WIDTH),
+                    (obj.y + sample.aim_dy.clamp(-max_aim_err, max_aim_err))
+                        .clamp(0.0, OSU_PLAYFIELD_HEIGHT),
+                );
+                let target =
+                    apply_deterministic_jitter(base_target, idx as u64, profile.aim_jitter_px);
+                (press, target, sample.arc_sign, sample.arc_mag)
+            } else {
+                let press = (obj.time_ms as f64 + profile.timing_offset_ms as f64).max(0.0);
+                let target =
+                    apply_deterministic_jitter((obj.x, obj.y), idx as u64, profile.aim_jitter_px);
+                (press, target, 0.0, 0.0)
+            };
+
+            let end_ms = if obj.is_hold() {
+                (obj.end_time_ms() as f64 + profile.timing_offset_ms as f64).max(press_ms + 24.0)
+            } else {
+                press_ms
+            };
+
+            metas.push(PlannedNoteMeta {
+                press_ms,
+                end_ms,
+                target,
+                arc_sign,
+                arc_mag,
+                is_hold: obj.is_hold(),
+            });
+
+            prev_pos = note_end_position(obj, profile.spinner_rpm);
+            prev_time_ms = Some(obj.time_ms);
+        }
+
+        // Build continuous cursor segments (never frozen by tap release durations!).
+        let mut cursor_time = 0.0f64;
+        let mut cursor_pos = center;
+
+        for (idx, (obj, meta)) in prepared.hit_objects.iter().zip(metas.iter()).enumerate() {
+            let approach_start = if idx == 0 {
+                (meta.press_ms - aim_lead.max(180.0)).max(0.0)
+            } else {
+                let gap = (meta.press_ms - cursor_time).max(0.0);
+                if gap <= aim_lead {
+                    cursor_time
+                } else {
+                    meta.press_ms - aim_lead
+                }
+            };
+
+            if approach_start > cursor_time + 0.5 {
+                cursor_segments.push(CursorSegment::Hold {
+                    start_ms: cursor_time,
+                    end_ms: approach_start,
+                    pos: cursor_pos,
+                });
+            }
+
+            let seg_start = approach_start.max(cursor_time);
+            if meta.press_ms > seg_start + 0.5 {
+                cursor_segments.push(CursorSegment::Approach {
+                    start_ms: seg_start,
+                    end_ms: meta.press_ms,
+                    from: cursor_pos,
+                    to: meta.target,
+                    humanize,
+                    arc_sign: meta.arc_sign,
+                    arc_mag: meta.arc_mag,
+                });
+            }
+
+            if meta.is_hold {
+                cursor_segments.push(CursorSegment::TrackObject {
+                    start_ms: meta.press_ms,
+                    end_ms: meta.end_ms,
+                    object: obj.clone(),
+                    spinner_rpm: profile.spinner_rpm,
+                    aim_jitter_px: profile.aim_jitter_px,
+                    note_index: idx,
+                });
+                cursor_time = meta.end_ms;
+                cursor_pos = note_end_position(obj, profile.spinner_rpm);
+            } else {
+                // On fast streams (gap <= 105ms), move immediately from press_ms to next note with 0 dwell!
+                // On slower jumps, briefly rest on the hit circle for 6-12ms for crisp hit registration.
+                let next_press = metas.get(idx + 1).map(|m| m.press_ms);
+                let dwell_ms = match next_press {
+                    Some(next_p) => {
+                        let gap = (next_p - meta.press_ms).max(0.0);
+                        if gap <= 105.0 {
+                            0.0
+                        } else {
+                            (gap * 0.12).min(12.0)
+                        }
+                    }
+                    None => 30.0,
+                };
+                if dwell_ms > 0.5 {
+                    cursor_segments.push(CursorSegment::Hold {
+                        start_ms: meta.press_ms,
+                        end_ms: meta.press_ms + dwell_ms,
+                        pos: meta.target,
+                    });
+                    cursor_time = meta.press_ms + dwell_ms;
+                } else {
+                    cursor_time = meta.press_ms;
+                }
+                cursor_pos = meta.target;
+            }
+        }
+
+        // Build independent alternating Z/X key events with natural hold duration (38-50ms)
+        // and clean per-key release clamping (alternate key can overlap on streams!).
+        let mut last_release_for_z: Option<usize> = None;
+        let mut last_release_for_x: Option<usize> = None;
+
+        for (idx, (obj, meta)) in prepared.hit_objects.iter().zip(metas.iter()).enumerate() {
+            let timing = if meta.is_hold {
+                OsuNoteTiming::hold(
+                    meta.press_ms.round() as u64,
+                    obj.end_time_ms().max(meta.press_ms.round() as u64 + 24),
+                )
+            } else {
+                OsuNoteTiming::tap(meta.press_ms.round() as u64)
+            };
+            let key = planner.plan_note(&timing).key;
+
+            // Ensure same-key previous release happens strictly before this press.
+            let prev_rel_slot = match key {
+                OsuKey::Z => &mut last_release_for_z,
+                OsuKey::X => &mut last_release_for_x,
+            };
+            if let Some(prev_idx) = *prev_rel_slot {
+                let prev_rel = &mut raw_key_events[prev_idx];
+                if prev_rel.at_ms >= meta.press_ms - 8.0 {
+                    prev_rel.at_ms = (meta.press_ms - 8.0).max(0.0);
+                }
+            }
+
+            // Natural tap hold duration (38..50ms) varies slightly by note index; sliders/spinners hold full duration.
+            let natural_tap_ms = 38.0 + ((idx % 5) as f64) * 3.0;
+            let release_ms = if meta.is_hold {
+                meta.end_ms.max(meta.press_ms + 24.0)
+            } else {
+                meta.press_ms + natural_tap_ms
+            };
+
+            raw_key_events.push(PlannedKeyEvent {
+                at_ms: meta.press_ms,
+                key,
+                is_down: true,
+                note_index: idx,
+            });
+            let rel_idx = raw_key_events.len();
+            raw_key_events.push(PlannedKeyEvent {
+                at_ms: release_ms,
+                key,
+                is_down: false,
+                note_index: idx,
+            });
+            *prev_rel_slot = Some(rel_idx);
+        }
+
+        // Chronological sort: if timestamps tie, process key-up before key-down to keep keys crisp.
+        raw_key_events.sort_by(|a, b| {
+            a.at_ms
+                .total_cmp(&b.at_ms)
+                .then_with(|| a.is_down.cmp(&b.is_down))
+                .then_with(|| a.note_index.cmp(&b.note_index))
+        });
+
+        let first_note_ms = metas.first().map(|m| m.press_ms).unwrap_or(0.0);
+        let last_key_ms = raw_key_events.last().map(|e| e.at_ms).unwrap_or(0.0);
+        let end_song_ms = last_key_ms.max(cursor_time) + 250.0;
+
+        Self {
+            cursor_segments,
+            key_events: raw_key_events,
+            initial_pos: center,
+            final_pos: cursor_pos,
+            first_note_ms,
+            end_song_ms,
+        }
+    }
+
+    pub fn key_events(&self) -> &[PlannedKeyEvent] {
+        &self.key_events
+    }
+
+    pub fn first_note_ms(&self) -> f64 {
+        self.first_note_ms
+    }
+
+    pub fn end_song_ms(&self) -> f64 {
+        self.end_song_ms
+    }
+
+    pub fn cursor_position_at(&self, t_ms: f64) -> (f64, f64) {
+        if self.cursor_segments.is_empty() {
+            return self.initial_pos;
+        }
+        if t_ms <= self.cursor_segments[0].start_ms() {
+            return self.cursor_segments[0].eval(self.cursor_segments[0].start_ms());
+        }
+        // Binary search the last segment whose start_ms <= t_ms.
+        let idx = self
+            .cursor_segments
+            .partition_point(|seg| seg.start_ms() <= t_ms)
+            .saturating_sub(1);
+        let seg = &self.cursor_segments[idx];
+        if t_ms > seg.end_ms() && idx + 1 >= self.cursor_segments.len() {
+            return self.final_pos;
+        }
+        seg.eval(t_ms.clamp(seg.start_ms(), seg.end_ms()))
+    }
+}
+
 /// Real-time Win32 `osu!` playback runner using [`Win32OsuWindowReader`] and [`Win32OsuActuator`].
-/// Restores/focuses the `osu!` window when `cfg.auto_focus_window` is enabled, checks
-/// `stop_flag`, `is_f9_pressed()`, `kill_switch`, and window focus on every tick, and
-/// unconditionally calls `release_all()` before exiting.
+/// Thin backward-compatible entry point delegating to [`run_live_playback_closed_loop`].
 pub fn run_live_playback(
     beatmap: &OsuBeatmap,
     cfg: &LiveOsuPlaybackConfig,
     stop_flag: &AtomicBool,
     kill_switch: &KillSwitch,
 ) -> Result<OsuSimulationReport, String> {
+    run_live_playback_closed_loop(beatmap, cfg, None, stop_flag, kill_switch, |_| {})
+}
+
+/// Decoupled 500 Hz closed-loop Win32 `osu!lazer` playback engine.
+///
+/// - Acquires 1ms Windows system timer resolution ([`Win32HighResTimer`]).
+/// - Runs continuous cursor tracking and independent alternating `Z`/`X` keystroke scheduling
+///   so streams never pause the cursor during tap holds.
+/// - Synchronizes tightly against `tosu` WebSocket v2 audio clock when available (handling
+///   lead-in, Pause, Quick Retry, Mods, Bancho online guard, and real Pass/Fail/Results metrics),
+///   and degrades cleanly to the calibrated local clock when `tosu` is absent.
+/// - Performs O(1) bound-HWND focus verification on every tick (zero `EnumWindows` inside loop)
+///   and unconditionally releases all held keys before returning.
+pub fn run_live_playback_closed_loop<F>(
+    beatmap: &OsuBeatmap,
+    cfg: &LiveOsuPlaybackConfig,
+    telemetry: Option<&SharedOsuTelemetry>,
+    stop_flag: &AtomicBool,
+    kill_switch: &KillSwitch,
+    mut on_event: F,
+) -> Result<OsuSimulationReport, String>
+where
+    F: FnMut(&GameSummaryEvent),
+{
     if stop_flag.load(Ordering::SeqCst) {
         return Err("live playback aborted: stop flag is set".to_owned());
     }
     if kill_switch.is_triggered() {
         return Err("live playback aborted: kill switch is active".to_owned());
     }
-    if is_f9_pressed() {
-        return Err("live playback aborted: F9 emergency stop is pressed".to_owned());
+    if is_f9_pressed() || is_global_kill_hotkey_pressed() {
+        return Err("live playback aborted: emergency stop hotkey is pressed".to_owned());
+    }
+    if let Some(telem) = telemetry {
+        let snap = telem.current();
+        if snap.connected && snap.bancho_logged_in {
+            return Err(
+                "live playback blocked: Bancho online account detected; switch to Guest / Offline"
+                    .to_owned(),
+            );
+        }
     }
 
     let reader = Win32OsuWindowReader::new();
     let mut window = reader.query_window();
     if !window.valid || window.hwnd == 0 || window.pid == 0 {
-        return Err("osu! window not found; please open osu! before starting live playback".to_owned());
+        return Err(
+            "osu! window not found; please open osu!lazer before starting live playback".to_owned(),
+        );
+    }
+    if window.elevated_mismatch {
+        return Err(
+            "osu!lazer is running as Administrator while Yuna is not; restart osu!lazer without Admin"
+                .to_owned(),
+        );
     }
 
     if (window.minimized || !window.focused) && cfg.auto_focus_window {
@@ -677,9 +1136,14 @@ pub fn run_live_playback(
         return Err("osu! window is minimized or not focused; refusing live input".to_owned());
     }
 
-    let Some(transform) = OsuPlayfieldTransform::from_viewport(window.viewport) else {
-        return Err("osu! window reported invalid viewport bounds".to_owned());
-    };
+    let calibration = cfg.calibration.sanitized();
+    let mut transform = OsuPlayfieldTransform::from_viewport_with_calibration(
+        window.viewport,
+        calibration.offset_x_px,
+        calibration.offset_y_px,
+        calibration.scale_mult,
+    )
+    .ok_or_else(|| "osu! window reported invalid viewport bounds".to_owned())?;
 
     let mut guard = OsuInputGuard::new(kill_switch.clone(), 120);
     let disarmed_by_default = !guard.armed;
@@ -692,16 +1156,14 @@ pub fn run_live_playback(
         .bind_viewport(window.viewport)
         .map_err(|err| format!("failed to bind Win32OsuActuator viewport: {err}"))?;
 
+    let bound_hwnd = window.hwnd;
+    let _high_res_timer = Win32HighResTimer::acquire();
+
+    // Legacy quick search hook (kept for callers that pass `search_and_enter_title` directly).
     if let Some(ref title) = cfg.search_and_enter_title {
         let trimmed = title.trim();
         if !trimmed.is_empty() {
-            if let Err(reason) =
-                live_guard_check(&reader, &mut guard, &mut actuator, stop_flag, kill_switch)
-            {
-                let _ = actuator.release_all();
-                guard.disarm();
-                return Err(reason);
-            }
+            live_fast_guard_check(bound_hwnd, &mut guard, &mut actuator, stop_flag, kill_switch)?;
             if let Err(err) = actuator.send_search_and_enter(trimmed) {
                 let _ = actuator.release_all();
                 guard.disarm();
@@ -715,7 +1177,30 @@ pub fn run_live_playback(
     let star_rating = beatmap_summary.star_rating;
     let skill_tier = cfg.profile.skill.tier;
 
-    let effective_start_delay_ms = if cfg.start_delay_ms > 0 {
+    // Resolve active mods from telemetry if live `tosu` is connected, else config.
+    let active_mods = telemetry
+        .map(SharedOsuTelemetry::current)
+        .filter(|s| s.connected && (!s.mods_name.is_empty() || s.mods_bitmask != 0))
+        .map(|s| {
+            if s.mods_bitmask != 0 {
+                OsuActiveMods::from_bitmask(s.mods_bitmask)
+            } else {
+                OsuActiveMods::from_acronym_str(&s.mods_name)
+            }
+        })
+        .unwrap_or(cfg.active_mods);
+    let speed_mult = active_mods.speed_multiplier();
+
+    let plan = LiveTimelinePlan::build(beatmap, &cfg.profile, active_mods);
+
+    // Optional pre-start delay when running without `tosu` closed-loop sync.
+    let using_tosu_initial = telemetry
+        .and_then(|t| t.projected_audio_time_ms(speed_mult, calibration.audio_offset_ms))
+        .is_some();
+
+    let effective_start_delay_ms = if using_tosu_initial {
+        0
+    } else if cfg.start_delay_ms > 0 {
         cfg.start_delay_ms
     } else if cfg
         .search_and_enter_title
@@ -731,10 +1216,8 @@ pub fn run_live_playback(
         let delay_start = Instant::now();
         while (delay_start.elapsed().as_millis() as u64) < effective_start_delay_ms {
             if let Err(reason) =
-                live_guard_check(&reader, &mut guard, &mut actuator, stop_flag, kill_switch)
+                live_fast_guard_check(bound_hwnd, &mut guard, &mut actuator, stop_flag, kill_switch)
             {
-                let _ = actuator.release_all();
-                guard.disarm();
                 return Ok(aborted_empty_report(
                     beatmap_summary,
                     star_rating,
@@ -745,24 +1228,10 @@ pub fn run_live_playback(
                     false,
                 ));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(8));
         }
     }
 
-    let tick_ms = cfg.profile.tick_ms.clamp(2, 25);
-    let aim_lead = cfg.profile.aim_lead_ms.max(20);
-    let radius_px = beatmap.difficulty.circle_radius_osu_px();
-    let w300 = beatmap.difficulty.hit_window_300_ms();
-    let w100 = beatmap.difficulty.hit_window_100_ms();
-    let w50 = beatmap.difficulty.hit_window_50_ms();
-    let humanize = cfg.profile.skill.humanize;
-
-    let mut human_engine = HumanPlayEngine::new(
-        &cfg.profile.skill,
-        star_rating,
-        beatmap.difficulty.hp_drain_rate,
-    );
-    let mut planner = OsuTimingPlanner::new();
     let mut summarizer = GameEventSummarizer::new(SummarizerConfig {
         combo_step: 25,
         combo_cooldown_ms: 2_500,
@@ -772,25 +1241,21 @@ pub fn run_live_playback(
     let mut summarized_events: Vec<GameSummaryEvent> = Vec::new();
     let mut brain_prompts: Vec<String> = Vec::new();
 
-    let mut current_osu_pos = (OSU_PLAYFIELD_WIDTH * 0.5, OSU_PLAYFIELD_HEIGHT * 0.5);
-    let mut prev_note_end_pos = current_osu_pos;
-    let mut prev_note_time_ms: Option<u64> = None;
-
-    let mut hits_300 = 0u32;
-    let mut hits_100 = 0u32;
-    let mut hits_50 = 0u32;
-    let mut misses = 0u32;
-    let mut combo = 0u32;
-    let mut max_combo = 0u32;
-    let mut score = 0u64;
-    let mut cursor_moves = 0usize;
-    let mut key_presses = 0usize;
-    let mut key_releases = 0usize;
-    let mut aborted_reason: Option<String> = None;
-    let mut map_failed = false;
-
-    let origin = Instant::now();
-    let mut clock_ms = 0u64;
+    let emit_summaries = |summarizer: &mut GameEventSummarizer,
+                          state: &OsuGameplayState,
+                          now_ms: u64,
+                          out_events: &mut Vec<GameSummaryEvent>,
+                          out_prompts: &mut Vec<String>,
+                          cb: &mut F| {
+        let batch = summarizer.update(state, now_ms);
+        if !batch.is_empty() {
+            out_prompts.push(GameEventSummarizer::format_for_brain(&batch));
+            for ev in &batch {
+                cb(ev);
+            }
+            out_events.extend(batch);
+        }
+    };
 
     let initial_state = OsuGameplayState {
         scene: OsuScene::Playing,
@@ -803,356 +1268,406 @@ pub fn run_live_playback(
         accuracy: 100.0,
         captured_at_ms: 0,
     };
-    collect_summaries(
+    emit_summaries(
         &mut summarizer,
         &initial_state,
         0,
         &mut summarized_events,
         &mut brain_prompts,
+        &mut on_event,
     );
 
-    let total_notes = beatmap.hit_objects.len().max(1);
+    let key_events = plan.key_events();
+    let mut next_key_idx = 0usize;
+    let mut cursor_moves = 0usize;
+    let mut key_presses = 0usize;
+    let mut key_releases = 0usize;
+    let mut aborted_reason: Option<String> = None;
+    let mut map_failed = false;
+    let mut telemetry_source = if using_tosu_initial {
+        OsuTelemetrySource::TosuWebsocket
+    } else if telemetry.is_some_and(|t| {
+        let s = t.current();
+        s.connected && s.source == OsuTelemetrySource::VisualFallback
+    }) {
+        OsuTelemetrySource::VisualFallback
+    } else {
+        OsuTelemetrySource::None
+    };
 
-    for (idx, obj) in beatmap.hit_objects.iter().enumerate() {
-        let dt_since_prev_ms = prev_note_time_ms
-            .map(|prev_t| obj.time_ms.saturating_sub(prev_t))
-            .unwrap_or(400);
-        let jump_dist = ((obj.x - prev_note_end_pos.0).powi(2)
-            + (obj.y - prev_note_end_pos.1).powi(2))
-        .sqrt();
+    // Real telemetry accumulators (only trusted when `tosu` is live).
+    let mut real_hits_300 = 0u32;
+    let mut real_hits_100 = 0u32;
+    let mut real_hits_50 = 0u32;
+    let mut real_misses = 0u32;
+    let mut real_combo = 0u32;
+    let mut real_max_combo = 0u32;
+    let mut real_score = 0u64;
+    let mut real_accuracy = 100.0f32;
+    let mut real_hp = 100.0f32;
+    let mut real_min_hp = 100.0f32;
+    let mut clutch_dipped = false;
+    let mut clutch_emitted = false;
+    let mut clutch_lowest_hp = 100.0f32;
 
-        let (note_press_ms, timing_err_ms, target_start, arc_sign, arc_mag) = if humanize {
-            let sample = human_engine.sample_note_variance(
-                idx as u64,
-                dt_since_prev_ms,
-                jump_dist,
-                radius_px,
-                matches!(obj.kind, HitObjectKind::Spinner { .. }),
-            );
-            let signed_offset = cfg.profile.timing_offset_ms as f64 + sample.timing_jitter_ms;
-            let press_ms = ((obj.time_ms as i64) + signed_offset.round() as i64)
-                .max(clock_ms as i64) as u64;
-            let base_target = (
-                (obj.x + sample.aim_dx).clamp(0.0, OSU_PLAYFIELD_WIDTH),
-                (obj.y + sample.aim_dy).clamp(0.0, OSU_PLAYFIELD_HEIGHT),
-            );
-            let target =
-                apply_deterministic_jitter(base_target, idx as u64, cfg.profile.aim_jitter_px);
-            (
-                press_ms,
-                signed_offset.abs(),
-                target,
-                sample.arc_sign,
-                sample.arc_mag,
-            )
-        } else {
-            let press_ms = ((obj.time_ms as i64) + cfg.profile.timing_offset_ms).max(0) as u64;
-            let target =
-                apply_deterministic_jitter((obj.x, obj.y), idx as u64, cfg.profile.aim_jitter_px);
-            (
-                press_ms,
-                (press_ms as f64 - obj.time_ms as f64).abs(),
-                target,
-                0.0,
-                0.0,
-            )
-        };
+    let loop_started = Instant::now();
+    let mut fallback_origin = Instant::now();
+    let mut fallback_base_song_ms =
+        cfg.fallback_start_song_ms as f64 + calibration.audio_offset_ms as f64;
+    let mut prev_song_ms: Option<f64> = None;
+    let mut saw_playing_in_tosu = false;
+    let mut last_screen_pos: Option<(i32, i32)> = None;
+    let mut last_move_at = Instant::now();
+    let mut last_viewport_poll = Instant::now();
+    let mut last_telemetry_summary_at = Instant::now();
+    let mut last_song_ms_u64 = 0u64;
 
-        let aim_start_ms = note_press_ms.saturating_sub(aim_lead).max(clock_ms);
-        let from_pos = current_osu_pos;
+    // If joining mid-song (Auto-Takeover), fast-forward past stale notes without key burst.
+    if cfg.allow_mid_song_join
+        && let Some(now_song_ms) = telemetry
+            .and_then(|t| t.projected_audio_time_ms(speed_mult, calibration.audio_offset_ms))
+    {
+        while next_key_idx < key_events.len() && key_events[next_key_idx].at_ms < now_song_ms - 80.0
+        {
+            next_key_idx += 1;
+        }
+        fallback_origin = Instant::now();
+        fallback_base_song_ms = now_song_ms;
+        prev_song_ms = Some(now_song_ms);
+    }
 
-        // 1. Real-time cursor approach phase.
-        let mut t_ms = aim_start_ms;
-        loop {
-            if let Err(reason) = live_sleep_until(
-                origin,
-                t_ms,
-                &reader,
-                &mut guard,
-                &mut actuator,
-                stop_flag,
-                kill_switch,
-            ) {
-                aborted_reason = Some(reason);
+    // 500 Hz decoupled closed-loop execution loop (2ms target frame).
+    const TICK_PERIOD: Duration = Duration::from_millis(2);
+    loop {
+        if let Err(reason) =
+            live_fast_guard_check(bound_hwnd, &mut guard, &mut actuator, stop_flag, kill_switch)
+        {
+            aborted_reason = Some(reason);
+            break;
+        }
+
+        // Refresh window client viewport every 250ms in case window moved/resized.
+        if last_viewport_poll.elapsed() >= Duration::from_millis(250) {
+            last_viewport_poll = Instant::now();
+            if let Some(vp) = query_client_viewport(bound_hwnd)
+                && vp != window.viewport
+            {
+                window.viewport = vp;
+                if let Some(t) = OsuPlayfieldTransform::from_viewport_with_calibration(
+                    vp,
+                    calibration.offset_x_px,
+                    calibration.offset_y_px,
+                    calibration.scale_mult,
+                ) {
+                    transform = t;
+                    let _ = actuator.bind_viewport(vp);
+                }
+            }
+        }
+
+        // Pull live telemetry if connected.
+        let mut tosu_song_ms: Option<f64> = None;
+        if let Some(telem) = telemetry {
+            let (snap, _) = telem.snapshot();
+            if snap.connected && snap.bancho_logged_in {
+                aborted_reason = Some("bancho_online_account_detected".to_owned());
                 break;
             }
-            let span = note_press_ms.saturating_sub(aim_start_ms);
-            let frac = if span == 0 {
-                1.0
+            if snap.source == OsuTelemetrySource::TosuWebsocket && snap.connected {
+                telemetry_source = OsuTelemetrySource::TosuWebsocket;
+                if snap.scene == OsuScene::Playing {
+                    saw_playing_in_tosu = true;
+                }
+                if snap.paused {
+                    let _ = actuator.release_all();
+                    std::thread::sleep(Duration::from_millis(16));
+                    continue;
+                }
+                if saw_playing_in_tosu {
+                    match snap.scene {
+                        OsuScene::Fail => {
+                            map_failed = true;
+                            real_hits_300 = snap.hits_300;
+                            real_hits_100 = snap.hits_100;
+                            real_hits_50 = snap.hits_50;
+                            real_misses = snap.misses;
+                            real_combo = snap.combo;
+                            real_max_combo = real_max_combo.max(snap.max_combo);
+                            real_score = snap.score;
+                            real_accuracy = snap.accuracy_pct;
+                            real_hp = 0.0;
+                            real_min_hp = 0.0;
+                            break;
+                        }
+                        OsuScene::Results => {
+                            real_hits_300 = snap.hits_300;
+                            real_hits_100 = snap.hits_100;
+                            real_hits_50 = snap.hits_50;
+                            real_misses = snap.misses;
+                            real_combo = snap.combo;
+                            real_max_combo = real_max_combo.max(snap.max_combo);
+                            real_score = snap.score;
+                            real_accuracy = snap.accuracy_pct;
+                            real_hp = snap.hp_pct;
+                            real_min_hp = real_min_hp.min(snap.hp_pct);
+                            break;
+                        }
+                        OsuScene::SongSelect | OsuScene::Menu
+                            if loop_started.elapsed() >= Duration::from_millis(1_500) =>
+                        {
+                            aborted_reason = Some("exited_to_menu_or_song_select".to_owned());
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Update real gameplay metrics from `tosu`.
+                real_hits_300 = snap.hits_300;
+                real_hits_100 = snap.hits_100;
+                real_hits_50 = snap.hits_50;
+                real_misses = snap.misses;
+                real_combo = snap.combo;
+                real_max_combo = real_max_combo.max(snap.max_combo.max(snap.combo));
+                real_score = snap.score;
+                real_accuracy = snap.accuracy_pct;
+                real_hp = snap.hp_pct;
+                if snap.hp_pct > 0.0 {
+                    real_min_hp = real_min_hp.min(snap.hp_pct);
+                }
+
+                if snap.hp_pct > 0.0 && snap.hp_pct < 18.0 {
+                    clutch_dipped = true;
+                    clutch_lowest_hp = clutch_lowest_hp.min(snap.hp_pct);
+                } else if clutch_dipped && !clutch_emitted && snap.hp_pct >= 28.0 {
+                    clutch_emitted = true;
+                    let clutch_ev = GameSummaryEvent::ClutchSave {
+                        beatmap_title: beatmap_title.clone(),
+                        lowest_hp_pct: clutch_lowest_hp,
+                        combo: real_combo,
+                        timestamp_ms: snap.audio_time_ms.max(0) as u64,
+                    };
+                    on_event(&clutch_ev);
+                    brain_prompts.push(clutch_ev.format_for_brain());
+                    summarized_events.push(clutch_ev);
+                }
+
+                if last_telemetry_summary_at.elapsed() >= Duration::from_millis(120) {
+                    last_telemetry_summary_at = Instant::now();
+                    let now_u64 = snap.audio_time_ms.max(0) as u64;
+                    let tick_state = OsuGameplayState {
+                        scene: OsuScene::Playing,
+                        window: window.clone(),
+                        beatmap_title: beatmap_title.clone(),
+                        combo: real_combo,
+                        max_combo: real_max_combo,
+                        misses: real_misses,
+                        score: real_score,
+                        accuracy: real_accuracy,
+                        captured_at_ms: now_u64,
+                    };
+                    emit_summaries(
+                        &mut summarizer,
+                        &tick_state,
+                        now_u64,
+                        &mut summarized_events,
+                        &mut brain_prompts,
+                        &mut on_event,
+                    );
+                }
+
+                tosu_song_ms =
+                    telem.projected_audio_time_ms(speed_mult, calibration.audio_offset_ms);
+            } else if snap.source == OsuTelemetrySource::VisualFallback
+                && snap.connected
+                && loop_started.elapsed() >= Duration::from_millis(3_500)
+                && matches!(snap.scene, OsuScene::Results | OsuScene::SongSelect | OsuScene::Menu)
+            {
+                telemetry_source = OsuTelemetrySource::VisualFallback;
+                if snap.scene == OsuScene::Results {
+                    break;
+                }
+            }
+        }
+
+        let song_ms = if let Some(t) = tosu_song_ms {
+            // Re-anchor fallback clock seamlessly in case `tosu` briefly disconnects mid-song.
+            fallback_origin = Instant::now();
+            fallback_base_song_ms = t;
+            t
+        } else {
+            fallback_base_song_ms + (fallback_origin.elapsed().as_secs_f64() * 1000.0) * speed_mult
+        };
+
+        // Detect Quick Retry (audio clock jumped backward by > 350ms).
+        if let Some(prev) = prev_song_ms
+            && song_ms + 350.0 < prev
+        {
+            let _ = actuator.release_all();
+            next_key_idx = key_events.partition_point(|e| e.at_ms < song_ms - 10.0);
+        }
+        prev_song_ms = Some(song_ms);
+        last_song_ms_u64 = song_ms.max(0.0).round() as u64;
+
+        // 1. Dispatch all due key events (Z/X press or release) independently from cursor tracking.
+        while next_key_idx < key_events.len() && key_events[next_key_idx].at_ms <= song_ms {
+            let ev = key_events[next_key_idx];
+            next_key_idx += 1;
+            // Skip stale key-down events if clock jumped forward > 180ms (e.g. seek/resume),
+            // while always honoring key-up releases so keys never stick.
+            if ev.is_down && song_ms - ev.at_ms > 180.0 {
+                continue;
+            }
+            if let Err(err) = actuator.send_key(ev.key, ev.is_down) {
+                aborted_reason = Some(format!("win32 key event failed: {err}"));
+                break;
+            }
+            if ev.is_down {
+                key_presses += 1;
             } else {
-                (t_ms.saturating_sub(aim_start_ms) as f64 / span as f64).clamp(0.0, 1.0)
-            };
-            let (ox, oy) = if humanize {
-                human_cursor_position(from_pos, target_start, frac, arc_sign, arc_mag)
-            } else {
-                let ease = minimum_jerk(frac);
-                (
-                    from_pos.0 + (target_start.0 - from_pos.0) * ease,
-                    from_pos.1 + (target_start.1 - from_pos.1) * ease,
-                )
-            };
-            current_osu_pos = (ox, oy);
-            let (sx, sy) = transform.osu_to_screen(ox, oy);
+                key_releases += 1;
+            }
+        }
+        if aborted_reason.is_some() {
+            break;
+        }
+
+        // 2. Continuously update cursor position along smooth trajectory (500 Hz).
+        let (ox, oy) = plan.cursor_position_at(song_ms);
+        let (sx, sy) = transform.osu_to_screen(ox, oy);
+        let should_send_move = match last_screen_pos {
+            None => true,
+            Some((px, py)) => px != sx || py != sy || last_move_at.elapsed() >= Duration::from_millis(8),
+        };
+        if should_send_move {
             if let Err(err) = actuator.move_cursor(sx, sy) {
                 aborted_reason = Some(format!("win32 move_cursor failed: {err}"));
                 break;
             }
+            last_screen_pos = Some((sx, sy));
+            last_move_at = Instant::now();
             cursor_moves += 1;
-
-            if t_ms >= note_press_ms {
-                clock_ms = note_press_ms;
-                break;
-            }
-            t_ms = t_ms.saturating_add(tick_ms).min(note_press_ms);
         }
-        if aborted_reason.is_some() {
+
+        // 3. Exit once all scheduled events and beatmap duration have completed.
+        if next_key_idx >= key_events.len() && song_ms >= plan.end_song_ms() {
+            // If `tosu` is live, wait briefly up to 2.5s for osu!lazer Results screen to register final score.
+            if telemetry_source == OsuTelemetrySource::TosuWebsocket
+                && song_ms < plan.end_song_ms() + 2_500.0
+            {
+                std::thread::sleep(Duration::from_millis(12));
+                continue;
+            }
             break;
         }
 
-        // 2. Plan alternating Z/X tap or hold and press at note press time.
-        let note_timing = if obj.is_hold() {
-            OsuNoteTiming::hold(note_press_ms, obj.end_time_ms())
-        } else {
-            OsuNoteTiming::tap(note_press_ms)
-        };
-        let planned = planner.plan_note(&note_timing);
-        let key = planned.key;
+        // 4. Hybrid sleep + sub-ms spin-wait to the earlier of next key event or 2ms cursor tick.
+        let wait_to_key_ms = key_events
+            .get(next_key_idx)
+            .map(|e| ((e.at_ms - song_ms) / speed_mult).max(0.0))
+            .unwrap_or(2.0);
+        let target_wait_ms = wait_to_key_ms.min(TICK_PERIOD.as_secs_f64() * 1000.0);
+        let wake_at = Instant::now() + Duration::from_secs_f64((target_wait_ms / 1000.0).max(0.0));
 
-        if let Err(reason) =
-            live_guard_check(&reader, &mut guard, &mut actuator, stop_flag, kill_switch)
-        {
-            aborted_reason = Some(reason);
-            break;
-        }
-        if let Err(err) = actuator.send_key(key, true) {
-            aborted_reason = Some(format!("win32 key_down failed: {err}"));
-            break;
-        }
-        key_presses += 1;
-
-        let dx = current_osu_pos.0 - obj.x;
-        let dy = current_osu_pos.1 - obj.y;
-        let spatial_err = (dx * dx + dy * dy).sqrt();
-        let judgement = judge_hit(timing_err_ms, spatial_err, radius_px, w300, w100, w50);
-        match judgement {
-            OsuHitJudgement::Hit300 => {
-                hits_300 += 1;
-                combo += 1;
-                score += 300 + u64::from(combo) * 15;
-            }
-            OsuHitJudgement::Hit100 => {
-                hits_100 += 1;
-                combo += 1;
-                score += 100 + u64::from(combo) * 5;
-            }
-            OsuHitJudgement::Hit50 => {
-                hits_50 += 1;
-                combo += 1;
-                score += 50 + u64::from(combo) * 2;
-            }
-            OsuHitJudgement::Miss => {
-                misses += 1;
-                combo = 0;
+        if target_wait_ms > 2.5 {
+            let sleep_ms = ((target_wait_ms - 2.0) as u64).min(6);
+            if sleep_ms > 0 {
+                std::thread::sleep(Duration::from_millis(sleep_ms));
             }
         }
-        max_combo = max_combo.max(combo);
-
-        // 3. Real-time slider/spinner hold tracking or tap release.
-        let next_note_start = beatmap
-            .hit_objects
-            .get(idx + 1)
-            .map(|n| ((n.time_ms as i64) + cfg.profile.timing_offset_ms).max(0) as u64);
-        let release_ms = if obj.is_hold() {
-            let raw_end =
-                ((obj.end_time_ms() as i64) + cfg.profile.timing_offset_ms).max(0) as u64;
-            raw_end.max(note_press_ms + tick_ms)
-        } else {
-            let tap_end = note_press_ms.saturating_add(DEFAULT_TAP_DURATION_MS);
-            match next_note_start {
-                Some(next_ms) if next_ms > note_press_ms + 2 => tap_end.min(next_ms - 2),
-                _ => tap_end,
-            }
-        };
-
-        if obj.is_hold() {
-            let mut hold_t = note_press_ms.saturating_add(tick_ms).min(release_ms);
-            loop {
-                if let Err(reason) = live_sleep_until(
-                    origin,
-                    hold_t,
-                    &reader,
-                    &mut guard,
-                    &mut actuator,
-                    stop_flag,
-                    kill_switch,
-                ) {
-                    aborted_reason = Some(reason);
-                    break;
-                }
-                let follow_pos = obj.position_at_ms(hold_t, cfg.profile.spinner_rpm);
-                let jittered = apply_deterministic_jitter(
-                    follow_pos,
-                    (idx as u64).wrapping_mul(31).wrapping_add(hold_t),
-                    cfg.profile.aim_jitter_px,
-                );
-                current_osu_pos = jittered;
-                let (sx, sy) = transform.osu_to_screen(jittered.0, jittered.1);
-                if let Err(err) = actuator.move_cursor(sx, sy) {
-                    aborted_reason = Some(format!("win32 move_cursor hold failed: {err}"));
-                    break;
-                }
-                cursor_moves += 1;
-
-                if hold_t >= release_ms {
-                    break;
-                }
-                hold_t = hold_t.saturating_add(tick_ms).min(release_ms);
-            }
-        } else if let Err(reason) = live_sleep_until(
-            origin,
-            release_ms,
-            &reader,
-            &mut guard,
-            &mut actuator,
-            stop_flag,
-            kill_switch,
-        ) {
-            aborted_reason = Some(reason);
+        while Instant::now() < wake_at {
+            std::hint::spin_loop();
         }
-
-        if aborted_reason.is_some() {
-            break;
-        }
-
-        if let Err(err) = actuator.send_key(key, false) {
-            aborted_reason = Some(format!("win32 key_up failed: {err}"));
-            break;
-        }
-        key_releases += 1;
-        clock_ms = release_ms;
-
-        if matches!(
-            obj.kind,
-            HitObjectKind::Slider { .. } | HitObjectKind::Spinner { .. }
-        ) && !matches!(judgement, OsuHitJudgement::Miss)
-        {
-            score += 30;
-        }
-
-        prev_note_end_pos = note_end_position(obj, cfg.profile.spinner_rpm);
-        prev_note_time_ms = Some(obj.time_ms);
-
-        let acc_now = compute_accuracy_pct(hits_300, hits_100, hits_50, misses);
-
-        if humanize {
-            let hp_step = human_engine.apply_hp_step(dt_since_prev_ms, judgement);
-            if hp_step.clutch_saved {
-                let clutch_ev = GameSummaryEvent::ClutchSave {
-                    beatmap_title: beatmap_title.clone(),
-                    lowest_hp_pct: hp_step.clutch_lowest_hp_pct,
-                    combo,
-                    timestamp_ms: clock_ms,
-                };
-                brain_prompts.push(clutch_ev.format_for_brain());
-                summarized_events.push(clutch_ev);
-            }
-            if hp_step.failed {
-                map_failed = true;
-                let progress_pct =
-                    (((idx + 1) as f32 / total_notes as f32) * 100.0).clamp(0.0, 100.0);
-                let fail_ev = GameSummaryEvent::MapFailed {
-                    beatmap_title: beatmap_title.clone(),
-                    progress_pct,
-                    max_combo,
-                    misses,
-                    accuracy: acc_now,
-                    timestamp_ms: clock_ms,
-                };
-                brain_prompts.push(fail_ev.format_for_brain());
-                summarized_events.push(fail_ev);
-                break;
-            }
-        }
-
-        let tick_state = OsuGameplayState {
-            scene: OsuScene::Playing,
-            window: window.clone(),
-            beatmap_title: beatmap_title.clone(),
-            combo,
-            max_combo,
-            misses,
-            score,
-            accuracy: acc_now,
-            captured_at_ms: clock_ms,
-        };
-        collect_summaries(
-            &mut summarizer,
-            &tick_state,
-            clock_ms,
-            &mut summarized_events,
-            &mut brain_prompts,
-        );
     }
 
-    // Always release held keys and disarm guard on exit.
+    // Unconditionally release all held Z/X keys and disarm guard before returning.
     let release_ok = actuator.release_all().is_ok();
     guard.disarm();
 
     let completed = aborted_reason.is_none() && !map_failed;
-    let final_acc = compute_accuracy_pct(hits_300, hits_100, hits_50, misses);
 
-    if completed && humanize && human_engine.needs_finish_clutch_event() {
-        let clutch_ev = GameSummaryEvent::ClutchSave {
-            beatmap_title: beatmap_title.clone(),
-            lowest_hp_pct: human_engine.min_hp_pct(),
-            combo,
-            timestamp_ms: clock_ms,
+    if map_failed {
+        let progress_pct = if beatmap_summary.duration_ms > 0 {
+            ((last_song_ms_u64 as f32 / beatmap_summary.duration_ms as f32) * 100.0)
+                .clamp(0.0, 100.0)
+        } else {
+            0.0
         };
-        brain_prompts.push(clutch_ev.format_for_brain());
-        summarized_events.push(clutch_ev);
-    }
+        let fail_ev = GameSummaryEvent::MapFailed {
+            beatmap_title: beatmap_title.clone(),
+            progress_pct,
+            max_combo: real_max_combo,
+            misses: real_misses,
+            accuracy: real_accuracy,
+            timestamp_ms: last_song_ms_u64,
+        };
+        on_event(&fail_ev);
+        brain_prompts.push(fail_ev.format_for_brain());
+        summarized_events.push(fail_ev);
+    } else if completed {
+        if clutch_dipped && !clutch_emitted {
+            let clutch_ev = GameSummaryEvent::ClutchSave {
+                beatmap_title: beatmap_title.clone(),
+                lowest_hp_pct: clutch_lowest_hp,
+                combo: real_combo,
+                timestamp_ms: last_song_ms_u64,
+            };
+            on_event(&clutch_ev);
+            brain_prompts.push(clutch_ev.format_for_brain());
+            summarized_events.push(clutch_ev);
+        }
 
-    if completed {
-        let results_ts = clock_ms.max(beatmap_summary.duration_ms).saturating_add(120);
-        clock_ms = results_ts;
+        let results_ts = last_song_ms_u64
+            .max(beatmap_summary.duration_ms)
+            .saturating_add(120);
         let end_state = OsuGameplayState {
             scene: OsuScene::Results,
             window,
             beatmap_title,
-            combo,
-            max_combo,
-            misses,
-            score,
-            accuracy: final_acc,
+            combo: real_combo,
+            max_combo: real_max_combo,
+            misses: real_misses,
+            score: real_score,
+            accuracy: real_accuracy,
             captured_at_ms: results_ts,
         };
-        collect_summaries(
+        emit_summaries(
             &mut summarizer,
             &end_state,
             results_ts,
             &mut summarized_events,
             &mut brain_prompts,
+            &mut on_event,
         );
     }
 
-    let (min_hp_pct, final_hp_pct, outcome) = if aborted_reason.is_some() {
-        (
-            if humanize { human_engine.min_hp_pct() } else { 100.0 },
-            if humanize { human_engine.hp_pct() } else { 100.0 },
-            OsuPlayOutcomeKind::Aborted,
-        )
-    } else if map_failed {
-        (0.0, 0.0, OsuPlayOutcomeKind::Failed)
-    } else if humanize {
-        let min_hp = human_engine.min_hp_pct();
-        let outcome = if min_hp < 18.0 {
-            OsuPlayOutcomeKind::ClutchPassed
+    let (hits_300, hits_100, hits_50, misses, max_combo, final_combo, score, accuracy_pct, min_hp_pct, final_hp_pct) =
+        if telemetry_source == OsuTelemetrySource::TosuWebsocket {
+            (
+                real_hits_300,
+                real_hits_100,
+                real_hits_50,
+                real_misses,
+                real_max_combo,
+                real_combo,
+                real_score,
+                real_accuracy,
+                real_min_hp,
+                real_hp,
+            )
         } else {
-            OsuPlayOutcomeKind::Passed
+            // Honest fallback telemetry: do not fabricate fake 300s/score when `tosu` is offline.
+            (0, 0, 0, 0, 0, 0, 0, 0.0, 100.0, 100.0)
         };
-        (min_hp, human_engine.hp_pct(), outcome)
+
+    let outcome = if aborted_reason.is_some() {
+        OsuPlayOutcomeKind::Aborted
+    } else if map_failed {
+        OsuPlayOutcomeKind::Failed
+    } else if telemetry_source == OsuTelemetrySource::TosuWebsocket && min_hp_pct < 18.0 {
+        OsuPlayOutcomeKind::ClutchPassed
     } else {
-        (100.0, 100.0, OsuPlayOutcomeKind::Passed)
+        OsuPlayOutcomeKind::Passed
     };
 
     Ok(OsuSimulationReport {
@@ -1164,13 +1679,13 @@ pub fn run_live_playback(
         hits_50,
         misses,
         max_combo,
-        final_combo: combo,
+        final_combo,
         score,
-        accuracy_pct: final_acc,
+        accuracy_pct,
         cursor_moves,
         key_presses,
         key_releases,
-        simulated_duration_ms: clock_ms,
+        simulated_duration_ms: last_song_ms_u64,
         safety_audit: OsuSafetyAudit {
             disarmed_by_default,
             kill_switch_checked: true,
@@ -1187,6 +1702,7 @@ pub fn run_live_playback(
         final_hp_pct,
         star_rating,
         skill_tier,
+        telemetry_source,
     })
 }
 
@@ -1200,11 +1716,15 @@ fn live_abort_signal_check(stop_flag: &AtomicBool, kill_switch: &KillSwitch) -> 
     if is_f9_pressed() {
         return Err("f9_emergency_stop_triggered".to_owned());
     }
+    if is_global_kill_hotkey_pressed() {
+        return Err("emergency_stop_hotkey_triggered".to_owned());
+    }
     Ok(())
 }
 
-fn live_guard_check(
-    reader: &Win32OsuWindowReader,
+/// O(1) microsecond guard check executed on every 500 Hz gameplay tick (zero `EnumWindows`).
+fn live_fast_guard_check(
+    bound_hwnd: u64,
     guard: &mut OsuInputGuard,
     actuator: &mut Win32OsuActuator,
     stop_flag: &AtomicBool,
@@ -1220,38 +1740,12 @@ fn live_guard_check(
         guard.disarm();
         return Err("emergency_stop_hotkey_triggered".to_owned());
     }
-    let live_window = reader.query_window();
-    if live_window.minimized || !live_window.focused {
+    if !is_bound_window_focused(bound_hwnd) {
         let _ = actuator.release_all();
         guard.disarm();
         return Err("osu_window_unfocused_or_minimized".to_owned());
     }
-    if let Err(reason) = guard.validate(&live_window, 0, 0) {
-        let _ = actuator.release_all();
-        guard.disarm();
-        return Err(reason.to_string());
-    }
     Ok(())
-}
-
-fn live_sleep_until(
-    origin: Instant,
-    target_ms: u64,
-    reader: &Win32OsuWindowReader,
-    guard: &mut OsuInputGuard,
-    actuator: &mut Win32OsuActuator,
-    stop_flag: &AtomicBool,
-    kill_switch: &KillSwitch,
-) -> Result<(), String> {
-    loop {
-        live_guard_check(reader, guard, actuator, stop_flag, kill_switch)?;
-        let elapsed_ms = origin.elapsed().as_millis() as u64;
-        if elapsed_ms >= target_ms {
-            return Ok(());
-        }
-        let remain = target_ms - elapsed_ms;
-        std::thread::sleep(Duration::from_millis(remain.min(8)));
-    }
 }
 
 fn aborted_empty_report(
@@ -1295,6 +1789,7 @@ fn aborted_empty_report(
         final_hp_pct: 100.0,
         star_rating,
         skill_tier,
+        telemetry_source: OsuTelemetrySource::None,
     }
 }
 
@@ -1986,5 +2481,96 @@ mod tests {
             serde_json::to_string(&OsuPlayOutcomeKind::Aborted).unwrap(),
             r#""aborted""#
         );
+    }
+
+    #[test]
+    fn decoupled_timeline_keeps_cursor_moving_during_fast_200bpm_stream_tap_holds() {
+        // 16-note 200 BPM stream (75ms spacing): cursor MUST travel continuously while Z/X alternate!
+        let mut raw = String::from(
+            "osu file format v14\n[General]\nMode: 0\n[Metadata]\nTitle:Stream Test\nArtist:Yuna\nVersion:200BPM\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9.5\nSliderMultiplier:1.6\nSliderTickRate:1\n[TimingPoints]\n0,300,4,2,0,100,1,0\n[HitObjects]\n",
+        );
+        for i in 0..16u64 {
+            let x = 100 + i * 24;
+            let y = 192;
+            raw.push_str(&format!("{x},{y},{},1,0\n", 1000 + i * 75));
+        }
+        let beatmap = OsuBeatmap::parse(&raw).expect("parse stream map");
+        let plan = LiveTimelinePlan::build(&beatmap, &OsuAimProfile::default(), OsuActiveMods::default());
+
+        assert_eq!(plan.key_events().len(), 32);
+
+        // At t = 1020ms (while Z is STILL held from note 0 at 1000ms!), cursor must already be
+        // actively moving away from x=100 toward note 1 at x=124 (zero tap-freeze bug).
+        let pos_start = plan.cursor_position_at(1000.0);
+        let pos_mid = plan.cursor_position_at(1037.5);
+        let pos_next = plan.cursor_position_at(1075.0);
+        assert!((pos_start.0 - 100.0).abs() < 0.5);
+        assert!(
+            pos_mid.0 > 105.0 && pos_mid.0 < 119.0,
+            "cursor must glide continuously mid-stream instead of freezing during tap hold: {pos_mid:?}"
+        );
+        assert!((pos_next.0 - 124.0).abs() < 0.5);
+
+        // Verify same key is never pressed twice while still held down.
+        let mut z_down = false;
+        let mut x_down = false;
+        for ev in plan.key_events() {
+            match (ev.key, ev.is_down) {
+                (OsuKey::Z, true) => {
+                    assert!(!z_down, "Z double-pressed before release at {}", ev.at_ms);
+                    z_down = true;
+                }
+                (OsuKey::Z, false) => {
+                    assert!(z_down, "Z released without press at {}", ev.at_ms);
+                    z_down = false;
+                }
+                (OsuKey::X, true) => {
+                    assert!(!x_down, "X double-pressed before release at {}", ev.at_ms);
+                    x_down = true;
+                }
+                (OsuKey::X, false) => {
+                    assert!(x_down, "X released without press at {}", ev.at_ms);
+                    x_down = false;
+                }
+            }
+        }
+        assert!(!z_down && !x_down);
+    }
+
+    #[test]
+    fn decoupled_timeline_applies_hard_rock_vertical_flip_and_bancho_guard_aborts() {
+        let beatmap = OsuBeatmap::parse(SAMPLE_DEMO_OSU_V14).expect("parse demo");
+        let first_y = beatmap.hit_objects[0].y;
+        let first_t = beatmap.hit_objects[0].time_ms as f64;
+
+        let hr_mods = OsuActiveMods::from_acronym_str("HDHR");
+        let plan = LiveTimelinePlan::build(&beatmap, &OsuAimProfile::default(), hr_mods);
+        let pos = plan.cursor_position_at(first_t);
+        assert!(
+            (pos.1 - (OSU_PLAYFIELD_HEIGHT - first_y)).abs() < 1.0,
+            "HR must flip Y coordinate: expected {}, got {}",
+            OSU_PLAYFIELD_HEIGHT - first_y,
+            pos.1
+        );
+
+        let telem = SharedOsuTelemetry::new();
+        telem.update(crate::game_engine::osu_state::OsuLiveTelemetrySnapshot {
+            source: OsuTelemetrySource::TosuWebsocket,
+            connected: true,
+            bancho_logged_in: true,
+            ..Default::default()
+        });
+        let stop_flag = AtomicBool::new(false);
+        let ks = KillSwitch::new();
+        let err = run_live_playback_closed_loop(
+            &beatmap,
+            &LiveOsuPlaybackConfig::default(),
+            Some(&telem),
+            &stop_flag,
+            &ks,
+            |_| {},
+        )
+        .expect_err("Bancho online session must be hard-blocked before touching OS input");
+        assert!(err.contains("Bancho"));
     }
 }

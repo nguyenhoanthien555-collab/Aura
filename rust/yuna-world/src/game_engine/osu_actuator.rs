@@ -108,9 +108,61 @@ impl OsuActuatorBackend for MockOsuActuator {
     }
 }
 
+/// Bounded set of UI navigation keys allowed exclusively while bound to the `osu!` viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsuNavKey {
+    Enter,
+    Escape,
+    KeyP,
+    ArrowDown,
+    ArrowUp,
+    Space,
+    F2,
+    CtrlF,
+    CtrlA,
+    Backspace,
+}
+
+/// RAII Windows 1ms multimedia timer guard (`timeBeginPeriod(1)` / `timeEndPeriod(1)`).
+/// Eliminates Windows' default `15.6ms` `thread::sleep` jitter during live `osu!` playback.
+#[derive(Debug)]
+pub struct Win32HighResTimer {
+    active: bool,
+}
+
+impl Win32HighResTimer {
+    pub fn acquire() -> Self {
+        #[cfg(windows)]
+        {
+            let active = win32_mouse_and_hotkey::begin_timer_period_1ms();
+            Self { active }
+        }
+        #[cfg(not(windows))]
+        {
+            Self { active: false }
+        }
+    }
+
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+}
+
+impl Drop for Win32HighResTimer {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.active {
+            win32_mouse_and_hotkey::end_timer_period_1ms();
+            self.active = false;
+        }
+    }
+}
+
 /// Real Windows `SendInput` actuator strictly restricted to:
-/// - Cursor coordinates clamped inside the bound osu! viewport, and
-/// - `VK_Z` (`0x5A`) / `VK_X` (`0x58`) key events only.
+/// - Cursor coordinates & clicks clamped inside the bound osu! viewport,
+/// - `VK_Z` (`0x5A`) / `VK_X` (`0x58`) gameplay key events (hardware scancodes), and
+/// - Bounded [`OsuNavKey`] / search input strictly while bound to the osu! window.
 #[derive(Debug, Default)]
 pub struct Win32OsuActuator {
     bound_viewport: Option<(i32, i32, i32, i32)>,
@@ -142,6 +194,90 @@ impl Win32OsuActuator {
         self.bound_viewport
     }
 
+    /// Reads current physical OS cursor coordinates via `GetCursorPos`.
+    pub fn cursor_pos() -> Option<(i32, i32)> {
+        #[cfg(windows)]
+        {
+            win32_mouse_and_hotkey::get_cursor_pos()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// Moves cursor (clamped to `bound_viewport`) and performs a single left click.
+    pub fn click_at(&mut self, screen_x: i32, screen_y: i32) -> io::Result<()> {
+        let Some((left, top, width, height)) = self.bound_viewport else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing Win32 click without bound osu! viewport",
+            ));
+        };
+        let clamped_x = screen_x.clamp(left, left + width.saturating_sub(1));
+        let clamped_y = screen_y.clamp(top, top + height.saturating_sub(1));
+
+        #[cfg(windows)]
+        {
+            win32_mouse_and_hotkey::send_absolute_mouse(clamped_x, clamped_y)?;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            win32_mouse_and_hotkey::send_left_click()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (clamped_x, clamped_y);
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Win32OsuActuator is only supported on Windows",
+            ))
+        }
+    }
+
+    /// Sends a bounded UI navigation key using hardware scan codes.
+    pub fn send_nav_key(&mut self, key: OsuNavKey) -> io::Result<()> {
+        if self.bound_viewport.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing Win32 nav key without bound osu! viewport",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            win32_mouse_and_hotkey::send_nav_key(key)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = key;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Win32OsuActuator is only supported on Windows",
+            ))
+        }
+    }
+
+    /// Clears Song Select search box and types `query` cleanly with inter-key pacing
+    /// so `osu!lazer` SDL text input never drops characters.
+    pub fn send_search_text(&mut self, query: &str) -> io::Result<()> {
+        if self.bound_viewport.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing Win32 search text without bound osu! viewport",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            win32_mouse_and_hotkey::send_unicode_search_text(query)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = query;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Win32OsuActuator is only supported on Windows",
+            ))
+        }
+    }
+
     /// Sends Unicode characters for `query` followed by `VK_RETURN` via `SendInput`.
     /// Refuses to emit any OS input unless `bound_viewport` is set.
     pub fn send_search_and_enter(&mut self, query: &str) -> io::Result<()> {
@@ -154,7 +290,9 @@ impl Win32OsuActuator {
 
         #[cfg(windows)]
         {
-            win32_mouse_and_hotkey::send_unicode_search_and_enter(query)
+            win32_mouse_and_hotkey::send_unicode_search_text(query)?;
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            win32_mouse_and_hotkey::send_nav_key(OsuNavKey::Enter)
         }
         #[cfg(not(windows))]
         {
@@ -179,27 +317,66 @@ pub fn is_f9_pressed() -> bool {
     }
 }
 
+/// Polls global `Ctrl+Shift+Y` kill-switch hotkey via `GetAsyncKeyState` on Windows,
+/// ensuring instant `< 2ms` hardware stop even while `osu!lazer` holds focus.
+pub fn is_global_kill_hotkey_pressed() -> bool {
+    #[cfg(windows)]
+    {
+        win32_mouse_and_hotkey::is_ctrl_shift_y_down()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win32_mouse_and_hotkey {
     use std::io;
+    use std::time::Duration;
+
+    use super::OsuNavKey;
 
     const INPUT_MOUSE: u32 = 0;
     const INPUT_KEYBOARD: u32 = 1;
     const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
     const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
+    const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
+    const KEYEVENTF_SCANCODE: u32 = 0x0008;
+    const MAPVK_VK_TO_VSC: u32 = 0;
 
     const SM_XVIRTUALSCREEN: i32 = 76;
     const SM_YVIRTUALSCREEN: i32 = 77;
     const SM_CXVIRTUALSCREEN: i32 = 78;
     const SM_CYVIRTUALSCREEN: i32 = 79;
 
+    const VK_BACK: u16 = 0x08;
     const VK_RETURN: u16 = 0x0D;
-    const VK_ESCAPE: i32 = 0x1B;
+    const VK_SHIFT: i32 = 0x10;
+    const VK_CONTROL_I32: i32 = 0x11;
+    const VK_CONTROL: u16 = 0x11;
+    const VK_ESCAPE: u16 = 0x1B;
+    const VK_SPACE: u16 = 0x20;
+    const VK_UP: u16 = 0x26;
+    const VK_DOWN: u16 = 0x28;
+    const VK_A: u16 = 0x41;
+    const VK_F: u16 = 0x46;
+    const VK_P: u16 = 0x50;
+    const VK_Y: i32 = 0x59;
+    const VK_F2: u16 = 0x71;
     const VK_F9: i32 = 0x78;
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -253,6 +430,33 @@ mod win32_mouse_and_hotkey {
         fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
         fn GetSystemMetrics(n_index: i32) -> i32;
         fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
+    }
+
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(u_period: u32) -> u32;
+        fn timeEndPeriod(u_period: u32) -> u32;
+    }
+
+    pub fn begin_timer_period_1ms() -> bool {
+        // SAFETY: Standard Windows multimedia timer resolution request (paired with `timeEndPeriod(1)`).
+        unsafe { timeBeginPeriod(1) == 0 }
+    }
+
+    pub fn end_timer_period_1ms() {
+        // SAFETY: Paired release of `timeBeginPeriod(1)`.
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+
+    pub fn get_cursor_pos() -> Option<(i32, i32)> {
+        let mut pt = Point { x: 0, y: 0 };
+        // SAFETY: Stack-allocated `Point` passed to read-only `GetCursorPos`.
+        let ok = unsafe { GetCursorPos(&mut pt) };
+        (ok != 0).then_some((pt.x, pt.y))
     }
 
     pub fn send_absolute_mouse(screen_x: i32, screen_y: i32) -> io::Result<()> {
@@ -261,14 +465,14 @@ mod win32_mouse_and_hotkey {
             (
                 GetSystemMetrics(SM_XVIRTUALSCREEN),
                 GetSystemMetrics(SM_YVIRTUALSCREEN),
-                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
-                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
             )
         };
-        let norm_x = (((f64::from(screen_x - vx) + 0.5) * 65535.0) / f64::from(vw))
+        let norm_x = ((f64::from(screen_x - vx) * 65535.0) / f64::from(vw - 1))
             .round()
             .clamp(0.0, 65535.0) as i32;
-        let norm_y = (((f64::from(screen_y - vy) + 0.5) * 65535.0) / f64::from(vh))
+        let norm_y = ((f64::from(screen_y - vy) * 65535.0) / f64::from(vh - 1))
             .round()
             .clamp(0.0, 65535.0) as i32;
 
@@ -293,24 +497,145 @@ mod win32_mouse_and_hotkey {
         Ok(())
     }
 
+    pub fn send_left_click() -> io::Result<()> {
+        let down = Input {
+            r#type: INPUT_MOUSE,
+            u: InputUnion {
+                mi: MouseInput {
+                    dx: 0,
+                    dy: 0,
+                    mouse_data: 0,
+                    dw_flags: MOUSEEVENTF_LEFTDOWN,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        let up = Input {
+            r#type: INPUT_MOUSE,
+            u: InputUnion {
+                mi: MouseInput {
+                    dx: 0,
+                    dy: 0,
+                    mouse_data: 0,
+                    dw_flags: MOUSEEVENTF_LEFTUP,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        // SAFETY: Stack-allocated `Input` structs passed to `SendInput`.
+        let s1 = unsafe { SendInput(1, &raw const down, std::mem::size_of::<Input>() as i32) };
+        if s1 != 1 {
+            return Err(io::Error::last_os_error());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        let s2 = unsafe { SendInput(1, &raw const up, std::mem::size_of::<Input>() as i32) };
+        if s2 != 1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub fn is_f9_key_down() -> bool {
         // SAFETY: Read-only Win32 async key state polling for VK_F9 (0x78) only.
         unsafe { (GetAsyncKeyState(VK_F9) as u16 & 0x8000) != 0 }
     }
 
-    pub fn is_emergency_stop_key_down() -> bool {
-        // SAFETY: Read-only Win32 async key state polling for F9 or Esc.
+    pub fn is_ctrl_shift_y_down() -> bool {
+        // SAFETY: Read-only Win32 async key state polling for Ctrl+Shift+Y kill-switch.
         unsafe {
-            (GetAsyncKeyState(VK_F9) as u16 & 0x8000) != 0
-                || (GetAsyncKeyState(VK_ESCAPE) as u16 & 0x8000) != 0
+            (GetAsyncKeyState(VK_CONTROL_I32) as u16 & 0x8000) != 0
+                && (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0
+                && (GetAsyncKeyState(VK_Y) as u16 & 0x8000) != 0
         }
     }
 
-    pub fn send_unicode_search_and_enter(query: &str) -> io::Result<()> {
-        const VK_CONTROL: u16 = 0x11;
-        const VK_A: u16 = 0x41;
-        const VK_BACK: u16 = 0x08;
+    pub fn is_emergency_stop_key_down() -> bool {
+        is_f9_key_down() || is_ctrl_shift_y_down()
+    }
 
+    fn scancode_input(vk: u16, extended: bool, down: bool) -> Input {
+        // SAFETY: Read-only virtual-key to scancode mapping.
+        let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16 };
+        let (w_vk, w_scan, mut flags) = if scan != 0 {
+            (0, scan, KEYEVENTF_SCANCODE)
+        } else {
+            (vk, 0, 0)
+        };
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if !down {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        Input {
+            r#type: INPUT_KEYBOARD,
+            u: InputUnion {
+                ki: KeybdInput {
+                    w_vk,
+                    w_scan,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        }
+    }
+
+    fn tap_vk(vk: u16, extended: bool) -> io::Result<()> {
+        let down = scancode_input(vk, extended, true);
+        let up = scancode_input(vk, extended, false);
+        // SAFETY: Valid stack-allocated Win32 `Input` structs.
+        let s1 = unsafe { SendInput(1, &raw const down, std::mem::size_of::<Input>() as i32) };
+        if s1 != 1 {
+            return Err(io::Error::last_os_error());
+        }
+        std::thread::sleep(Duration::from_millis(22));
+        let s2 = unsafe { SendInput(1, &raw const up, std::mem::size_of::<Input>() as i32) };
+        if s2 != 1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn tap_ctrl_chord(vk: u16) -> io::Result<()> {
+        let seq = [
+            scancode_input(VK_CONTROL, false, true),
+            scancode_input(vk, false, true),
+            scancode_input(vk, false, false),
+            scancode_input(VK_CONTROL, false, false),
+        ];
+        // SAFETY: Contiguous stack-allocated slice of Win32 `Input` structs.
+        let sent = unsafe {
+            SendInput(
+                seq.len() as u32,
+                seq.as_ptr(),
+                std::mem::size_of::<Input>() as i32,
+            )
+        };
+        if sent != seq.len() as u32 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn send_nav_key(key: OsuNavKey) -> io::Result<()> {
+        match key {
+            OsuNavKey::Enter => tap_vk(VK_RETURN, false),
+            OsuNavKey::Escape => tap_vk(VK_ESCAPE, false),
+            OsuNavKey::KeyP => tap_vk(VK_P, false),
+            OsuNavKey::ArrowDown => tap_vk(VK_DOWN, true),
+            OsuNavKey::ArrowUp => tap_vk(VK_UP, true),
+            OsuNavKey::Space => tap_vk(VK_SPACE, false),
+            OsuNavKey::F2 => tap_vk(VK_F2, false),
+            OsuNavKey::CtrlF => tap_ctrl_chord(VK_F),
+            OsuNavKey::CtrlA => tap_ctrl_chord(VK_A),
+            OsuNavKey::Backspace => tap_vk(VK_BACK, false),
+        }
+    }
+
+    pub fn send_unicode_search_text(query: &str) -> io::Result<()> {
         let sanitized: String = query
             .trim()
             .chars()
@@ -318,95 +643,20 @@ mod win32_mouse_and_hotkey {
             .take(96)
             .collect();
 
-        if !sanitized.is_empty() {
-            // Clear any previous Song Select search text first (Ctrl+A, Backspace).
-            let clear_seq = [
-                Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_CONTROL,
-                            w_scan: 0,
-                            dw_flags: 0,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                    },
-                },
-                Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_A,
-                            w_scan: 0,
-                            dw_flags: 0,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                    },
-                },
-                Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_A,
-                            w_scan: 0,
-                            dw_flags: KEYEVENTF_KEYUP,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                    },
-                },
-                Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_CONTROL,
-                            w_scan: 0,
-                            dw_flags: KEYEVENTF_KEYUP,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                    },
-                },
-                Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_BACK,
-                            w_scan: 0,
-                            dw_flags: 0,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                    },
-                },
-                Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_BACK,
-                            w_scan: 0,
-                            dw_flags: KEYEVENTF_KEYUP,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                    },
-                },
-            ];
-            // SAFETY: `clear_seq` is stack-allocated with exact Win32 `INPUT` layout and size.
-            let _ = unsafe {
-                SendInput(
-                    clear_seq.len() as u32,
-                    clear_seq.as_ptr(),
-                    std::mem::size_of::<Input>() as i32,
-                )
-            };
-            std::thread::sleep(std::time::Duration::from_millis(120));
+        // Clear any existing Song Select search text first (Ctrl+A -> Backspace).
+        let _ = tap_ctrl_chord(VK_A);
+        std::thread::sleep(Duration::from_millis(45));
+        let _ = tap_vk(VK_BACK, false);
+        std::thread::sleep(Duration::from_millis(90));
 
-            let mut inputs: Vec<Input> = Vec::with_capacity(sanitized.len() * 2);
-            for unit in sanitized.encode_utf16() {
-                inputs.push(Input {
+        if sanitized.is_empty() {
+            return Ok(());
+        }
+
+        // Send character-by-character with 8ms pacing so SDL text buffers never drop characters.
+        for unit in sanitized.encode_utf16() {
+            let pair = [
+                Input {
                     r#type: INPUT_KEYBOARD,
                     u: InputUnion {
                         ki: KeybdInput {
@@ -417,8 +667,8 @@ mod win32_mouse_and_hotkey {
                             dw_extra_info: 0,
                         },
                     },
-                });
-                inputs.push(Input {
+                },
+                Input {
                     r#type: INPUT_KEYBOARD,
                     u: InputUnion {
                         ki: KeybdInput {
@@ -429,59 +679,20 @@ mod win32_mouse_and_hotkey {
                             dw_extra_info: 0,
                         },
                     },
-                });
-            }
-            // SAFETY: `inputs` is a contiguous slice of valid Win32 `INPUT` structs.
+                },
+            ];
+            // SAFETY: Stack-allocated pair of valid Win32 `Input` structs.
             let sent = unsafe {
                 SendInput(
-                    inputs.len() as u32,
-                    inputs.as_ptr(),
+                    pair.len() as u32,
+                    pair.as_ptr(),
                     std::mem::size_of::<Input>() as i32,
                 )
             };
-            if sent != inputs.len() as u32 {
+            if sent != pair.len() as u32 {
                 return Err(io::Error::last_os_error());
             }
-            // Allow osu!lazer beatmap carousel filter animation to settle before pressing Enter.
-            std::thread::sleep(std::time::Duration::from_millis(700));
-        }
-
-        let enter = [
-            Input {
-                r#type: INPUT_KEYBOARD,
-                u: InputUnion {
-                    ki: KeybdInput {
-                        w_vk: VK_RETURN,
-                        w_scan: 0,
-                        dw_flags: 0,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-            Input {
-                r#type: INPUT_KEYBOARD,
-                u: InputUnion {
-                    ki: KeybdInput {
-                        w_vk: VK_RETURN,
-                        w_scan: 0,
-                        dw_flags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-        ];
-        // SAFETY: `enter` is stack-allocated with exact Win32 `INPUT` layout and size.
-        let sent = unsafe {
-            SendInput(
-                enter.len() as u32,
-                enter.as_ptr(),
-                std::mem::size_of::<Input>() as i32,
-            )
-        };
-        if sent != enter.len() as u32 {
-            return Err(io::Error::last_os_error());
+            std::thread::sleep(Duration::from_millis(8));
         }
         Ok(())
     }

@@ -90,6 +90,7 @@ export function TransparentStageView() {
         pleasure={snapshot?.affect.pad.pleasure ?? 0.22}
         arousal={snapshot?.affect.pad.arousal ?? 0.12}
         killActive={snapshot?.kill_switch.active ?? false}
+        token={token}
         latestSpoken={latestSpoken}
         targetFps={targetFps}
         cameraMode={cameraMode}

@@ -357,6 +357,8 @@ mod win32_input {
 
     const INPUT_KEYBOARD: u32 = 1;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_SCANCODE: u32 = 0x0008;
+    const MAPVK_VK_TO_VSC: u32 = 0;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -408,6 +410,7 @@ mod win32_input {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+        fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
     }
 
     pub fn send_osu_key(key: OsuKey, down: bool) -> io::Result<()> {
@@ -415,13 +418,30 @@ mod win32_input {
             OsuKey::Z => VK_OSU_Z,
             OsuKey::X => VK_OSU_X,
         };
+        // Populate hardware scan code (`Z` = 0x2C, `X` = 0x2D on QWERTY) via `MapVirtualKeyW`
+        // and send with `KEYEVENTF_SCANCODE` so SDL2/SDL3 in `osu!lazer` registers 100% of
+        // keystrokes cleanly even when Vietnamese IME (Unikey/EVKey) is active.
+        // SAFETY: Read-only Win32 virtual-key to hardware-scancode lookup.
+        let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16 };
+        let scan = if mapped != 0 {
+            mapped
+        } else {
+            match key {
+                OsuKey::Z => 0x2C,
+                OsuKey::X => 0x2D,
+            }
+        };
+        let mut flags = KEYEVENTF_SCANCODE;
+        if !down {
+            flags |= KEYEVENTF_KEYUP;
+        }
         let input = Input {
             r#type: INPUT_KEYBOARD,
             u: InputUnion {
                 ki: KeybdInput {
-                    w_vk: vk,
-                    w_scan: 0,
-                    dw_flags: if down { 0 } else { KEYEVENTF_KEYUP },
+                    w_vk: 0,
+                    w_scan: scan,
+                    dw_flags: flags,
                     time: 0,
                     dw_extra_info: 0,
                 },
@@ -627,6 +647,7 @@ mod tests {
             focused: true,
             valid: true,
             minimized: false,
+            elevated_mismatch: false,
         }
     }
 

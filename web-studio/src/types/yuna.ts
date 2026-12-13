@@ -633,6 +633,163 @@ export interface OsuPlayRequest {
   start_delay_ms?: number;
   mood?: string;
   social_energy?: number;
+  background?: boolean;
+  allow_mid_song_join?: boolean;
+}
+
+export type OsuLiveGameplayMode = 'auto_dj_and_takeover' | 'takeover_only';
+export type OsuTelemetrySource = 'none' | 'tosu_websocket' | 'visual_fallback';
+
+export interface StreamProfile {
+  tiktok_username: string;
+  skill_tier: OsuSkillTier;
+  humanize_enabled: boolean;
+  gameplay_mode: OsuLiveGameplayMode;
+  auto_launch_osu: boolean;
+  auto_launch_stage: boolean;
+  auto_start_tts: boolean;
+  auto_connect_tiktok: boolean;
+  viewer_requests_enabled: boolean;
+  guest_offline_confirmed: boolean;
+}
+
+export interface GoLiveRequest {
+  tiktok_username?: string;
+  skill_tier?: OsuSkillTier;
+  humanize_enabled?: boolean;
+  gameplay_mode?: OsuLiveGameplayMode;
+  auto_launch_osu?: boolean;
+  auto_launch_stage?: boolean;
+  auto_start_tts?: boolean;
+  auto_connect_tiktok?: boolean;
+  viewer_requests_enabled?: boolean;
+  guest_offline_confirmed?: boolean;
+}
+
+export interface OsuCalibrationConfig {
+  offset_x_px: number;
+  offset_y_px: number;
+  scale_mult: number;
+  audio_offset_ms: number;
+}
+
+export interface OsuCalibrationProbePoint {
+  label: string;
+  target_x: number;
+  target_y: number;
+  observed_x: number | null;
+  observed_y: number | null;
+  error_px: number | null;
+}
+
+export interface OsuCalibrationProbeResult {
+  ok: boolean;
+  viewport: [number, number, number, number];
+  max_error_px: number;
+  points: OsuCalibrationProbePoint[];
+  message_vi: string;
+}
+
+export interface PreflightIssue {
+  code: string;
+  severity: 'blocker' | 'warning' | string;
+  message_vi: string;
+  auto_fixable: boolean;
+}
+
+export interface OsuPreflightReport {
+  dpi_aware: boolean;
+  osu_installed: boolean;
+  osu_exe_path: string | null;
+  osu_appdata_dir: string | null;
+  osu_running: boolean;
+  osu_focused: boolean;
+  osu_minimized: boolean;
+  osu_viewport: [number, number, number, number] | null;
+  elevation_mismatch: boolean;
+  window_mode: string | null;
+  raw_input_enabled: boolean | null;
+  mouse_sensitivity: number | null;
+  guest_offline_verified: boolean;
+  tosu_connected: boolean;
+  sync_mode: string;
+  issues: PreflightIssue[];
+  ready_for_live: boolean;
+}
+
+export interface OsuConfigFixReport {
+  patched: boolean;
+  backup_path: string | null;
+  changes: string[];
+  message_vi: string;
+}
+
+export interface OsuLiveTelemetrySnapshot {
+  source: OsuTelemetrySource;
+  connected: boolean;
+  scene: 'menu' | 'song_select' | 'playing' | 'paused' | 'results' | 'fail' | 'unknown';
+  paused: boolean;
+  audio_time_ms: number;
+  first_object_ms: number;
+  full_duration_ms: number;
+  updated_at_epoch_ms: number;
+  mods_name: string;
+  mods_bitmask: number;
+  beatmap_md5: string;
+  beatmap_id: number;
+  beatmapset_id: number;
+  beatmap_title: string;
+  beatmap_artist: string;
+  beatmap_version: string;
+  combo: number;
+  max_combo: number;
+  hits_300: number;
+  hits_100: number;
+  hits_50: number;
+  misses: number;
+  score: number;
+  accuracy_pct: number;
+  hp_pct: number;
+  bancho_logged_in: boolean;
+  profile_name: string;
+}
+
+export interface StreamDirectorStatus {
+  live_commentary_enabled: boolean;
+  tts_url: string;
+  tts_ready: boolean;
+  tts_backend: string;
+  tts_managed_pid: number | null;
+  speaking: boolean;
+  last_spoken_text: string | null;
+  last_spoken_at_ms: number | null;
+  events_handled: number;
+  chat_replies_spoken: number;
+  last_error: string | null;
+}
+
+export interface StreamLiveStatusResponse {
+  is_live: boolean;
+  gameplay_mode: OsuLiveGameplayMode;
+  kill_switch_active: boolean;
+  profile: StreamProfile;
+  preflight: OsuPreflightReport;
+  telemetry: OsuLiveTelemetrySnapshot;
+  director: StreamDirectorStatus;
+  stage: StageWindowStatus;
+  tiktok: TikTokBridgeStatus;
+  osu: {
+    live_playing: boolean;
+    auto_play_enabled: boolean;
+    auto_takeover_enabled: boolean;
+    f9_soft_stopped: boolean;
+    queue_pending: number;
+    library_local_count: number;
+    current_song: OsuCatalogEntry | null;
+    last_error: string | null;
+    last_outro_message: string | null;
+    calibration: OsuCalibrationConfig;
+  };
 }
 
 export interface OsuLoadBeatmapRequest {
@@ -650,3 +807,70 @@ export interface OsuSimulateRequest {
   use_demo_if_empty?: boolean;
   record_to_memory?: boolean;
 }
+
+export interface FaceTrackingHead {
+  yaw: number;
+  pitch: number;
+  roll: number;
+  x: number;
+  y: number;
+}
+
+export interface FaceTrackingEyes {
+  blinkLeft: number;
+  blinkRight: number;
+  gazeX: number;
+  gazeY: number;
+}
+
+export interface FaceTrackingMouth {
+  open: number;
+  aa: number;
+  ih: number;
+  ou: number;
+  ee: number;
+  oh: number;
+}
+
+export interface FaceTrackingExpressions {
+  smile: number;
+  browUp: number;
+  browDown: number;
+  frown: number;
+}
+
+export interface FaceTrackingFrame {
+  active: boolean;
+  ts: number;
+  source: string;
+  head: FaceTrackingHead;
+  eyes: FaceTrackingEyes;
+  mouth: FaceTrackingMouth;
+  expressions: FaceTrackingExpressions;
+}
+
+export interface TrackingStatusResponse {
+  active: boolean;
+  source: string;
+  publisher_count: number;
+  subscriber_count: number;
+  last_frame_ms: number;
+  last_frame: FaceTrackingFrame;
+}
+
+export interface TrackingSettings {
+  mirror: boolean;
+  headSensitivity: number;
+  smoothing: number;
+  micAssist: boolean;
+  showMesh: boolean;
+}
+
+export interface TrackingCalibration {
+  yaw: number;
+  pitch: number;
+  roll: number;
+  x: number;
+  y: number;
+}
+

@@ -147,4 +147,37 @@ describe('rig25d Live2D-style physics engine', () => {
     expect(maxScaleYDelta).toBeLessThan(0.0015);
     expect(maxRollDelta).toBeLessThan(0.70);
   });
+
+  it('tracks live camera mode responsively with bounded bodyOffsetX and smile blush', () => {
+    const state = createInitialRig25DState();
+    let pose = stepRig25D(state, {
+      dt: 1 / 30,
+      pleasure: 0,
+      arousal: 0,
+      rms: 0.25,
+      killActive: false,
+      trackingMode: true,
+      bodyLeanX: 2.0,
+      smileBoost: 0.9,
+      override: { yaw: 0.7, pitch: -0.35, roll: 0.5, gazeX: 0.6, gazeY: -0.2 },
+    });
+    for (let i = 0; i < 20; i += 1) {
+      pose = stepRig25D(state, {
+        dt: 1 / 30,
+        pleasure: 0,
+        arousal: 0,
+        rms: 0.25,
+        killActive: false,
+        trackingMode: true,
+        bodyLeanX: 2.0,
+        smileBoost: 0.9,
+        override: { yaw: 0.7, pitch: -0.35, roll: 0.5, gazeX: 0.6, gazeY: -0.2 },
+      });
+    }
+    expect(pose.yaw).toBeGreaterThan(0.6);
+    expect(pose.pitch).toBeLessThan(-0.25);
+    expect(pose.gazeX).toBeGreaterThan(0.55);
+    expect(pose.bodyOffsetX).toBe(22);
+    expect(pose.blushAlpha).toBeGreaterThan(0.18);
+  });
 });

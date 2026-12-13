@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useFaceTrackingReceiver } from '../hooks/useFaceTracking';
 import {
   type SpriteKey,
   buildSpeechCadenceFrames,
@@ -19,6 +20,7 @@ export interface Yuna2DAvatarProps {
   pleasure: number;
   arousal: number;
   killActive: boolean;
+  token?: string;
   latestSpoken?: string | null;
   targetFps?: number;
   cameraMode?: 'portrait' | 'full';
@@ -73,6 +75,7 @@ export function Yuna2DAvatar({
   pleasure,
   arousal,
   killActive,
+  token = '',
   latestSpoken,
   targetFps = 30,
   cameraMode = 'portrait',
@@ -81,6 +84,10 @@ export function Yuna2DAvatar({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const assetsRef = useRef<RigAssets | null>(null);
   const [loaded, setLoaded] = useState(false);
+
+  const { getActiveFrame } = useFaceTrackingReceiver(token);
+  const getTrackedFrameRef = useRef(getActiveFrame);
+  getTrackedFrameRef.current = getActiveFrame;
 
   const lipSyncRef = useRef<{ frames: number[]; frameMs: number; startedAt: number } | null>(null);
   const lastSpokenRef = useRef<string | null>(null);
@@ -227,6 +234,9 @@ export function Yuna2DAvatar({
     let blinkTimer = 0;
     let nextBlinkIn = 3.2;
     let blinkRemaining = 0;
+    let trackedBlink = false;
+    let prevTrackingActive = false;
+    document.documentElement.dataset.trackingActive = 'false';
     let currentSprite: SpriteKey = 'idle';
 
     const drawClippedIris = (
@@ -267,9 +277,19 @@ export function Yuna2DAvatar({
 
       const cur = stateRef.current;
       const ov = overrideRef.current;
+      const tracked = !cur.killActive ? getTrackedFrameRef.current(now) : null;
+      const trackingNow = tracked !== null;
+      if (trackingNow !== prevTrackingActive) {
+        prevTrackingActive = trackingNow;
+        document.documentElement.dataset.trackingActive = trackingNow ? 'true' : 'false';
+      }
+
       const isActive =
         !cur.killActive &&
-        (lipSyncRef.current !== null || pointerRef.current !== null || ov !== null);
+        (trackingNow ||
+          lipSyncRef.current !== null ||
+          pointerRef.current !== null ||
+          ov !== null);
       const effectiveFps = isActive || blinkRemaining > 0 ? targetFps : Math.min(targetFps, 24);
       const minFrameMs = 1000 / effectiveFps;
       if (now - lastRendered < minFrameMs - 0.5) return;
@@ -278,11 +298,16 @@ export function Yuna2DAvatar({
       const dt = clamp((now - lastTime) / 1000, 0.001, 0.05);
       lastTime = now;
 
-      // Natural randomized blinking (or forced via killActive / override)
+      // Natural randomized blinking (or tracked webcam blink with hysteresis / override)
       let blinking = cur.killActive;
       if (typeof ov?.blink === 'boolean') {
         blinking = ov.blink;
+      } else if (tracked) {
+        const avgBlink = (tracked.eyes.blinkLeft + tracked.eyes.blinkRight) * 0.5;
+        trackedBlink = trackedBlink ? avgBlink > 0.34 : avgBlink >= 0.50;
+        blinking = trackedBlink;
       } else if (!cur.killActive) {
+        trackedBlink = false;
         blinkTimer += dt;
         if (blinkRemaining > 0) {
           blinkRemaining -= dt;
@@ -298,7 +323,7 @@ export function Yuna2DAvatar({
         }
       }
 
-      // Real RMS lip-sync level
+      // Real RMS lip-sync level (TTS SSE OR webcam/mic mouth tracking)
       let activeRms = 0;
       if (typeof ov?.mouthRms === 'number') {
         activeRms = clamp(ov.mouthRms, 0, 1);
@@ -311,10 +336,11 @@ export function Yuna2DAvatar({
           lipSyncRef.current = null;
         }
       }
+      const effectiveRms = tracked ? Math.max(activeRms, clamp(tracked.mouth.open, 0, 1)) : activeRms;
 
       const mouthLevel = stepMouthSmoother(
         mouthState,
-        activeRms,
+        effectiveRms,
         dt,
         cur.killActive,
         typeof ov?.mouthRms === 'number',
@@ -326,14 +352,26 @@ export function Yuna2DAvatar({
       }
 
       // Step 2.5D Spring Physics
+      const trackedOverride: Partial<Rig25DTargets> | null = tracked
+        ? {
+            yaw: tracked.head.yaw,
+            pitch: tracked.head.pitch,
+            roll: tracked.head.roll,
+            gazeX: tracked.eyes.gazeX,
+            gazeY: tracked.eyes.gazeY,
+          }
+        : null;
       const pose = stepRig25D(rigState, {
         dt,
         pleasure: cur.pleasure,
         arousal: cur.arousal,
-        rms: activeRms,
+        rms: effectiveRms,
         killActive: cur.killActive,
         pointer: pointerRef.current,
-        override: ov,
+        trackingMode: trackingNow && ov === null,
+        bodyLeanX: tracked?.head.x,
+        smileBoost: tracked?.expressions.smile,
+        override: ov ?? trackedOverride,
       });
 
       // ---- 1. Compose Head Assembly on Offscreen Canvas ----
@@ -378,14 +416,17 @@ export function Yuna2DAvatar({
 
       // Layer 0: Hair Back (counter-parallax + spring lag behind neck/headphones)
       ctx.save();
-      ctx.translate(HAIR_BACK_PIVOT_X + pose.hairLagX, HAIR_BACK_PIVOT_Y + pose.headBreathY * 0.72);
+      ctx.translate(
+        HAIR_BACK_PIVOT_X + pose.hairLagX + pose.bodyOffsetX * 0.9,
+        HAIR_BACK_PIVOT_Y + pose.headBreathY * 0.72,
+      );
       ctx.rotate((pose.hairLagDeg * Math.PI) / 180);
       ctx.drawImage(assets.hairBack, -HAIR_BACK_PIVOT_X, -HAIR_BACK_PIVOT_Y);
       ctx.restore();
 
       // Layer 1: Body + Headphones + Extended Neck (asymmetric human breathing + gentle shoulder sway)
       ctx.save();
-      ctx.translate(BODY_PIVOT_X + pose.yaw * 2.0, BODY_PIVOT_Y + pose.breathY);
+      ctx.translate(BODY_PIVOT_X + pose.yaw * 2.0 + pose.bodyOffsetX, BODY_PIVOT_Y + pose.breathY);
       ctx.rotate((pose.bodyRollDeg * Math.PI) / 180);
       ctx.scale(pose.breathScaleX, pose.breathScaleY);
       ctx.drawImage(assets.bodyNeck, -BODY_PIVOT_X, -BODY_PIVOT_Y);
@@ -394,7 +435,7 @@ export function Yuna2DAvatar({
       // Layer 2: Head Assembly pivoting cleanly on Neck Joint with phase-lagged breath float & 2.5D foreshortening
       ctx.save();
       ctx.translate(
-        NECK_PIVOT_X + pose.yaw * 6.2,
+        NECK_PIVOT_X + pose.yaw * 6.2 + pose.bodyOffsetX,
         NECK_PIVOT_Y + pose.pitch * 5.0 + pose.headBreathY,
       );
       ctx.rotate((pose.rollDeg * Math.PI) / 180);

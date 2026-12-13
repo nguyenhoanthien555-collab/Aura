@@ -310,6 +310,7 @@ mod tests {
                 focused: true,
                 valid: true,
                 minimized: false,
+                elevated_mismatch: false,
             },
             beatmap_title: "xi - FREEDOM DiVE [FOUR DIMENSIONS]".into(),
             combo,

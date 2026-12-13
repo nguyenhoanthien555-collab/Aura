@@ -3,9 +3,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { getStoredToken } from '../api/client';
+import { useFaceTrackingReceiver } from '../hooks/useFaceTracking';
 import { useMindStream } from '../hooks/useMindStream';
 import {
   applyNaturalIdlePose,
+  applyTrackedVrmPose,
   attachYunaAccessories,
   enhanceVrmLookDev,
   setupAnimeVrmLighting,
@@ -28,6 +30,10 @@ export function TransparentStageView() {
   const token = params.get('token') ?? getStoredToken();
 
   const { snapshot, events } = useMindStream(token);
+  const { getActiveFrame } = useFaceTrackingReceiver(token);
+  const getTrackedFrameRef = useRef(getActiveFrame);
+  getTrackedFrameRef.current = getActiveFrame;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -174,6 +180,8 @@ export function TransparentStageView() {
     let lastRendered = 0;
     let blinkTimer = 0;
     let blinkDuration = 0;
+    let prevTrackingActive = false;
+    document.documentElement.dataset.trackingActive = 'false';
 
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -222,9 +230,20 @@ export function TransparentStageView() {
         lastTime = now;
         return;
       }
+      const cur = stateRef.current;
+      const tracked = !cur.killActive ? getTrackedFrameRef.current(now) : null;
+      const trackingNow = tracked !== null;
+      if (trackingNow !== prevTrackingActive) {
+        prevTrackingActive = trackingNow;
+        document.documentElement.dataset.trackingActive = trackingNow ? 'true' : 'false';
+      }
+
       const isAnimatingSpeech =
-        !stateRef.current.killActive &&
-        (lipSyncRef.current !== null || now < speechBurstUntilRef.current || blinkDuration > 0);
+        !cur.killActive &&
+        (trackingNow ||
+          lipSyncRef.current !== null ||
+          now < speechBurstUntilRef.current ||
+          blinkDuration > 0);
       const effectiveFps = isAnimatingSpeech ? targetFps : Math.min(targetFps, 18);
       const effectiveMinFrameMs = 1000 / effectiveFps;
       if (now - lastRendered < effectiveMinFrameMs - 0.5) {
@@ -236,22 +255,7 @@ export function TransparentStageView() {
       elapsed += dt;
 
       if (!activeVrm) return;
-      const cur = stateRef.current;
       const t = cur.killActive ? 0 : elapsed;
-
-      blinkTimer += dt;
-      let blink = cur.killActive ? 0.35 : 0;
-      if (!cur.killActive) {
-        if (blinkDuration > 0) {
-          blinkDuration -= dt;
-          blink = Math.sin((1 - Math.max(0, blinkDuration) / 0.14) * Math.PI);
-        } else if (blinkTimer >= 4.0 - cur.arousal * 1.1) {
-          blinkTimer = 0;
-          blinkDuration = 0.14;
-        }
-      }
-
-      applyNaturalIdlePose(activeVrm, t);
 
       let mouthOpen = 0;
       if (!cur.killActive) {
@@ -268,21 +272,55 @@ export function TransparentStageView() {
         }
       }
 
-      const em = activeVrm.expressionManager;
-      if (em) {
-        em.setValue(
-          'happy',
-          cur.killActive ? 0 : clamp(0.04 + Math.max(0, cur.pleasure - 0.15) * 0.42, 0, 0.42)
-        );
-        em.setValue('relaxed', cur.killActive ? 0 : 0.08);
-        em.setValue(
-          'surprised',
-          cur.mood === 'curious' ? clamp(Math.max(0, cur.arousal) * 0.32, 0, 0.35) : 0
-        );
-        em.setValue('sad', cur.killActive ? 0.25 : clamp(Math.max(0, -cur.pleasure) * 0.3, 0, 0.32));
-        em.setValue('blink', blink);
-        em.setValue('aa', Math.min(0.32, mouthOpen));
-        em.setValue('ih', Math.min(0.14, mouthOpen * 0.4));
+      if (tracked && !cur.killActive) {
+        const mergedFrame =
+          mouthOpen > 0
+            ? {
+                ...tracked,
+                mouth: {
+                  ...tracked.mouth,
+                  aa: Math.max(tracked.mouth.aa, mouthOpen * 2.2),
+                },
+              }
+            : tracked;
+        applyTrackedVrmPose(activeVrm, mergedFrame, t, dt);
+      } else {
+        blinkTimer += dt;
+        let blink = cur.killActive ? 0.35 : 0;
+        if (!cur.killActive) {
+          if (blinkDuration > 0) {
+            blinkDuration -= dt;
+            blink = Math.sin((1 - Math.max(0, blinkDuration) / 0.14) * Math.PI);
+          } else if (blinkTimer >= 4.0 - cur.arousal * 1.1) {
+            blinkTimer = 0;
+            blinkDuration = 0.14;
+          }
+        }
+
+        applyNaturalIdlePose(activeVrm, t);
+
+        const em = activeVrm.expressionManager;
+        if (em) {
+          em.setValue(
+            'happy',
+            cur.killActive ? 0 : clamp(0.04 + Math.max(0, cur.pleasure - 0.15) * 0.42, 0, 0.42)
+          );
+          em.setValue('relaxed', cur.killActive ? 0 : 0.08);
+          em.setValue(
+            'surprised',
+            cur.mood === 'curious' ? clamp(Math.max(0, cur.arousal) * 0.32, 0, 0.35) : 0
+          );
+          em.setValue('sad', cur.killActive ? 0.25 : clamp(Math.max(0, -cur.pleasure) * 0.3, 0, 0.32));
+          em.setValue('blinkLeft', 0);
+          em.setValue('blinkRight', 0);
+          em.setValue('blink', blink);
+          em.setValue('aa', Math.min(0.32, mouthOpen));
+          em.setValue('ih', Math.min(0.14, mouthOpen * 0.4));
+          em.setValue('ou', 0);
+          em.setValue('ee', 0);
+          em.setValue('oh', 0);
+          em.setValue('angry', 0);
+        }
       }
 
       activeVrm.update(dt);

@@ -789,3 +789,156 @@ async fn voice_lip_sync_broadcasts_over_mind_stream_sse_and_serves_2d_sprites() 
     assert!(collected.contains("event: lip_sync"));
     assert!(collected.contains("\"studio_test\""));
 }
+
+#[tokio::test]
+async fn tracking_ws_relay_status_and_publisher_disconnect_reset() {
+    let transport = test_transport();
+    let router = transport.router();
+
+    // Unauthenticated HTTP endpoints are rejected.
+    let (s_unauth, _) = send_json(&router, Method::GET, "/api/tracking/status", None, None).await;
+    assert_eq!(s_unauth, StatusCode::UNAUTHORIZED);
+    let (s_unauth_post, _) = send_json(
+        &router,
+        Method::POST,
+        "/api/tracking/frame",
+        None,
+        Some(json!({ "active": true })),
+    )
+    .await;
+    assert_eq!(s_unauth_post, StatusCode::UNAUTHORIZED);
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+
+    let server_task = tokio::spawn(async move {
+        let _ = transport
+            .serve(listener, async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+    });
+
+    // Unauthenticated WS upgrade is rejected.
+    let bad_ws = connect_async(format!("ws://{addr}/ws/tracking")).await;
+    assert!(bad_ws.is_err());
+
+    let sub_url = format!("ws://{addr}/ws/tracking?role=subscriber&token=test-secret");
+    let pub_url = format!("ws://{addr}/ws/tracking?role=publisher&token=test-secret");
+
+    let (mut sub_ws, _) = connect_async(&sub_url).await.expect("connect sub");
+    let (mut pub_ws, _) = connect_async(&pub_url).await.expect("connect pub");
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+    pub_ws
+        .send(Message::Text(
+            json!({
+                "active": true,
+                "ts": 123456,
+                "source": "webcam_mediapipe",
+                "head": { "yaw": 1.8, "pitch": -0.25, "roll": 0.15, "x": 0.1, "y": -0.1 },
+                "eyes": { "blinkLeft": 0.9, "blinkRight": 0.05, "gazeX": 0.2, "gazeY": -0.1 },
+                "mouth": { "open": 0.72, "aa": 0.68, "ih": 0.1, "ou": 0.0, "ee": 0.0, "oh": 0.1 },
+                "expressions": { "smile": 0.65, "browUp": 0.2, "browDown": 0.0, "frown": 0.0 }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send pub frame");
+
+    let incoming = tokio::time::timeout(std::time::Duration::from_secs(2), sub_ws.next())
+        .await
+        .expect("sub timeout")
+        .expect("sub item")
+        .expect("sub msg");
+    let relayed: Value = serde_json::from_str(incoming.to_text().expect("text")).expect("json");
+    assert_eq!(relayed["active"], true);
+    assert_eq!(relayed["source"], "webcam_mediapipe");
+    assert_eq!(relayed["head"]["yaw"].as_f64(), Some(1.0));
+    assert_eq!(relayed["eyes"]["blinkLeft"].as_f64(), Some(0.9));
+    assert_eq!(relayed["mouth"]["open"].as_f64(), Some(0.72));
+
+    let (status_code, status_body) = send_json(
+        &router,
+        Method::GET,
+        "/api/tracking/status",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status_code, StatusCode::OK);
+    assert_eq!(status_body["active"], true);
+    assert_eq!(status_body["publisher_count"].as_u64(), Some(1));
+    assert_eq!(status_body["subscriber_count"].as_u64(), Some(1));
+
+    // Close publisher -> subscriber automatically receives inactive reset frame.
+    let _ = pub_ws.close(None).await;
+    drop(pub_ws);
+
+    let reset_msg = tokio::time::timeout(std::time::Duration::from_secs(2), sub_ws.next())
+        .await
+        .expect("reset timeout")
+        .expect("reset item")
+        .expect("reset msg");
+    let reset_json: Value = serde_json::from_str(reset_msg.to_text().expect("text")).expect("json");
+    assert_eq!(reset_json["active"], false);
+
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let (status_code, status_after_close) = send_json(
+        &router,
+        Method::GET,
+        "/api/tracking/status",
+        Some("test-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(status_code, StatusCode::OK);
+    assert_eq!(status_after_close["active"], false);
+    assert_eq!(status_after_close["publisher_count"].as_u64(), Some(0));
+
+    // HTTP POST /api/tracking/frame injects and resets cleanly.
+    let (inject_code, inject_body) = send_json(
+        &router,
+        Method::POST,
+        "/api/tracking/frame",
+        Some("test-secret"),
+        Some(json!({
+            "active": true,
+            "source": "http_probe",
+            "head": { "yaw": -0.5, "pitch": 0.2, "roll": 0.1 }
+        })),
+    )
+    .await;
+    assert_eq!(inject_code, StatusCode::OK);
+    assert_eq!(inject_body["ok"], true);
+    assert_eq!(inject_body["status"]["active"], true);
+
+    let injected_msg = tokio::time::timeout(std::time::Duration::from_secs(2), sub_ws.next())
+        .await
+        .expect("inject sub timeout")
+        .expect("inject sub item")
+        .expect("inject sub msg");
+    let injected_json: Value =
+        serde_json::from_str(injected_msg.to_text().expect("text")).expect("json");
+    assert_eq!(injected_json["active"], true);
+    assert_eq!(injected_json["source"], "http_probe");
+
+    let (reset_code, reset_http) = send_json(
+        &router,
+        Method::POST,
+        "/api/tracking/frame",
+        Some("test-secret"),
+        Some(json!({ "active": false, "source": "http_probe" })),
+    )
+    .await;
+    assert_eq!(reset_code, StatusCode::OK);
+    assert_eq!(reset_http["status"]["active"], false);
+
+    let _ = sub_ws.close(None).await;
+    let _ = stop_tx.send(());
+    let _ = server_task.await;
+}

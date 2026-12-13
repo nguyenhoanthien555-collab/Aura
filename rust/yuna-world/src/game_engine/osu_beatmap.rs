@@ -27,8 +27,18 @@ pub struct OsuBeatmapMetadata {
     pub creator: String,
     pub version: String,
     pub beatmap_id: Option<i64>,
+    #[serde(default)]
+    pub beatmapset_id: Option<i64>,
     pub audio_filename: String,
+    #[serde(default)]
+    pub audio_lead_in_ms: u64,
+    #[serde(default = "default_stack_leniency_milli")]
+    pub stack_leniency_milli: u32,
     pub mode: u8,
+}
+
+const fn default_stack_leniency_milli() -> u32 {
+    700
 }
 
 impl Default for OsuBeatmapMetadata {
@@ -39,8 +49,53 @@ impl Default for OsuBeatmapMetadata {
             creator: "Unknown".to_owned(),
             version: "Normal".to_owned(),
             beatmap_id: None,
+            beatmapset_id: None,
             audio_filename: String::new(),
+            audio_lead_in_ms: 0,
+            stack_leniency_milli: default_stack_leniency_milli(),
             mode: 0,
+        }
+    }
+}
+
+/// Active osu! gameplay modifiers affecting coordinates, difficulty windows, or audio clock rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsuActiveMods {
+    pub hard_rock: bool,
+    pub easy: bool,
+    pub double_time: bool,
+    pub half_time: bool,
+}
+
+impl OsuActiveMods {
+    /// Parses mod acronyms such as `"HDHR"`, `"DT"`, `"NC"`, `"EZ"`, `"HT"`, or comma-separated strings.
+    pub fn from_acronym_str(raw: &str) -> Self {
+        let upper = raw.trim().to_ascii_uppercase();
+        Self {
+            hard_rock: upper.contains("HR"),
+            easy: upper.contains("EZ"),
+            double_time: upper.contains("DT") || upper.contains("NC"),
+            half_time: upper.contains("HT") || upper.contains("DC"),
+        }
+    }
+
+    /// Parses classic osu! mod bitmask (`EZ=2`, `HR=16`, `DT=64`, `HT=256`, `NC=512`).
+    pub const fn from_bitmask(bits: u32) -> Self {
+        Self {
+            easy: (bits & 2) != 0,
+            hard_rock: (bits & 16) != 0,
+            double_time: (bits & 64) != 0 || (bits & 512) != 0,
+            half_time: (bits & 256) != 0,
+        }
+    }
+
+    pub const fn speed_multiplier(self) -> f64 {
+        if self.double_time {
+            1.5
+        } else if self.half_time {
+            0.75
+        } else {
+            1.0
         }
     }
 }
@@ -287,6 +342,21 @@ impl OsuBeatmap {
                     if let Some((k, v)) = split_kv(line) {
                         match k.to_ascii_lowercase().as_str() {
                             "audiofilename" => metadata.audio_filename = v.to_owned(),
+                            "audioleadin" => {
+                                if let Ok(ms) = v.parse::<f64>()
+                                    && ms.is_finite()
+                                {
+                                    metadata.audio_lead_in_ms = ms.max(0.0).round() as u64;
+                                }
+                            }
+                            "stackleniency" => {
+                                if let Ok(val) = v.parse::<f64>()
+                                    && val.is_finite()
+                                {
+                                    metadata.stack_leniency_milli =
+                                        (val.clamp(0.0, 1.0) * 1000.0).round() as u32;
+                                }
+                            }
                             "mode" => {
                                 metadata.mode = v.parse::<u8>().unwrap_or(0);
                             }
@@ -302,6 +372,7 @@ impl OsuBeatmap {
                             "creator" => metadata.creator = v.to_owned(),
                             "version" => metadata.version = v.to_owned(),
                             "beatmapid" => metadata.beatmap_id = v.parse::<i64>().ok(),
+                            "beatmapsetid" => metadata.beatmapset_id = v.parse::<i64>().ok(),
                             _ => {}
                         }
                     }
@@ -364,6 +435,94 @@ impl OsuBeatmap {
             "{} - {} [{}]",
             self.metadata.artist, self.metadata.title, self.metadata.version
         )
+    }
+
+    /// Returns a play-ready copy of this beatmap with active osu! modifiers (`HR`/`EZ`)
+    /// and osu!standard `StackLeniency` coordinate offsets applied.
+    /// Note: timestamps stay in beatmap audio-time space (matching `tosu` `beatmap.time.live`),
+    /// while `DT`/`HT` speed is handled on the real-time clock projection.
+    pub fn prepared_for_play(&self, mods: OsuActiveMods) -> Self {
+        let mut out = self.clone();
+
+        if mods.hard_rock {
+            out.difficulty.circle_size = (out.difficulty.circle_size * 1.3).min(10.0);
+            out.difficulty.approach_rate = (out.difficulty.approach_rate * 1.4).min(10.0);
+            out.difficulty.overall_difficulty = (out.difficulty.overall_difficulty * 1.4).min(10.0);
+            out.difficulty.hp_drain_rate = (out.difficulty.hp_drain_rate * 1.4).min(10.0);
+            for obj in &mut out.hit_objects {
+                obj.y = (OSU_PLAYFIELD_HEIGHT - obj.y).clamp(0.0, OSU_PLAYFIELD_HEIGHT);
+                if let HitObjectKind::Slider { control_points, .. } = &mut obj.kind {
+                    for pt in control_points.iter_mut() {
+                        pt.1 = OSU_PLAYFIELD_HEIGHT - pt.1;
+                    }
+                }
+            }
+        } else if mods.easy {
+            out.difficulty.circle_size = (out.difficulty.circle_size * 0.5).max(0.0);
+            out.difficulty.approach_rate = (out.difficulty.approach_rate * 0.5).max(0.0);
+            out.difficulty.overall_difficulty = (out.difficulty.overall_difficulty * 0.5).max(0.0);
+            out.difficulty.hp_drain_rate = (out.difficulty.hp_drain_rate * 0.5).max(0.0);
+        }
+
+        out.apply_stack_leniency();
+        out
+    }
+
+    /// Applies official osu!standard stack leniency offsets so stacked streams/circles
+    /// match their rendered playfield positions inside `osu!lazer`.
+    pub fn apply_stack_leniency(&mut self) {
+        let n = self.hit_objects.len();
+        if n <= 1 {
+            return;
+        }
+        let stack_leniency = f64::from(self.metadata.stack_leniency_milli) / 1000.0;
+        if stack_leniency <= 0.0 {
+            return;
+        }
+        let stack_threshold_ms = self.difficulty.approach_preempt_ms() * stack_leniency;
+        let mut stack_height = vec![0i32; n];
+
+        for i in (1..n).rev() {
+            if stack_height[i] != 0 || matches!(self.hit_objects[i].kind, HitObjectKind::Spinner { .. }) {
+                continue;
+            }
+            let mut idx_i = i;
+            for j in (0..i).rev() {
+                if matches!(self.hit_objects[j].kind, HitObjectKind::Spinner { .. }) {
+                    continue;
+                }
+                let dt = self.hit_objects[idx_i]
+                    .time_ms
+                    .saturating_sub(self.hit_objects[j].end_time_ms()) as f64;
+                if dt > stack_threshold_ms {
+                    break;
+                }
+                let dist_start = ((self.hit_objects[idx_i].x - self.hit_objects[j].x).powi(2)
+                    + (self.hit_objects[idx_i].y - self.hit_objects[j].y).powi(2))
+                .sqrt();
+                if dist_start <= 3.0 {
+                    stack_height[j] = stack_height[idx_i] + 1;
+                    idx_i = j;
+                }
+            }
+        }
+
+        // Standard osu! stack offset: `-stack_height * scale * 6.4` in osu! playfield pixels.
+        let scale = (1.0 - 0.7 * (self.difficulty.circle_size - 5.0) / 5.0) * 0.5;
+        let step = (scale * 6.4).max(0.5);
+        for (obj, h) in self.hit_objects.iter_mut().zip(stack_height) {
+            if h > 0 {
+                let shift = f64::from(h) * step;
+                obj.x = (obj.x - shift).clamp(0.0, OSU_PLAYFIELD_WIDTH);
+                obj.y = (obj.y - shift).clamp(0.0, OSU_PLAYFIELD_HEIGHT);
+                if let HitObjectKind::Slider { control_points, .. } = &mut obj.kind {
+                    for pt in control_points.iter_mut() {
+                        pt.0 -= shift;
+                        pt.1 -= shift;
+                    }
+                }
+            }
+        }
     }
 
     /// Deterministic osu!standard star rating estimator driven by jump spacing/velocity,
@@ -523,20 +682,37 @@ pub struct OsuPlayfieldTransform {
 
 impl OsuPlayfieldTransform {
     pub fn from_viewport(viewport: (i32, i32, i32, i32)) -> Option<Self> {
+        Self::from_viewport_with_calibration(viewport, 0, 0, 1.0)
+    }
+
+    pub fn from_viewport_with_calibration(
+        viewport: (i32, i32, i32, i32),
+        offset_x_px: i32,
+        offset_y_px: i32,
+        scale_mult: f64,
+    ) -> Option<Self> {
         let (_left, _top, width, height) = viewport;
         if width <= 0 || height <= 0 {
             return None;
         }
         let w = f64::from(width);
         let h = f64::from(height);
-        // Classic/lazer playfield fits a 4:3 (512x384) box occupying 80% of the limiting axis.
-        let scale = ((w * 0.8) / OSU_PLAYFIELD_WIDTH)
+        let mult = if scale_mult.is_finite() {
+            scale_mult.clamp(0.75, 1.25)
+        } else {
+            1.0
+        };
+        // Classic/lazer playfield fits a 4:3 (512x384) box occupying 80% of the limiting axis,
+        // centered horizontally and shifted +8 osu! pixels downward (`OsuPlayfieldAdjustmentContainer`).
+        let base_scale = ((w * 0.8) / OSU_PLAYFIELD_WIDTH)
             .min((h * 0.8) / OSU_PLAYFIELD_HEIGHT)
             .max(0.01);
+        let scale = (base_scale * mult).max(0.01);
         let play_w = OSU_PLAYFIELD_WIDTH * scale;
         let play_h = OSU_PLAYFIELD_HEIGHT * scale;
-        let origin_x = f64::from(viewport.0) + (w - play_w) * 0.5;
-        let origin_y = f64::from(viewport.1) + (h - play_h) * 0.54;
+        let origin_x = f64::from(viewport.0) + (w - play_w) * 0.5 + f64::from(offset_x_px);
+        let origin_y =
+            f64::from(viewport.1) + (h - play_h) * 0.5 + 8.0 * scale + f64::from(offset_y_px);
         Some(Self {
             viewport,
             origin_x,
@@ -735,24 +911,111 @@ fn build_slider_polyline(
     all.extend_from_slice(control_points);
 
     let raw_points = match curve_kind {
-        SliderCurveKind::Linear | SliderCurveKind::Catmull => all,
-        SliderCurveKind::Bezier | SliderCurveKind::Perfect => {
-            let mut out = Vec::new();
-            let mut seg_start = 0usize;
-            for i in 1..all.len() {
-                if approx_eq_pt(all[i], all[i - 1]) {
-                    append_bezier_segment(&all[seg_start..i], &mut out);
-                    seg_start = i;
-                }
+        SliderCurveKind::Linear => all,
+        SliderCurveKind::Catmull => evaluate_catmull_spline(&all),
+        SliderCurveKind::Perfect => {
+            if all.len() == 3 {
+                evaluate_perfect_circle_arc(all[0], all[1], all[2], pixel_length)
+                    .unwrap_or_else(|| evaluate_bezier_chain(&all))
+            } else {
+                evaluate_bezier_chain(&all)
             }
-            if seg_start < all.len() {
-                append_bezier_segment(&all[seg_start..], &mut out);
-            }
-            if out.is_empty() { all } else { out }
         }
+        SliderCurveKind::Bezier => evaluate_bezier_chain(&all),
     };
 
     truncate_polyline_to_length(&raw_points, pixel_length)
+}
+
+fn evaluate_bezier_chain(all: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let mut seg_start = 0usize;
+    for i in 1..all.len() {
+        if approx_eq_pt(all[i], all[i - 1]) {
+            append_bezier_segment(&all[seg_start..i], &mut out);
+            seg_start = i;
+        }
+    }
+    if seg_start < all.len() {
+        append_bezier_segment(&all[seg_start..], &mut out);
+    }
+    if out.is_empty() { all.to_vec() } else { out }
+}
+
+/// Evaluates an exact 3-point circumcircle arc (`SliderCurveKind::Perfect`) matching osu!standard.
+fn evaluate_perfect_circle_arc(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    pixel_length: f64,
+) -> Option<Vec<(f64, f64)>> {
+    let a = p0;
+    let b = p1;
+    let c = p2;
+    let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
+    if d.abs() < 1e-4 {
+        return None;
+    }
+    let a2 = a.0 * a.0 + a.1 * a.1;
+    let b2 = b.0 * b.0 + b.1 * b.1;
+    let c2 = c.0 * c.0 + c.1 * c.1;
+    let cx = (a2 * (b.1 - c.1) + b2 * (c.1 - a.1) + c2 * (a.1 - b.1)) / d;
+    let cy = (a2 * (c.0 - b.0) + b2 * (a.0 - c.0) + c2 * (b.0 - a.0)) / d;
+    let radius = ((a.0 - cx).powi(2) + (a.1 - cy).powi(2)).sqrt();
+    if !radius.is_finite() || !(1.0..=10_000.0).contains(&radius) {
+        return None;
+    }
+
+    let start_angle = (a.1 - cy).atan2(a.0 - cx);
+    // Cross product `(b - a) x (c - a)` determines whether the arc goes clockwise or CCW.
+    let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    let dir = if cross >= 0.0 { 1.0 } else { -1.0 };
+    let total_angle = (pixel_length / radius).min(TAU * 4.0);
+    let steps = ((pixel_length / 5.0).ceil() as usize).clamp(16, 240);
+
+    let mut out = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let ang = start_angle + dir * total_angle * t;
+        out.push((cx + radius * ang.cos(), cy + radius * ang.sin()));
+    }
+    Some(out)
+}
+
+/// Evaluates uniform Catmull-Rom spline (`SliderCurveKind::Catmull`) across control points.
+fn evaluate_catmull_spline(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if pts.len() <= 2 {
+        return pts.to_vec();
+    }
+    let mut out = Vec::new();
+    let n = pts.len();
+    let steps = 16usize;
+    for i in 0..(n - 1) {
+        let p0 = if i == 0 { pts[0] } else { pts[i - 1] };
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = if i + 2 < n { pts[i + 2] } else { pts[n - 1] };
+        for s in 0..=steps {
+            if i > 0 && s == 0 {
+                continue;
+            }
+            let t = s as f64 / steps as f64;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let x = 0.5
+                * ((2.0 * p1.0)
+                    + (-p0.0 + p2.0) * t
+                    + (2.0 * p0.0 - 5.0 * p1.0 + 4.0 * p2.0 - p3.0) * t2
+                    + (-p0.0 + 3.0 * p1.0 - 3.0 * p2.0 + p3.0) * t3);
+            let y = 0.5
+                * ((2.0 * p1.1)
+                    + (-p0.1 + p2.1) * t
+                    + (2.0 * p0.1 - 5.0 * p1.1 + 4.0 * p2.1 - p3.1) * t2
+                    + (-p0.1 + 3.0 * p1.1 - 3.0 * p2.1 + p3.1) * t3);
+            out.push((x, y));
+        }
+    }
+    out
 }
 
 fn approx_eq_pt(a: (f64, f64), b: (f64, f64)) -> bool {
@@ -1035,5 +1298,61 @@ mod tests {
         );
         assert!(jump_sr > easy_sr + 3.0);
         assert!(stream_sr > easy_sr + 3.0);
+    }
+
+    #[test]
+    fn perfect_circular_arc_catmull_spline_stack_leniency_and_lazer_offset_work_accurately() {
+        // 1. Exact osu!lazer vertical offset (+8 * scale)
+        let tf = OsuPlayfieldTransform::from_viewport((0, 0, 1920, 1080)).expect("1080p viewport");
+        let (_, center_y) = tf.osu_to_screen(256.0, 192.0);
+        // Expected: 540 + 8 * (1080 * 0.8 / 384) = 540 + 18 = 558
+        assert!(
+            (center_y - 558).abs() <= 1,
+            "expected osu!lazer center_y near 558 on 1080p, got {center_y}"
+        );
+
+        let cal = OsuPlayfieldTransform::from_viewport_with_calibration(
+            (0, 0, 1920, 1080),
+            10,
+            -12,
+            1.0,
+        )
+        .expect("calibrated transform");
+        let (cx0, cy0) = tf.osu_to_screen(256.0, 192.0);
+        let (cx1, cy1) = cal.osu_to_screen(256.0, 192.0);
+        assert_eq!(cx1 - cx0, 10);
+        assert_eq!(cy1 - cy0, -12);
+
+        // 2. Perfect 3-point circular arc (semicircle from (100,200) through (200,100) to (300,200))
+        let arc_map = OsuBeatmap::parse(
+            "osu file format v14\n[General]\nMode: 0\nStackLeniency: 0.7\n[Metadata]\nTitle:Arc\nArtist:Test\nVersion:P\n[Difficulty]\nCircleSize:4\nApproachRate:9\nSliderMultiplier:2.0\n[TimingPoints]\n0,500,4,2,0,100,1,0\n[HitObjects]\n100,200,1000,2,0,P|200:100|300:200,1,314.159\n100,200,3000,2,0,C|150:120|250:120|300:200,1,260\n256,192,5000,1,0\n256,192,5100,1,0\n",
+        )
+        .expect("parse arc+catmull+stack map");
+
+        // Midpoint of Perfect semicircle at t = 1000 + half_dur must pass near (200, 100) (radius 100 around (200, 200))!
+        let p_slider = &arc_map.hit_objects[0];
+        let p_mid_t = (p_slider.time_ms + p_slider.end_time_ms()) / 2;
+        let p_mid = p_slider.position_at_ms(p_mid_t, 240.0);
+        assert!(
+            (p_mid.0 - 200.0).abs() < 6.0 && (p_mid.1 - 100.0).abs() < 6.0,
+            "Perfect circular arc midpoint must pass near (200, 100), got {p_mid:?}"
+        );
+
+        // Catmull slider midpoint should stay smoothly inside curve envelope.
+        let c_slider = &arc_map.hit_objects[1];
+        let c_mid_t = (c_slider.time_ms + c_slider.end_time_ms()) / 2;
+        let c_mid = c_slider.position_at_ms(c_mid_t, 240.0);
+        assert!(c_mid.0 > 130.0 && c_mid.0 < 270.0 && c_mid.1 < 170.0);
+
+        // 3. StackLeniency offsets stacked circle #2 away from #3.
+        let prepared = arc_map.prepared_for_play(OsuActiveMods::default());
+        let stacked_first = &prepared.hit_objects[2];
+        let stacked_second = &prepared.hit_objects[3];
+        assert!(
+            stacked_first.x < stacked_second.x && stacked_first.y < stacked_second.y,
+            "StackLeniency must offset earlier stacked note up-left: {:?} vs {:?}",
+            (stacked_first.x, stacked_first.y),
+            (stacked_second.x, stacked_second.y)
+        );
     }
 }

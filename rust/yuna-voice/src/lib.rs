@@ -9,6 +9,7 @@ pub mod playback;
 pub mod tts_client;
 pub mod vad_silero;
 pub mod voice_engine;
+pub mod winmm_output;
 
 pub use voice_engine::{
     PlannedVoiceClause, ProcessedVoiceAudio, VoiceEngine, VoiceEngineConfig, VoiceEngineError,

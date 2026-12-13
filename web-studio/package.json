@@ -7,9 +7,11 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "sync:mediapipe": "node scripts/sync-mediapipe.mjs"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.4.0",
     "@pixiv/three-vrm": "^3.6.1",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",

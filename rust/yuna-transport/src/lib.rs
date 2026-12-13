@@ -17,11 +17,14 @@ pub mod local_provider;
 pub mod mind_routes;
 pub mod neuro_routes;
 pub mod osu_service;
+pub mod osu_telemetry;
 mod protocol;
 mod provider_routing;
 pub mod resource_manager;
 mod session_turns;
 pub mod stage_window;
+pub mod stream_director;
+pub mod tracking_routes;
 mod websocket;
 
 use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
@@ -142,6 +145,9 @@ pub struct Transport {
     pub(crate) stage_window: Arc<stage_window::StageWindowManager>,
     pub(crate) mind: Arc<mind_routes::MindHub>,
     pub(crate) neuro: Arc<neuro_routes::NeuroHub>,
+    pub(crate) tracking: Arc<tracking_routes::TrackingHub>,
+    pub(crate) osu_telemetry: yuna_world::game_engine::osu_state::SharedOsuTelemetry,
+    pub(crate) stream_director: Arc<stream_director::StreamDirector>,
     pub(crate) osu_service: Arc<osu_service::OsuSessionService>,
     slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
@@ -156,6 +162,19 @@ impl Transport {
             config.max_concurrent_turns > 0,
             "turn capacity must be positive"
         );
+        let mind = Arc::new(mind_routes::MindHub::new(
+            yuna_agent::autonomy_dial::AutonomyLevel::L1,
+        ));
+        let shared_osu_kill = yuna_world::game_engine::osu_input::KillSwitch::from_shared(
+            mind.kill_switch().active_flag(),
+        );
+        let osu_telemetry = yuna_world::game_engine::osu_state::SharedOsuTelemetry::new();
+        let stream_director = Arc::new(stream_director::StreamDirector::new(Arc::clone(&mind)));
+        let osu_service = Arc::new(osu_service::OsuSessionService::with_shared_runtime(
+            shared_osu_kill,
+            osu_telemetry.clone(),
+            Arc::clone(&stream_director),
+        ));
         Self {
             slots: Arc::new(Semaphore::new(config.max_concurrent_turns as usize)),
             probe_slots: Arc::new(Semaphore::new(2)),
@@ -173,11 +192,12 @@ impl Transport {
             conversation_manager: None,
             local_llm: None,
             stage_window: Arc::new(stage_window::StageWindowManager::default()),
-            mind: Arc::new(mind_routes::MindHub::new(
-                yuna_agent::autonomy_dial::AutonomyLevel::L1,
-            )),
+            mind,
             neuro: Arc::new(neuro_routes::NeuroHub::new()),
-            osu_service: Arc::new(osu_service::OsuSessionService::new()),
+            tracking: Arc::new(tracking_routes::TrackingHub::new()),
+            osu_telemetry,
+            stream_director,
+            osu_service,
             shutdown: CancellationToken::new(),
         }
     }
@@ -187,6 +207,7 @@ impl Transport {
     }
 
     pub fn with_acp_provider(mut self, acp: Arc<acp_provider::AgyAcpProvider>) -> Self {
+        self.stream_director.attach_acp_sync(Arc::clone(&acp));
         self.acp_provider = Some(acp);
         self
     }
@@ -236,6 +257,10 @@ impl Transport {
 
     pub fn neuro(&self) -> &Arc<neuro_routes::NeuroHub> {
         &self.neuro
+    }
+
+    pub fn tracking(&self) -> &Arc<tracking_routes::TrackingHub> {
+        &self.tracking
     }
 
     pub fn with_studio_dir(self, path: std::path::PathBuf) -> Self {
@@ -613,6 +638,34 @@ impl Transport {
                 post(hybrid_routes::post_osu_open_in_game),
             )
             .route(
+                "/api/game/osu/preflight",
+                get(hybrid_routes::get_osu_preflight),
+            )
+            .route(
+                "/api/game/osu/preflight/fix",
+                post(hybrid_routes::post_osu_preflight_fix),
+            )
+            .route(
+                "/api/game/osu/calibrate",
+                get(hybrid_routes::get_osu_calibrate).post(hybrid_routes::post_osu_calibrate),
+            )
+            .route(
+                "/api/stream/live-status",
+                get(hybrid_routes::get_stream_live_status),
+            )
+            .route(
+                "/api/stream/go-live",
+                post(hybrid_routes::post_stream_go_live),
+            )
+            .route(
+                "/api/stream/stop-live",
+                post(hybrid_routes::post_stream_stop_live),
+            )
+            .route(
+                "/api/stream/profile",
+                get(hybrid_routes::get_stream_profile).put(hybrid_routes::put_stream_profile),
+            )
+            .route(
                 "/api/voice/barge-in",
                 post(hybrid_routes::post_voice_barge_in),
             )
@@ -634,7 +687,16 @@ impl Transport {
                 "/api/stage/launch",
                 post(hybrid_routes::post_stage_launch),
             )
-            .route("/api/stage/close", post(hybrid_routes::post_stage_close));
+            .route("/api/stage/close", post(hybrid_routes::post_stage_close))
+            .route("/ws/tracking", get(tracking_routes::tracking_ws_upgrade))
+            .route(
+                "/api/tracking/status",
+                get(tracking_routes::get_tracking_status),
+            )
+            .route(
+                "/api/tracking/frame",
+                post(tracking_routes::post_tracking_frame),
+            );
         let has_bridge_graph = self
             .hybrid_bridge
             .as_ref()
@@ -656,6 +718,15 @@ impl Transport {
         listener: TcpListener,
         stop: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
+        let _telemetry_task = osu_telemetry::spawn_osu_telemetry_monitor(
+            self.osu_telemetry.clone(),
+            self.shutdown.clone(),
+        );
+        let _director_task =
+            Arc::clone(&self.stream_director).spawn_loop(self.shutdown.clone());
+        let _takeover_task = self
+            .osu_service
+            .spawn_auto_takeover_watcher(Arc::clone(&self.mind), self.shutdown.clone());
         serve_routes(
             listener,
             self.router(),
