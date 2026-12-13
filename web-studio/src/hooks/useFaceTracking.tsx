@@ -19,7 +19,9 @@ import {
   type RawHeadPose,
   TrackingFilterBank,
   createInactiveTrackingFrame,
+  isVirtualCameraLabel,
   mapBlendshapesToFrame,
+  pickPreferredCamera,
   sanitizeTrackingFrame,
 } from '../utils/faceTracking';
 
@@ -185,14 +187,18 @@ export interface FaceTrackingControllerValue {
   faceDetected: boolean;
   fps: number;
   error: string | null;
+  blackFrameWarning: string | null;
+  activeCameraLabel: string;
+  activeResolution: string;
   devices: MediaDeviceInfo[];
   selectedDeviceId: string;
   setSelectedDeviceId: (id: string) => void;
-  refreshDevices: () => Promise<void>;
+  switchCamera: (deviceId: string) => Promise<void>;
+  refreshDevices: () => Promise<MediaDeviceInfo[]>;
   settings: TrackingSettings;
   updateSettings: (patch: Partial<TrackingSettings>) => void;
   livePose: FaceTrackingFrame | null;
-  start: () => Promise<void>;
+  start: (overrideDeviceId?: string) => Promise<void>;
   stop: () => void;
   recenter: () => void;
   attachPreviewElements: (
@@ -237,6 +243,9 @@ export function FaceTrackingProvider({
   const [faceDetected, setFaceDetected] = useState(false);
   const [fps, setFps] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [blackFrameWarning, setBlackFrameWarning] = useState<string | null>(null);
+  const [activeCameraLabel, setActiveCameraLabel] = useState<string>('');
+  const [activeResolution, setActiveResolution] = useState<string>('');
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [settings, setSettings] = useState<TrackingSettings>(() => loadSavedSettings());
@@ -249,6 +258,10 @@ export function FaceTrackingProvider({
   const runningRef = useRef(false);
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  const selectedDeviceIdRef = useRef(selectedDeviceId);
+  selectedDeviceIdRef.current = selectedDeviceId;
+  const activeCameraLabelRef = useRef(activeCameraLabel);
+  activeCameraLabelRef.current = activeCameraLabel;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const calibrationRef = useRef<TrackingCalibration>({ ...DEFAULT_TRACKING_CALIBRATION });
@@ -271,26 +284,42 @@ export function FaceTrackingProvider({
   const vfcIdRef = useRef<number | null>(null);
   const lastDetectTsRef = useRef<number>(0);
   const lastProcessedWallRef = useRef<number>(0);
+  const lastFrameEndWallRef = useRef<number>(0);
+  const isProcessingRef = useRef(false);
   const lastVideoTimeRef = useRef<number>(-1);
   const fpsSamplesRef = useRef<number[]>([]);
   const lastUiSyncRef = useRef<number>(0);
+  const probeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastProbeMsRef = useRef<number>(0);
+  const darkSinceMsRef = useRef<number | null>(null);
+  const activeResolutionRef = useRef<string>('');
+  activeResolutionRef.current = activeResolution;
 
-  const refreshDevices = useCallback(async () => {
-    if (!navigator.mediaDevices?.enumerateDevices) return;
+  const refreshDevices = useCallback(async (): Promise<MediaDeviceInfo[]> => {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
     try {
       const list = await navigator.mediaDevices.enumerateDevices();
       const cams = list.filter((d) => d.kind === 'videoinput');
       setDevices(cams);
-      if (!selectedDeviceId && cams.length > 0 && cams[0].deviceId) {
-        setSelectedDeviceId(cams[0].deviceId);
+      const preferred = pickPreferredCamera(cams, selectedDeviceIdRef.current);
+      if (preferred && preferred !== selectedDeviceIdRef.current) {
+        setSelectedDeviceId(preferred);
       }
+      return cams;
     } catch {
-      // Ignore enumerate failure when permissions are pending.
+      return [];
     }
-  }, [selectedDeviceId]);
+  }, []);
 
   useEffect(() => {
     void refreshDevices();
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return;
+    const onChange = () => {
+      void refreshDevices();
+    };
+    md.addEventListener('devicechange', onChange);
+    return () => md.removeEventListener('devicechange', onChange);
   }, [refreshDevices]);
 
   const stopMicAssist = useCallback(() => {
@@ -397,46 +426,47 @@ export function FaceTrackingProvider({
     if (landmarkerRef.current) {
       return landmarkerRef.current;
     }
-    setLoadingModel(true);
-    try {
-      const mp = mpModuleRef.current ?? (await import('@mediapipe/tasks-vision'));
-      mpModuleRef.current = mp;
-      const vision = await mp.FilesetResolver.forVisionTasks('/studio/mediapipe/wasm');
-      const createWithDelegate = async (delegate: 'GPU' | 'CPU') =>
-        mp.FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: '/studio/mediapipe/face_landmarker.task',
-            delegate,
-          },
-          runningMode: 'VIDEO',
-          numFaces: 1,
-          minFaceDetectionConfidence: 0.45,
-          minFacePresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45,
-          outputFaceBlendshapes: true,
-          outputFacialTransformationMatrixes: true,
-        });
+    const mp = mpModuleRef.current ?? (await import('@mediapipe/tasks-vision'));
+    mpModuleRef.current = mp;
+    const vision = await mp.FilesetResolver.forVisionTasks('/studio/mediapipe/wasm');
+    const createWithDelegate = async (delegate: 'GPU' | 'CPU') =>
+      mp.FaceLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: '/studio/mediapipe/face_landmarker.task',
+          delegate,
+        },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        minFaceDetectionConfidence: 0.45,
+        minFacePresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
+        outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: true,
+      });
 
-      let instance: FaceLandmarkerType;
-      try {
-        instance = await createWithDelegate('GPU');
-      } catch {
-        instance = await createWithDelegate('CPU');
-      }
-      landmarkerRef.current = instance;
-      return instance;
-    } finally {
-      setLoadingModel(false);
+    let instance: FaceLandmarkerType;
+    try {
+      instance = await createWithDelegate('GPU');
+    } catch {
+      instance = await createWithDelegate('CPU');
     }
+    landmarkerRef.current = instance;
+    return instance;
   }, []);
 
   const stop = useCallback(() => {
     const wasRunning = runningRef.current;
     runningRef.current = false;
     setRunning(false);
+    setLoadingModel(false);
     setFaceDetected(false);
     setFps(0);
     setLivePose(null);
+    setActiveCameraLabel('');
+    setActiveResolution('');
+    setBlackFrameWarning(null);
+    darkSinceMsRef.current = null;
+    lastProbeMsRef.current = 0;
 
     if (vfcIdRef.current !== null && captureVideoRef.current && 'cancelVideoFrameCallback' in captureVideoRef.current) {
       const vid = captureVideoRef.current as HTMLVideoElement & {
@@ -498,22 +528,66 @@ export function FaceTrackingProvider({
   }, [broadcastFrame, stopMicAssist]);
 
   const processFrame = useCallback(() => {
-    if (!runningRef.current) return;
-    const video = captureVideoRef.current;
+    if (!runningRef.current || isProcessingRef.current) return;
+    const previewVid = previewVideoRef.current;
+    const captureVid = captureVideoRef.current;
+    const video =
+      previewVid && previewVid.readyState >= 2 && previewVid.videoWidth > 0
+        ? previewVid
+        : captureVid;
     const landmarker = landmarkerRef.current;
     if (!video || !landmarker || video.readyState < 2 || video.videoWidth <= 0) {
       return;
     }
 
     const now = performance.now();
-    if (now - lastProcessedWallRef.current < 26) {
+    if (now - lastProcessedWallRef.current < 26 || now - lastFrameEndWallRef.current < 10) {
       return;
     }
     if (video.currentTime === lastVideoTimeRef.current && now - lastProcessedWallRef.current < 42) {
       return;
     }
+    isProcessingRef.current = true;
     lastVideoTimeRef.current = video.currentTime;
     lastProcessedWallRef.current = now;
+
+    if (!activeResolutionRef.current && video.videoWidth > 0 && video.videoHeight > 0) {
+      setActiveResolution(`${video.videoWidth}×${video.videoHeight}`);
+    }
+
+    if (now - lastProbeMsRef.current >= 800) {
+      lastProbeMsRef.current = now;
+      let probe = probeCanvasRef.current;
+      if (!probe) {
+        probe = document.createElement('canvas');
+        probe.width = 16;
+        probe.height = 12;
+        probeCanvasRef.current = probe;
+      }
+      const pCtx = probe.getContext('2d', { willReadFrequently: true });
+      if (pCtx) {
+        pCtx.drawImage(video, 0, 0, 16, 12);
+        const pixels = pCtx.getImageData(0, 0, 16, 12).data;
+        let maxLuma = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const lum = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+          if (lum > maxLuma) maxLuma = lum;
+        }
+        if (maxLuma < 8) {
+          if (darkSinceMsRef.current === null) {
+            darkSinceMsRef.current = now;
+          } else if (now - darkSinceMsRef.current >= 2500) {
+            const camName = activeCameraLabelRef.current || 'Camera hiện tại';
+            setBlackFrameWarning(
+              `${camName} đang trả về khung hình đen. Hãy chọn đúng camera thật (Integrated Camera) hoặc kiểm tra màn che / phần mềm camera khác.`,
+            );
+          }
+        } else {
+          darkSinceMsRef.current = null;
+          setBlackFrameWarning(null);
+        }
+      }
+    }
 
     // MediaPipe requires strictly increasing integer/ms timestamps across detectForVideo calls.
     const detectTs = Math.max(lastDetectTsRef.current + 1, Math.round(now));
@@ -523,8 +597,12 @@ export function FaceTrackingProvider({
     try {
       result = landmarker.detectForVideo(video, detectTs);
     } catch {
+      isProcessingRef.current = false;
+      lastFrameEndWallRef.current = performance.now();
       return;
     }
+    lastFrameEndWallRef.current = performance.now();
+    isProcessingRef.current = false;
 
     const samples = fpsSamplesRef.current;
     samples.push(now);
@@ -621,103 +699,245 @@ export function FaceTrackingProvider({
     }
   }, [broadcastFrame, readMicRms]);
 
-  const start = useCallback(async () => {
-    if (runningRef.current) return;
-    setError(null);
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError('Trình duyệt không hỗ trợ truy cập Camera (navigator.mediaDevices.getUserMedia).');
-      return;
+  const requestStreamForDevice = useCallback(async (deviceId?: string): Promise<MediaStream> => {
+    if (deviceId) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: {
+            deviceId: { exact: deviceId },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 30 },
+          },
+          audio: false,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'OverconstrainedError') {
+          return navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: deviceId } },
+            audio: false,
+          });
+        }
+        throw err;
+      }
     }
+    return navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+      audio: false,
+    });
+  }, []);
 
-    try {
-      const constraints: MediaStreamConstraints = {
-        video: {
-          ...(selectedDeviceId ? { deviceId: { ideal: selectedDeviceId } } : {}),
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 30 },
-        },
-        audio: false,
-      };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      mediaStreamRef.current = stream;
+  const openBestCameraStream = useCallback(
+    async (explicitId?: string): Promise<MediaStream> => {
+      const initialCams = await refreshDevices();
+      const targetId =
+        explicitId !== undefined
+          ? explicitId
+          : pickPreferredCamera(initialCams, selectedDeviceIdRef.current);
 
-      const captureVideo = captureVideoRef.current;
-      if (!captureVideo) {
-        for (const t of stream.getTracks()) t.stop();
-        setError('Capture video element unavailable.');
+      let stream: MediaStream;
+      try {
+        stream = await requestStreamForDevice(targetId || undefined);
+      } catch (firstErr) {
+        const isDeviceBusy =
+          firstErr instanceof DOMException &&
+          (firstErr.name === 'NotReadableError' || firstErr.name === 'AbortError');
+        if (explicitId !== undefined || !isDeviceBusy) {
+          throw firstErr;
+        }
+        // Try unlocking device labels via quick audio probe if labels/IDs were masked before permission
+        try {
+          const audioUnlock = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: false,
+          });
+          for (const t of audioUnlock.getTracks()) t.stop();
+        } catch {
+          // Ignore if mic unavailable or denied.
+        }
+        const unlocked = await navigator.mediaDevices.enumerateDevices();
+        const candidates = unlocked
+          .filter((d) => d.kind === 'videoinput' && d.deviceId !== '')
+          .sort((a, b) => {
+            const av = isVirtualCameraLabel(a.label) ? 1 : 0;
+            const bv = isVirtualCameraLabel(b.label) ? 1 : 0;
+            return av - bv;
+          });
+        let recovered: MediaStream | null = null;
+        for (const cam of candidates) {
+          try {
+            recovered = await requestStreamForDevice(cam.deviceId);
+            break;
+          } catch {
+            // Try next candidate.
+          }
+        }
+        if (!recovered) {
+          throw firstErr;
+        }
+        stream = recovered;
+      }
+
+      // Auto-upgrade away from virtual cameras when the user did not explicitly request one.
+      if (explicitId === undefined) {
+        const track = stream.getVideoTracks()[0];
+        if (track && isVirtualCameraLabel(track.label)) {
+          const allCams = (await navigator.mediaDevices.enumerateDevices()).filter(
+            (d) => d.kind === 'videoinput',
+          );
+          const currentId = track.getSettings().deviceId;
+          const physical = allCams.find(
+            (d) => d.deviceId !== '' && d.deviceId !== currentId && !isVirtualCameraLabel(d.label),
+          );
+          if (physical) {
+            try {
+              const physicalStream = await requestStreamForDevice(physical.deviceId);
+              for (const t of stream.getTracks()) t.stop();
+              stream = physicalStream;
+            } catch {
+              // Keep existing stream if physical camera cannot be opened.
+            }
+          }
+        }
+      }
+
+      return stream;
+    },
+    [refreshDevices, requestStreamForDevice],
+  );
+
+  const start = useCallback(
+    async (overrideDeviceId?: string) => {
+      if (runningRef.current) return;
+      setError(null);
+      setBlackFrameWarning(null);
+      darkSinceMsRef.current = null;
+      lastProbeMsRef.current = 0;
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError('Trình duyệt không hỗ trợ truy cập Camera (navigator.mediaDevices.getUserMedia).');
         return;
       }
-      captureVideo.srcObject = stream;
-      await captureVideo.play();
 
-      if (previewVideoRef.current) {
-        previewVideoRef.current.srcObject = stream;
-        void previewVideoRef.current.play().catch(() => {});
-      }
+      setLoadingModel(true);
+      try {
+        const stream = await openBestCameraStream(overrideDeviceId);
+        mediaStreamRef.current = stream;
 
-      await ensureLandmarker();
-      await refreshDevices();
-
-      if (settingsRef.current.micAssist) {
-        await startMicAssist();
-      }
-
-      if (typeof BroadcastChannel !== 'undefined') {
-        broadcastRef.current = new BroadcastChannel(TRACKING_CHANNEL_NAME);
-      }
-
-      const openPubWs = () => {
-        if (!runningRef.current || typeof WebSocket === 'undefined') return;
-        try {
-          const ws = new WebSocket(buildTrackingWsUrl(tokenRef.current, 'publisher'));
-          ws.onclose = () => {
-            if (!runningRef.current) return;
-            pubWsRef.current = null;
-            wsReconnectRef.current = window.setTimeout(openPubWs, 1500);
-          };
-          ws.onerror = () => {
-            ws.close();
-          };
-          pubWsRef.current = ws;
-        } catch {
-          wsReconnectRef.current = window.setTimeout(openPubWs, 1500);
+        const activeTrack = stream.getVideoTracks()[0];
+        const actualLabel = activeTrack?.label || 'Camera';
+        const actualId = activeTrack?.getSettings().deviceId;
+        setActiveCameraLabel(actualLabel);
+        if (actualId) {
+          setSelectedDeviceId(actualId);
         }
-      };
 
-      runningRef.current = true;
-      setRunning(true);
-      openPubWs();
+        const captureVideo = captureVideoRef.current;
+        if (!captureVideo) {
+          for (const t of stream.getTracks()) t.stop();
+          setError('Capture video element unavailable.');
+          setLoadingModel(false);
+          return;
+        }
+        captureVideo.srcObject = stream;
+        await captureVideo.play();
 
-      // Background-tab resilient 30 Hz Web Worker ticker + requestVideoFrameCallback
-      const workerCode = 'const id = setInterval(() => postMessage(0), 33); onclose = () => clearInterval(id);';
-      const workerUrl = URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' }));
-      workerUrlRef.current = workerUrl;
-      const worker = new Worker(workerUrl);
-      worker.onmessage = () => processFrame();
-      workerRef.current = worker;
+        if (captureVideo.videoWidth > 0 && captureVideo.videoHeight > 0) {
+          setActiveResolution(`${captureVideo.videoWidth}×${captureVideo.videoHeight}`);
+        } else {
+          setActiveResolution('');
+        }
 
-      const vidWithVfc = captureVideo as HTMLVideoElement & {
-        requestVideoFrameCallback?: (cb: () => void) => number;
-      };
-      if (typeof vidWithVfc.requestVideoFrameCallback === 'function') {
-        const onVideoFrame = () => {
-          if (!runningRef.current) return;
-          processFrame();
-          vfcIdRef.current = vidWithVfc.requestVideoFrameCallback!(onVideoFrame);
+        if (previewVideoRef.current) {
+          previewVideoRef.current.srcObject = stream;
+          void previewVideoRef.current.play().catch(() => {});
+        }
+
+        await ensureLandmarker();
+        await refreshDevices();
+
+        if (settingsRef.current.micAssist) {
+          await startMicAssist();
+        }
+
+        if (typeof BroadcastChannel !== 'undefined') {
+          broadcastRef.current = new BroadcastChannel(TRACKING_CHANNEL_NAME);
+        }
+
+        const openPubWs = () => {
+          if (!runningRef.current || typeof WebSocket === 'undefined') return;
+          try {
+            const ws = new WebSocket(buildTrackingWsUrl(tokenRef.current, 'publisher'));
+            ws.onclose = () => {
+              if (!runningRef.current) return;
+              pubWsRef.current = null;
+              wsReconnectRef.current = window.setTimeout(openPubWs, 1500);
+            };
+            ws.onerror = () => {
+              ws.close();
+            };
+            pubWsRef.current = ws;
+          } catch {
+            wsReconnectRef.current = window.setTimeout(openPubWs, 1500);
+          }
         };
-        vfcIdRef.current = vidWithVfc.requestVideoFrameCallback(onVideoFrame);
+
+        runningRef.current = true;
+        setRunning(true);
+        setLoadingModel(false);
+        openPubWs();
+
+        // Background-tab resilient 30 Hz Web Worker ticker + requestVideoFrameCallback
+        const workerCode =
+          'const id = setInterval(() => postMessage(0), 33); onclose = () => clearInterval(id);';
+        const workerUrl = URL.createObjectURL(
+          new Blob([workerCode], { type: 'application/javascript' }),
+        );
+        workerUrlRef.current = workerUrl;
+        const worker = new Worker(workerUrl);
+        worker.onmessage = () => processFrame();
+        workerRef.current = worker;
+
+        const vidWithVfc = captureVideo as HTMLVideoElement & {
+          requestVideoFrameCallback?: (cb: () => void) => number;
+        };
+        if (typeof vidWithVfc.requestVideoFrameCallback === 'function') {
+          const onVideoFrame = () => {
+            if (!runningRef.current) return;
+            processFrame();
+            vfcIdRef.current = vidWithVfc.requestVideoFrameCallback!(onVideoFrame);
+          };
+          vfcIdRef.current = vidWithVfc.requestVideoFrameCallback(onVideoFrame);
+        }
+      } catch (err) {
+        stop();
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Không thể bật camera tracking. Hãy kiểm tra quyền Camera trên Windows/trình duyệt.',
+        );
       }
-    } catch (err) {
-      stop();
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể bật camera tracking. Hãy kiểm tra quyền Camera trên Windows/trình duyệt.',
-      );
-    }
-  }, [ensureLandmarker, processFrame, refreshDevices, selectedDeviceId, startMicAssist, stop]);
+    },
+    [
+      ensureLandmarker,
+      openBestCameraStream,
+      processFrame,
+      refreshDevices,
+      startMicAssist,
+      stop,
+    ],
+  );
+
+  const switchCamera = useCallback(
+    async (deviceId: string) => {
+      setSelectedDeviceId(deviceId);
+      if (runningRef.current) {
+        stop();
+        await start(deviceId);
+      }
+    },
+    [start, stop],
+  );
 
   const recenter = useCallback(() => {
     if (lastRawPoseRef.current) {
@@ -756,9 +976,13 @@ export function FaceTrackingProvider({
         faceDetected,
         fps,
         error,
+        blackFrameWarning,
+        activeCameraLabel,
+        activeResolution,
         devices,
         selectedDeviceId,
         setSelectedDeviceId,
+        switchCamera,
         refreshDevices,
         settings,
         updateSettings,
@@ -777,12 +1001,13 @@ export function FaceTrackingProvider({
         aria-hidden="true"
         style={{
           position: 'fixed',
-          left: -9999,
-          top: -9999,
-          width: 2,
-          height: 2,
-          opacity: 0,
+          right: 0,
+          bottom: 0,
+          width: 16,
+          height: 12,
+          opacity: 0.001,
           pointerEvents: 'none',
+          zIndex: -1,
         }}
       />
       {children}

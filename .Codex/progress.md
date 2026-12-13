@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-13 16:31 — Physical Webcam Auto-Selection, Hot-Switch & Black-Frame Detection Fix
+
+- **Root Cause & Fix (`web-studio/`)**:
+  - Added `isVirtualCameraLabel()` & `pickPreferredCamera()` in [faceTracking.ts](../web-studio/src/utils/faceTracking.ts) + tests in [faceTracking.test.ts](../web-studio/src/utils/faceTracking.test.ts) so Windows virtual cameras (e.g., `OPPO Reno6 5G (Windows Virtual Camera)` at index `0`) are automatically bypassed in favor of physical webcams (`Integrated Camera (30c9:0042)` at index `1`).
+  - Upgraded [useFaceTracking.tsx](../web-studio/src/hooks/useFaceTracking.tsx) with `openBestCameraStream()` (automatic virtual-to-physical upgrade + `NotReadableError` recovery), live `switchCamera()`, batched `loadingModel -> running` preview lifecycle, viewport-pinned `captureVideoRef`, `10ms` CPU-fallback breathing guard, and `2.5s` `16×12` black-frame detector (`blackFrameWarning`).
+  - Updated [CameraTrackerPanel.tsx](../web-studio/src/components/CameraTrackerPanel.tsx) for live camera hot-switching, resolution readout (`MIRROR · 640×480`), and 1-click **`Chuyển sang Camera thật`** banner.
+- **Verified**: `34/34` Vitest + `vite build` clean, real-hardware Chrome check (`Integrated Camera (30c9:0042)` auto-selected from pre-permission state, `640×480`, `mean=139.06`, `faceLocked=true`), and Chrome CDP suite (`0` console/page errors; [studio_camera_tracking.png](../web-studio/screenshots/studio_camera_tracking.png), [stage_tracking_2d.png](../web-studio/screenshots/stage_tracking_2d.png), [stage_tracking_3d.png](../web-studio/screenshots/stage_tracking_3d.png)).
+
 ## 2026-12-13 16:12 — Real-Time Webcam Face Tracking for 2.5D Anime & 3D VRM Avatar Streaming
 
 - **Rust WebSocket Relay & HTTP Tracking API (`rust/yuna-transport/`)**:

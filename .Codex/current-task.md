@@ -1,4 +1,21 @@
-# Current Task — Real-Time Webcam Face Tracking for 2.5D Anime & 3D VRM Streaming — COMPLETE & VERIFIED (2026-12-13 16:12)
+# Current Task — Physical Webcam Auto-Selection & Preview Lifecycle Fix — COMPLETE & VERIFIED (2026-12-13 16:31)
+
+- **Diagnosed Root Cause**:
+  - Live Chrome + DirectShow probing on host Windows confirmed `videoinput` index `0` is `"OPPO Reno6 5G (Windows Virtual Camera)"` (`mean=0.00` black frames / `NotReadableError: Device in use`), while physical `"Integrated Camera (30c9:0042)"` sits at index `1` (`640×480`, live sensor frames `mean=139–181`). Initial `start()` with `selectedDeviceId === ''` opened index `0` without switching, hid `captureVideoRef` off-viewport (`left: -9999, opacity: 0`), and could unmount preview video during `loadingModel -> running`.
+- **Fixes Implemented ([faceTracking.ts](../web-studio/src/utils/faceTracking.ts), [faceTracking.test.ts](../web-studio/src/utils/faceTracking.test.ts), [useFaceTracking.tsx](../web-studio/src/hooks/useFaceTracking.tsx), [CameraTrackerPanel.tsx](../web-studio/src/components/CameraTrackerPanel.tsx))**:
+  - Added `isVirtualCameraLabel()` + `pickPreferredCamera()` skipping virtual cameras (`OPPO ... Virtual Camera`, `WarudoCam`, `OBS Virtual Camera`, etc.) in favor of physical cameras unless explicitly selected.
+  - Added `openBestCameraStream()` with `OverconstrainedError` fallback, `NotReadableError`/`AbortError` multi-device recovery, and automatic post-open upgrade from virtual to physical camera.
+  - Fixed `loadingModel -> running` batched state transition, moved `captureVideoRef` inside viewport (`right: 0, bottom: 0, opacity: 0.001`), preferred active `previewVideoRef`, added `10ms` post-inference cooldown + `isProcessingRef` guard for CPU-fallback responsiveness, and added a `16×12` brightness probe (`800ms` interval, `2.5s` threshold) powering `blackFrameWarning`.
+  - Enabled hot-switching cameras while running and added **"Chuyển sang Camera thật"** quick-fix button + live resolution readout (`MIRROR · 640×480`) in `CameraTrackerPanel.tsx`.
+- **Verified**:
+  - `pnpm --dir D:\YUNA\web-studio test -- --run`: `34/34` passed (`faceTracking.test.ts` 6, `rig25d.test.ts` 7, `lipSync.test.ts` 5, `client.test.ts` 16).
+  - `pnpm --dir D:\YUNA\web-studio run build`: clean (`tsc -b && vite build`).
+  - **Real Hardware Verification (`Integrated Camera (30c9:0042)`, no fake camera flag)**: Started from pre-permission state (`"Camera mặc định"`), automatically skipped `OPPO Reno6 5G (Windows Virtual Camera)`, connected `Integrated Camera (30c9:0042)` at `640×480` (`mean=139.06`, `maxLum=243`, `hasBlackWarning=false`, `faceLocked=true`).
+  - **Chrome CDP Visual Suite**: `0` console/page errors; [studio_camera_tracking.png](../web-studio/screenshots/studio_camera_tracking.png), [stage_tracking_2d.png](../web-studio/screenshots/stage_tracking_2d.png) (`40.89%` `a=0`), [stage_tracking_3d.png](../web-studio/screenshots/stage_tracking_3d.png) (`47.16%` `a=0`).
+
+---
+
+# Previous Task — Real-Time Webcam Face Tracking for 2.5D Anime & 3D VRM Streaming — COMPLETE & VERIFIED (2026-12-13 16:12)
 
 - **Rust Lock-Free Relay (`rust/yuna-transport/src/tracking_routes.rs`, `lib.rs`, `tests/wave2_mind_neuro.rs`)**:
   - Built `TrackingHub` backed by `tokio::sync::watch::channel<FaceTrackingFrame>` (latest-frame-wins, `#![forbid(unsafe_code)]`, finite float clamping, atomic publisher/subscriber counters, automatic `{ active: false }` broadcast when the last publisher disconnects).

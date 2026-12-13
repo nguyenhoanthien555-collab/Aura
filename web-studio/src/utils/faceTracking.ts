@@ -400,3 +400,23 @@ export function mapBlendshapesToFrame(
 
   return { frame, rawPose };
 }
+
+const VIRTUAL_CAMERA_RE =
+  /virtual|obs\b|warudo|vcam|snap\s*camera|manycam|xsplit|nvidia\s*broadcast|youcam|droidcam|iriun|camo/i;
+
+export function isVirtualCameraLabel(label: string): boolean {
+  return VIRTUAL_CAMERA_RE.test(label);
+}
+
+export function pickPreferredCamera(
+  devices: ReadonlyArray<{ deviceId: string; label: string }>,
+  currentId?: string,
+): string {
+  if (currentId && devices.some((d) => d.deviceId === currentId && d.deviceId !== '')) {
+    return currentId;
+  }
+  const physical = devices.find((d) => d.deviceId !== '' && !isVirtualCameraLabel(d.label));
+  if (physical) return physical.deviceId;
+  const fallback = devices.find((d) => d.deviceId !== '');
+  return fallback?.deviceId ?? '';
+}

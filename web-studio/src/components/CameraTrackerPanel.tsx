@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   CameraOff,
   Crosshair,
@@ -11,6 +12,7 @@ import {
 import { yunaApi } from '../api/client';
 import { useFaceTrackingController } from '../hooks/useFaceTracking';
 import type { TrackingStatusResponse } from '../types/yuna';
+import { isVirtualCameraLabel } from '../utils/faceTracking';
 
 interface CameraTrackerPanelProps {
   token: string;
@@ -23,9 +25,12 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
     faceDetected,
     fps,
     error,
+    blackFrameWarning,
+    activeCameraLabel,
+    activeResolution,
     devices,
     selectedDeviceId,
-    setSelectedDeviceId,
+    switchCamera,
     refreshDevices,
     settings,
     updateSettings,
@@ -144,9 +149,10 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
               <select
                 className="field-select"
                 value={selectedDeviceId}
-                onChange={(e) => setSelectedDeviceId(e.target.value)}
-                disabled={running || loadingModel}
+                onChange={(e) => void switchCamera(e.target.value)}
+                disabled={loadingModel}
                 aria-label="Chọn thiết bị camera"
+                title={activeCameraLabel || 'Chọn thiết bị camera'}
               >
                 {devices.length === 0 ? (
                   <option value="">Camera mặc định</option>
@@ -162,7 +168,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
                 type="button"
                 className="icon-btn"
                 onClick={() => void refreshDevices()}
-                disabled={running}
+                disabled={loadingModel}
                 title="Làm mới danh sách camera"
                 aria-label="Làm mới danh sách camera"
               >
@@ -257,9 +263,10 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
                 height={180}
                 className="camera-preview-overlay"
               />
-              <span className="camera-preview-pill">
+              <span className="camera-preview-pill" title={activeCameraLabel || undefined}>
                 <Video size={11} />
                 {settings.mirror ? 'MIRROR' : 'DIRECT'}
+                {activeResolution ? ` · ${activeResolution}` : ''}
               </span>
             </div>
 
@@ -292,6 +299,34 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
                 <span className="mono">{Math.round((livePose?.expressions.smile ?? 0) * 100)}%</span>
               </div>
             </div>
+          </div>
+        )}
+
+        {blackFrameWarning && (
+          <div className="preflight-banner warning" role="status">
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>{blackFrameWarning}</span>
+            </div>
+            {(() => {
+              const physicalAlt = devices.find(
+                (d) =>
+                  d.deviceId !== '' &&
+                  d.deviceId !== selectedDeviceId &&
+                  !isVirtualCameraLabel(d.label),
+              );
+              if (!physicalAlt) return null;
+              return (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '6px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
+                  onClick={() => void switchCamera(physicalAlt.deviceId)}
+                >
+                  Chuyển sang Camera thật
+                </button>
+              );
+            })()}
           </div>
         )}
 

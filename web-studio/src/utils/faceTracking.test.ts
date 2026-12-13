@@ -6,7 +6,9 @@ import {
   TrackingFilterBank,
   createInactiveTrackingFrame,
   extractHeadPoseFromMatrix,
+  isVirtualCameraLabel,
   mapBlendshapesToFrame,
+  pickPreferredCamera,
   sanitizeTrackingFrame,
 } from './faceTracking';
 
@@ -187,5 +189,25 @@ describe('faceTracking utilities', () => {
     expect(sanitized!.mouth.open).toBe(1);
     expect(sanitized!.mouth.aa).toBe(0);
     expect(sanitizeTrackingFrame(null)).toBeNull();
+  });
+
+  it('prefers physical webcams over virtual cameras unless explicitly chosen', () => {
+    expect(isVirtualCameraLabel('OPPO Reno6 5G (Windows Virtual Camera)')).toBe(true);
+    expect(isVirtualCameraLabel('WarudoCam')).toBe(true);
+    expect(isVirtualCameraLabel('OBS Virtual Camera')).toBe(true);
+    expect(isVirtualCameraLabel('Integrated Camera (30c9:0042)')).toBe(false);
+
+    const devices = [
+      { deviceId: 'virt-oppo', label: 'OPPO Reno6 5G (Windows Virtual Camera)' },
+      { deviceId: 'phys-int', label: 'Integrated Camera (30c9:0042)' },
+      { deviceId: 'virt-obs', label: 'OBS Virtual Camera' },
+    ];
+    expect(pickPreferredCamera(devices)).toBe('phys-int');
+    expect(pickPreferredCamera(devices, '')).toBe('phys-int');
+    expect(pickPreferredCamera(devices, 'virt-obs')).toBe('virt-obs');
+    expect(pickPreferredCamera(devices, 'stale-id')).toBe('phys-int');
+    expect(pickPreferredCamera([{ deviceId: 'virt-only', label: 'OBS Virtual Camera' }])).toBe(
+      'virt-only',
+    );
   });
 });
