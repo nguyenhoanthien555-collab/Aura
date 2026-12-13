@@ -41,6 +41,7 @@ const EYE_L = { x: 290, y: 366, w: 68, h: 56 };
 const EYE_R = { x: 405, y: 366, w: 69, h: 56 };
 const BLINK_BOX = { x: 272, y: 348 };
 const MOUTH_BOX = { x: 348, y: 452 };
+const HEAD_RECT = { x: 155, y: 155, w: 458, h: 430 };
 
 interface RigAssets {
   hairBack: HTMLImageElement;
@@ -235,6 +236,9 @@ export function Yuna2DAvatar({
     let nextBlinkIn = 3.2;
     let blinkRemaining = 0;
     let trackedBlink = false;
+    let smoothMouthOpen = 0;
+    let smoothMouthWidth = 1.0;
+    let smoothBlink = 0;
     let prevTrackingActive = false;
     document.documentElement.dataset.trackingActive = 'false';
     let currentSprite: SpriteKey = 'idle';
@@ -245,10 +249,20 @@ export function Yuna2DAvatar({
       box: { x: number; y: number; w: number; h: number },
       dx: number,
       dy: number,
+      squish = 0,
     ) => {
       eyeCtx.clearRect(0, 0, eyeCanvas.width, eyeCanvas.height);
       eyeCtx.globalCompositeOperation = 'source-over';
       eyeCtx.drawImage(iris, dx, dy);
+      if (squish > 0.01) {
+        const lidH = box.h * squish * 0.72;
+        const grad = eyeCtx.createLinearGradient(0, 0, 0, lidH + 6);
+        grad.addColorStop(0, 'rgba(252, 232, 218, 0.96)');
+        grad.addColorStop(0.75, 'rgba(66, 48, 56, 0.78)');
+        grad.addColorStop(1, 'rgba(66, 48, 56, 0)');
+        eyeCtx.fillStyle = grad;
+        eyeCtx.fillRect(0, 0, box.w, lidH + 6);
+      }
       eyeCtx.globalCompositeOperation = 'destination-in';
       eyeCtx.drawImage(mask, 0, 0);
       eyeCtx.globalCompositeOperation = 'source-over';
@@ -290,10 +304,18 @@ export function Yuna2DAvatar({
           lipSyncRef.current !== null ||
           pointerRef.current !== null ||
           ov !== null);
-      const effectiveFps = isActive || blinkRemaining > 0 ? targetFps : Math.min(targetFps, 24);
-      const minFrameMs = 1000 / effectiveFps;
-      if (now - lastRendered < minFrameMs - 0.5) return;
-      lastRendered = now - ((now - lastRendered) % minFrameMs);
+      const effectiveFps = trackingNow
+        ? Math.max(targetFps, 60)
+        : isActive || blinkRemaining > 0
+          ? targetFps
+          : Math.min(targetFps, 24);
+      if (effectiveFps < 60) {
+        const minFrameMs = 1000 / effectiveFps;
+        if (now - lastRendered < minFrameMs - 0.5) return;
+        lastRendered = now - ((now - lastRendered) % minFrameMs);
+      } else {
+        lastRendered = now;
+      }
 
       const dt = clamp((now - lastTime) / 1000, 0.001, 0.05);
       lastTime = now;
@@ -345,7 +367,72 @@ export function Yuna2DAvatar({
         cur.killActive,
         typeof ov?.mouthRms === 'number',
       );
-      const nextSprite = selectSpriteFromMouthLevel(mouthLevel, blinking, cur.killActive);
+
+      // Continuous 60 FPS mouth opening, width (smile/vowel), and eye-squish envelopes
+      const mouthTarget = cur.killActive
+        ? 0
+        : typeof ov?.mouthRms === 'number'
+          ? clamp(ov.mouthRms, 0, 1)
+          : tracked
+            ? clamp(Math.max(activeRms, tracked.mouth.open), 0, 1)
+            : clamp(effectiveRms * 1.45, 0, 1);
+      if (cur.killActive) {
+        smoothMouthOpen += (0 - smoothMouthOpen) * (1 - Math.exp(-dt / 0.045));
+      } else if (typeof ov?.mouthRms === 'number') {
+        smoothMouthOpen = mouthTarget;
+      } else {
+        const mouthTau = mouthTarget > smoothMouthOpen ? 0.022 : 0.045;
+        smoothMouthOpen += (mouthTarget - smoothMouthOpen) * (1 - Math.exp(-dt / mouthTau));
+      }
+
+      const mouthWidthTarget = tracked
+        ? clamp(
+            1.0 +
+              tracked.expressions.smile * 0.14 +
+              (tracked.mouth.ee + tracked.mouth.ih) * 0.10 -
+              (tracked.mouth.ou * 0.22 + tracked.mouth.oh * 0.14),
+            0.82,
+            1.16,
+          )
+        : 1.0;
+      smoothMouthWidth += (mouthWidthTarget - smoothMouthWidth) * (1 - Math.exp(-dt / 0.05));
+
+      const blinkTarget =
+        typeof ov?.blink === 'boolean'
+          ? ov.blink
+            ? 1
+            : 0
+          : tracked
+            ? clamp((tracked.eyes.blinkLeft + tracked.eyes.blinkRight) * 0.5, 0, 1)
+            : blinking
+              ? 1
+              : 0;
+      if (typeof ov?.blink === 'boolean') {
+        smoothBlink = blinkTarget;
+      } else {
+        smoothBlink += (blinkTarget - smoothBlink) * (1 - Math.exp(-dt / 0.022));
+      }
+
+      const isClosedBlink =
+        typeof ov?.blink === 'boolean'
+          ? ov.blink
+          : tracked
+            ? smoothBlink >= 0.50
+            : blinking;
+      const reportedMouthLevel = cur.killActive
+        ? 0
+        : tracked
+          ? smoothMouthOpen >= 0.45
+            ? 2
+            : smoothMouthOpen >= 0.08
+              ? 1
+              : 0
+          : mouthLevel;
+      const nextSprite = selectSpriteFromMouthLevel(
+        reportedMouthLevel,
+        isClosedBlink,
+        cur.killActive,
+      );
       if (nextSprite !== currentSprite) {
         currentSprite = nextSprite;
         document.documentElement.dataset.avatarSprite = nextSprite;
@@ -370,37 +457,93 @@ export function Yuna2DAvatar({
         pointer: pointerRef.current,
         trackingMode: trackingNow && ov === null,
         bodyLeanX: tracked?.head.x,
+        bodyLeanY: tracked?.head.y,
         smileBoost: tracked?.expressions.smile,
         override: ov ?? trackedOverride,
       });
 
-      // ---- 1. Compose Head Assembly on Offscreen Canvas ----
-      headCtx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-      headCtx.drawImage(assets.headClean, 0, 0);
+      // ---- 1. Compose Head Assembly on Offscreen Canvas (tight HEAD_RECT for 4.5x faster blit) ----
+      headCtx.clearRect(HEAD_RECT.x, HEAD_RECT.y, HEAD_RECT.w, HEAD_RECT.h);
+      headCtx.drawImage(
+        assets.headClean,
+        HEAD_RECT.x,
+        HEAD_RECT.y,
+        HEAD_RECT.w,
+        HEAD_RECT.h,
+        HEAD_RECT.x,
+        HEAD_RECT.y,
+        HEAD_RECT.w,
+        HEAD_RECT.h,
+      );
 
       if (pose.blushAlpha > 0.01) {
-        drawCheekBlush(312, 434, pose.blushAlpha);
-        drawCheekBlush(452, 434, pose.blushAlpha);
+        const blushDx = pose.yaw * (trackingNow ? 4.0 : 1.2);
+        const blushDy = pose.pitch * (trackingNow ? 2.5 : 0.8);
+        drawCheekBlush(312 + blushDx, 434 + blushDy, pose.blushAlpha);
+        drawCheekBlush(452 + blushDx, 434 + blushDy, pose.blushAlpha);
       }
 
-      if (blinking) {
+      if (isClosedBlink) {
         headCtx.drawImage(
           assets.blinkOverlay,
-          BLINK_BOX.x + pose.yaw * 1.4,
-          BLINK_BOX.y + pose.pitch * 1.1,
+          BLINK_BOX.x + pose.yaw * (trackingNow ? 3.8 : 1.4),
+          BLINK_BOX.y + pose.pitch * (trackingNow ? 2.6 : 1.1),
         );
       } else {
-        const irisDx = pose.gazeX * 5.2 + pose.yaw * 2.1;
-        const irisDy = pose.gazeY * 3.0 + pose.pitch * 1.5;
-        drawClippedIris(assets.irisLeft, assets.eyeMaskLeft, EYE_L, irisDx, irisDy);
-        drawClippedIris(assets.irisRight, assets.eyeMaskRight, EYE_R, irisDx, irisDy);
+        const irisDx = clamp(
+          pose.gazeX * 6.5 + pose.yaw * (trackingNow ? 4.2 : 2.1),
+          -9,
+          9,
+        );
+        const irisDy = clamp(
+          pose.gazeY * 3.8 + pose.pitch * (trackingNow ? 2.8 : 1.5),
+          -6,
+          6,
+        );
+        const eyeSquish = tracked && smoothBlink > 0.06 ? clamp(smoothBlink, 0, 0.49) : 0;
+        drawClippedIris(assets.irisLeft, assets.eyeMaskLeft, EYE_L, irisDx, irisDy, eyeSquish);
+        drawClippedIris(assets.irisRight, assets.eyeMaskRight, EYE_R, irisDx, irisDy, eyeSquish);
       }
 
-      if (!cur.killActive && mouthLevel > 0) {
-        const mouthImg = mouthLevel === 2 ? assets.mouthOpen : assets.mouthMid;
-        const mx = MOUTH_BOX.x + pose.yaw * 2.2;
-        const my = MOUTH_BOX.y + pose.pitch * 1.5;
-        headCtx.drawImage(mouthImg, mx, my);
+      if (!cur.killActive && smoothMouthOpen > 0.025) {
+        const concealAlpha = clamp((smoothMouthOpen - 0.02) / 0.07, 0, 1);
+        headCtx.save();
+        headCtx.translate(MOUTH_BOX.x + 34, MOUTH_BOX.y + 23);
+        headCtx.scale(1.0, 0.44);
+        const concealGrad = headCtx.createRadialGradient(0, 0, 22, 0, 0, 32);
+        concealGrad.addColorStop(0, `rgba(254, 236, 222, ${concealAlpha.toFixed(3)})`);
+        concealGrad.addColorStop(1, 'rgba(254, 236, 222, 0)');
+        headCtx.fillStyle = concealGrad;
+        headCtx.beginPath();
+        headCtx.arc(0, 0, 32, 0, Math.PI * 2);
+        headCtx.fill();
+        headCtx.restore();
+
+        const anchorX = MOUTH_BOX.x + 34 + pose.yaw * (trackingNow ? 4.8 : 2.2);
+        const anchorY = MOUTH_BOX.y + 16 + pose.pitch * (trackingNow ? 3.4 : 1.5);
+        const blendToOpen = clamp((smoothMouthOpen - 0.36) / 0.28, 0, 1);
+        const fadeIn = clamp((smoothMouthOpen - 0.025) / 0.11, 0, 1);
+        const midAlpha = fadeIn * (1 - blendToOpen);
+        const openAlpha = fadeIn * blendToOpen;
+        const midScaleY = 0.22 + clamp(smoothMouthOpen / 0.46, 0, 1.2) * 0.82;
+        const openScaleY = 0.66 + clamp((smoothMouthOpen - 0.30) / 0.70, 0, 1) * 0.46;
+
+        if (midAlpha > 0.01) {
+          headCtx.save();
+          headCtx.globalAlpha = midAlpha;
+          headCtx.translate(anchorX, anchorY);
+          headCtx.scale(smoothMouthWidth, midScaleY);
+          headCtx.drawImage(assets.mouthMid, -34, -16);
+          headCtx.restore();
+        }
+        if (openAlpha > 0.01) {
+          headCtx.save();
+          headCtx.globalAlpha = openAlpha;
+          headCtx.translate(anchorX, anchorY);
+          headCtx.scale(smoothMouthWidth, openScaleY);
+          headCtx.drawImage(assets.mouthOpen, -34, -16);
+          headCtx.restore();
+        }
       }
 
       // ---- 2. Render Multi-Plane 2.5D Stack onto Main Transparent Canvas ----
@@ -417,8 +560,8 @@ export function Yuna2DAvatar({
       // Layer 0: Hair Back (counter-parallax + spring lag behind neck/headphones)
       ctx.save();
       ctx.translate(
-        HAIR_BACK_PIVOT_X + pose.hairLagX + pose.bodyOffsetX * 0.9,
-        HAIR_BACK_PIVOT_Y + pose.headBreathY * 0.72,
+        HAIR_BACK_PIVOT_X + pose.hairLagX + pose.bodyOffsetX * 0.86,
+        HAIR_BACK_PIVOT_Y + pose.bodyOffsetY * 0.86 + pose.headBreathY * 0.72,
       );
       ctx.rotate((pose.hairLagDeg * Math.PI) / 180);
       ctx.drawImage(assets.hairBack, -HAIR_BACK_PIVOT_X, -HAIR_BACK_PIVOT_Y);
@@ -426,7 +569,10 @@ export function Yuna2DAvatar({
 
       // Layer 1: Body + Headphones + Extended Neck (asymmetric human breathing + gentle shoulder sway)
       ctx.save();
-      ctx.translate(BODY_PIVOT_X + pose.yaw * 2.0 + pose.bodyOffsetX, BODY_PIVOT_Y + pose.breathY);
+      ctx.translate(
+        BODY_PIVOT_X + pose.yaw * (trackingNow ? 5.5 : 2.0) + pose.bodyOffsetX,
+        BODY_PIVOT_Y + pose.bodyOffsetY + pose.breathY,
+      );
       ctx.rotate((pose.bodyRollDeg * Math.PI) / 180);
       ctx.scale(pose.breathScaleX, pose.breathScaleY);
       ctx.drawImage(assets.bodyNeck, -BODY_PIVOT_X, -BODY_PIVOT_Y);
@@ -435,14 +581,28 @@ export function Yuna2DAvatar({
       // Layer 2: Head Assembly pivoting cleanly on Neck Joint with phase-lagged breath float & 2.5D foreshortening
       ctx.save();
       ctx.translate(
-        NECK_PIVOT_X + pose.yaw * 6.2 + pose.bodyOffsetX,
-        NECK_PIVOT_Y + pose.pitch * 5.0 + pose.headBreathY,
+        NECK_PIVOT_X + pose.yaw * (trackingNow ? 11.5 : 6.2) + pose.bodyOffsetX * 1.05,
+        NECK_PIVOT_Y +
+          pose.pitch * (trackingNow ? 11.0 : 5.0) +
+          pose.bodyOffsetY * 1.05 +
+          pose.headBreathY,
       );
       ctx.rotate((pose.rollDeg * Math.PI) / 180);
-      const scaleX25d = 1 - Math.abs(pose.yaw) * 0.026;
-      const scaleY25d = 1 - Math.max(0, pose.pitch) * 0.016;
-      ctx.scale(scaleX25d, scaleY25d);
-      ctx.drawImage(headCanvas, -NECK_PIVOT_X, -NECK_PIVOT_Y);
+      const scaleX25d = 1 - Math.abs(pose.yaw) * (trackingNow ? 0.068 : 0.026);
+      const scaleY25d = 1 - Math.max(0, pose.pitch) * (trackingNow ? 0.042 : 0.016);
+      const skewY25d = trackingNow ? pose.yaw * 0.024 : 0;
+      ctx.transform(scaleX25d, skewY25d, 0, scaleY25d, 0, 0);
+      ctx.drawImage(
+        headCanvas,
+        HEAD_RECT.x,
+        HEAD_RECT.y,
+        HEAD_RECT.w,
+        HEAD_RECT.h,
+        HEAD_RECT.x - NECK_PIVOT_X,
+        HEAD_RECT.y - NECK_PIVOT_Y,
+        HEAD_RECT.w,
+        HEAD_RECT.h,
+      );
       ctx.restore();
 
       ctx.restore();

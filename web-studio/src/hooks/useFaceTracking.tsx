@@ -41,7 +41,7 @@ function loadSavedSettings(): TrackingSettings {
       mirror: typeof parsed.mirror === 'boolean' ? parsed.mirror : DEFAULT_TRACKING_SETTINGS.mirror,
       headSensitivity:
         typeof parsed.headSensitivity === 'number' && Number.isFinite(parsed.headSensitivity)
-          ? Math.max(0.5, Math.min(2.0, parsed.headSensitivity))
+          ? Math.max(0.5, Math.min(2.5, parsed.headSensitivity))
           : DEFAULT_TRACKING_SETTINGS.headSensitivity,
       smoothing:
         typeof parsed.smoothing === 'number' && Number.isFinite(parsed.smoothing)
@@ -265,6 +265,8 @@ export function FaceTrackingProvider({
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const calibrationRef = useRef<TrackingCalibration>({ ...DEFAULT_TRACKING_CALIBRATION });
+  const autoCalibCountRef = useRef(0);
+  const autoCalibAccumRef = useRef<RawHeadPose>({ yaw: 0, pitch: 0, roll: 0, x: 0, y: 0 });
   const lastRawPoseRef = useRef<RawHeadPose | null>(null);
   const filterBankRef = useRef(new TrackingFilterBank(settings.smoothing));
 
@@ -285,6 +287,7 @@ export function FaceTrackingProvider({
   const lastDetectTsRef = useRef<number>(0);
   const lastProcessedWallRef = useRef<number>(0);
   const lastFrameEndWallRef = useRef<number>(0);
+  const nextCooldownMsRef = useRef<number>(4);
   const isProcessingRef = useRef(false);
   const lastVideoTimeRef = useRef<number>(-1);
   const fpsSamplesRef = useRef<number[]>([]);
@@ -525,6 +528,9 @@ export function FaceTrackingProvider({
     stopMicAssist();
     filterBankRef.current.reset();
     lastRawPoseRef.current = null;
+    autoCalibCountRef.current = 0;
+    autoCalibAccumRef.current = { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0 };
+    calibrationRef.current = { ...DEFAULT_TRACKING_CALIBRATION };
   }, [broadcastFrame, stopMicAssist]);
 
   const processFrame = useCallback(() => {
@@ -541,10 +547,10 @@ export function FaceTrackingProvider({
     }
 
     const now = performance.now();
-    if (now - lastProcessedWallRef.current < 26 || now - lastFrameEndWallRef.current < 10) {
+    if (now - lastProcessedWallRef.current < 14 || now - lastFrameEndWallRef.current < nextCooldownMsRef.current) {
       return;
     }
-    if (video.currentTime === lastVideoTimeRef.current && now - lastProcessedWallRef.current < 42) {
+    if (video.currentTime === lastVideoTimeRef.current && now - lastProcessedWallRef.current < 34) {
       return;
     }
     isProcessingRef.current = true;
@@ -597,11 +603,15 @@ export function FaceTrackingProvider({
     try {
       result = landmarker.detectForVideo(video, detectTs);
     } catch {
+      const endNow = performance.now();
       isProcessingRef.current = false;
-      lastFrameEndWallRef.current = performance.now();
+      lastFrameEndWallRef.current = endNow;
+      nextCooldownMsRef.current = endNow - now > 18 ? 10 : 2;
       return;
     }
-    lastFrameEndWallRef.current = performance.now();
+    const endNow = performance.now();
+    lastFrameEndWallRef.current = endNow;
+    nextCooldownMsRef.current = endNow - now > 18 ? 10 : 2;
     isProcessingRef.current = false;
 
     const samples = fpsSamplesRef.current;
@@ -689,6 +699,29 @@ export function FaceTrackingProvider({
       micRms,
     );
     lastRawPoseRef.current = rawPose;
+
+    if (autoCalibCountRef.current < 6) {
+      autoCalibAccumRef.current = {
+        yaw: autoCalibAccumRef.current.yaw + rawPose.yaw,
+        pitch: autoCalibAccumRef.current.pitch + rawPose.pitch,
+        roll: autoCalibAccumRef.current.roll + rawPose.roll,
+        x: autoCalibAccumRef.current.x + rawPose.x,
+        y: autoCalibAccumRef.current.y + rawPose.y,
+      };
+      autoCalibCountRef.current += 1;
+      if (autoCalibCountRef.current === 6) {
+        const inv = 1 / 6;
+        calibrationRef.current = {
+          yaw: autoCalibAccumRef.current.yaw * inv,
+          pitch: autoCalibAccumRef.current.pitch * inv,
+          roll: autoCalibAccumRef.current.roll * inv,
+          x: autoCalibAccumRef.current.x * inv,
+          y: autoCalibAccumRef.current.y * inv,
+        };
+        filterBankRef.current.reset();
+      }
+    }
+
     broadcastFrame(frame);
 
     if (now - lastUiSyncRef.current >= 100) {
@@ -813,6 +846,9 @@ export function FaceTrackingProvider({
       setBlackFrameWarning(null);
       darkSinceMsRef.current = null;
       lastProbeMsRef.current = 0;
+      autoCalibCountRef.current = 0;
+      autoCalibAccumRef.current = { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0 };
+      calibrationRef.current = { ...DEFAULT_TRACKING_CALIBRATION };
 
       if (!navigator.mediaDevices?.getUserMedia) {
         setError('Trình duyệt không hỗ trợ truy cập Camera (navigator.mediaDevices.getUserMedia).');
@@ -866,6 +902,11 @@ export function FaceTrackingProvider({
 
         const openPubWs = () => {
           if (!runningRef.current || typeof WebSocket === 'undefined') return;
+          if (pubWsRef.current) {
+            pubWsRef.current.onclose = null;
+            pubWsRef.current.close();
+            pubWsRef.current = null;
+          }
           try {
             const ws = new WebSocket(buildTrackingWsUrl(tokenRef.current, 'publisher'));
             ws.onclose = () => {
@@ -887,9 +928,9 @@ export function FaceTrackingProvider({
         setLoadingModel(false);
         openPubWs();
 
-        // Background-tab resilient 30 Hz Web Worker ticker + requestVideoFrameCallback
+        // Background-tab resilient 60 Hz Web Worker ticker + requestVideoFrameCallback
         const workerCode =
-          'const id = setInterval(() => postMessage(0), 33); onclose = () => clearInterval(id);';
+          'const id = setInterval(() => postMessage(0), 16); onclose = () => clearInterval(id);';
         const workerUrl = URL.createObjectURL(
           new Blob([workerCode], { type: 'application/javascript' }),
         );
@@ -940,6 +981,7 @@ export function FaceTrackingProvider({
   );
 
   const recenter = useCallback(() => {
+    autoCalibCountRef.current = 6;
     if (lastRawPoseRef.current) {
       calibrationRef.current = { ...lastRawPoseRef.current };
       filterBankRef.current.reset();

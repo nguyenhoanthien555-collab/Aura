@@ -24,8 +24,8 @@ export interface RawHeadPose {
 
 export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
   mirror: true,
-  headSensitivity: 1.15,
-  smoothing: 0.55,
+  headSensitivity: 1.25,
+  smoothing: 0.40,
   micAssist: false,
   showMesh: true,
 };
@@ -153,13 +153,13 @@ export class TrackingFilterBank {
 
   updateSmoothing(smoothing: number): void {
     const s = clamp(smoothing, 0, 1);
-    const minCutoff = 2.6 - s * 2.1;
-    const beta = 0.04 + (1 - s) * 0.14;
+    const minCutoff = 3.2 - s * 2.2;
+    const beta = 0.08 + (1 - s) * 0.22;
     for (const f of Object.values(this.headFilters)) {
       f.setParams(minCutoff, beta);
     }
     for (const f of Object.values(this.fastFilters)) {
-      f.setParams(minCutoff * 1.4, beta * 1.35);
+      f.setParams(minCutoff * 1.8, beta * 1.8);
     }
   }
 
@@ -310,7 +310,7 @@ export function mapBlendshapesToFrame(
 
   const rawPose = extractHeadPoseFromMatrix(raw.matrixData);
   const tSec = finiteOr(nowMs, Date.now()) / 1000;
-  const sens = clamp(finiteOr(settings.headSensitivity, 1), 0.4, 2.2);
+  const sens = clamp(finiteOr(settings.headSensitivity, 1.25), 0.4, 2.5);
   const mirrorSign = settings.mirror ? -1 : 1;
 
   // Subtract calibration offset in raw space first so toggling mirror remains centered.
@@ -320,11 +320,11 @@ export function mapBlendshapesToFrame(
   const relX = rawPose.x - finiteOr(calibration.x);
   const relY = rawPose.y - finiteOr(calibration.y);
 
-  const yawNorm = clamp((relYaw * mirrorSign * sens) / 0.65, -1, 1);
-  const pitchNorm = clamp((relPitch * sens) / 0.5, -1, 1);
-  const rollNorm = clamp((relRoll * mirrorSign * sens) / 0.52, -1, 1);
-  const xNorm = clamp(relX * mirrorSign * sens, -1, 1);
-  const yNorm = clamp(relY * sens, -1, 1);
+  const yawNorm = clamp((relYaw * mirrorSign * sens) / 0.36, -1, 1);
+  const pitchNorm = clamp((relPitch * sens) / 0.28, -1, 1);
+  const rollNorm = clamp((relRoll * mirrorSign * sens) / 0.30, -1, 1);
+  const xNorm = clamp(relX * 1.6 * mirrorSign * sens, -1, 1);
+  const yNorm = clamp(relY * 1.6 * sens, -1, 1);
 
   const rawBlinkL = clamp((get('eyeBlinkLeft') - 0.08) / 0.62, 0, 1);
   const rawBlinkR = clamp((get('eyeBlinkRight') - 0.08) / 0.62, 0, 1);
@@ -338,7 +338,7 @@ export function mapBlendshapesToFrame(
   const gazeX = clamp((lookRight - lookLeft) * 1.4 * mirrorSign, -1, 1);
   const gazeY = clamp((lookDown - lookUp) * 1.4, -1, 1);
 
-  const visualJaw = clamp((get('jawOpen') - 0.04) / 0.62, 0, 1);
+  const visualJaw = clamp((get('jawOpen') - 0.03) / 0.52, 0, 1);
   const micAssistRms = settings.micAssist ? clamp(finiteOr(micRms) * 1.15, 0, 1) : 0;
   const open = clamp(Math.max(visualJaw, micAssistRms), 0, 1);
 

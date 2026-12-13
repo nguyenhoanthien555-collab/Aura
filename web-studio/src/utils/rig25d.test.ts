@@ -148,36 +148,53 @@ describe('rig25d Live2D-style physics engine', () => {
     expect(maxRollDelta).toBeLessThan(0.70);
   });
 
-  it('tracks live camera mode responsively with bounded bodyOffsetX and smile blush', () => {
+  it('tracks live camera mode responsively with bounded bodyOffsetX/Y, expanded tilt, and smooth 60 FPS deltas', () => {
     const state = createInitialRig25DState();
     let pose = stepRig25D(state, {
-      dt: 1 / 30,
+      dt: 1 / 60,
       pleasure: 0,
       arousal: 0,
       rms: 0.25,
       killActive: false,
       trackingMode: true,
       bodyLeanX: 2.0,
+      bodyLeanY: -1.5,
       smileBoost: 0.9,
-      override: { yaw: 0.7, pitch: -0.35, roll: 0.5, gazeX: 0.6, gazeY: -0.2 },
+      override: { yaw: 0.9, pitch: -0.5, roll: 0.85, gazeX: 0.6, gazeY: -0.2 },
     });
-    for (let i = 0; i < 20; i += 1) {
-      pose = stepRig25D(state, {
-        dt: 1 / 30,
+    let maxRollStep = 0;
+    for (let i = 0; i < 45; i += 1) {
+      const next = stepRig25D(state, {
+        dt: 1 / 60,
         pleasure: 0,
         arousal: 0,
         rms: 0.25,
         killActive: false,
         trackingMode: true,
         bodyLeanX: 2.0,
+        bodyLeanY: -1.5,
         smileBoost: 0.9,
-        override: { yaw: 0.7, pitch: -0.35, roll: 0.5, gazeX: 0.6, gazeY: -0.2 },
+        override: { yaw: 0.9, pitch: -0.5, roll: 0.85, gazeX: 0.6, gazeY: -0.2 },
       });
+      maxRollStep = Math.max(maxRollStep, Math.abs(next.rollDeg - pose.rollDeg));
+      pose = next;
     }
-    expect(pose.yaw).toBeGreaterThan(0.6);
-    expect(pose.pitch).toBeLessThan(-0.25);
+    expect(pose.yaw).toBeGreaterThan(0.8);
+    expect(pose.pitch).toBeLessThan(-0.4);
     expect(pose.gazeX).toBeGreaterThan(0.55);
-    expect(pose.bodyOffsetX).toBe(22);
+    expect(pose.rollDeg).toBeGreaterThan(10);
+    expect(pose.rollDeg).toBeLessThanOrEqual(16.0);
+    expect(pose.bodyRollDeg).toBeGreaterThan(2.2);
+    expect(pose.bodyRollDeg).toBeLessThanOrEqual(6.8);
+    expect(Math.abs(pose.hairLagX)).toBeGreaterThan(6);
+    expect(Math.abs(pose.hairLagX)).toBeLessThanOrEqual(11);
+    expect(pose.bodyOffsetX).toBeGreaterThan(30);
+    expect(pose.bodyOffsetX).toBeLessThanOrEqual(44);
+    expect(pose.bodyOffsetY).toBeLessThan(-15);
+    expect(pose.bodyOffsetY).toBeGreaterThanOrEqual(-26);
     expect(pose.blushAlpha).toBeGreaterThan(0.18);
+    expect(maxRollStep).toBeLessThan(1.5);
+    expect(Number.isFinite(pose.rollDeg)).toBe(true);
+    expect(Number.isFinite(pose.bodyOffsetY)).toBe(true);
   });
 });

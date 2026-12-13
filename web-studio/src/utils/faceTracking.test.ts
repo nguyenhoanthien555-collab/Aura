@@ -210,4 +210,18 @@ describe('faceTracking utilities', () => {
       'virt-only',
     );
   });
+
+  it('maps comfortable monitor-facing head rotation (~0.18 rad) to >= 0.5 normalized output', () => {
+    const matrix = buildRotationMatrixRowMajor(0.18, -0.15, 0.16, 4, -3, -50);
+    const { frame } = mapBlendshapesToFrame(
+      { categories: [], matrixData: matrix },
+      DEFAULT_TRACKING_CALIBRATION,
+      DEFAULT_TRACKING_SETTINGS,
+      new TrackingFilterBank(DEFAULT_TRACKING_SETTINGS.smoothing),
+      1000,
+    );
+    expect(Math.abs(frame.head.yaw)).toBeGreaterThanOrEqual(0.5);
+    expect(Math.abs(frame.head.pitch)).toBeGreaterThanOrEqual(0.5);
+    expect(Math.abs(frame.head.roll)).toBeGreaterThanOrEqual(0.5);
+  });
 });

@@ -151,12 +151,23 @@ function clampUnit(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function lerpVrmExpr(
+  em: NonNullable<VRM['expressionManager']>,
+  name: string,
+  target: number,
+  alpha: number
+) {
+  const cur = em.getValue(name) ?? 0;
+  em.setValue(name, cur + (target - cur) * alpha);
+}
+
 /**
  * Natural relaxed 3/4VTuber stance with soft breathing sway and expressive head tilt
  * replacing stiff passport-style alignment.
  */
 export function applyNaturalIdlePose(vrm: VRM, t: number): void {
   vrm.scene.position.x += (0 - vrm.scene.position.x) * 0.08;
+  vrm.scene.position.y += (0 - vrm.scene.position.y) * 0.08;
   rotateVrmBone(vrm, 'spine', Math.sin(t * 1.45) * 0.008, 0.04, Math.sin(t * 0.5) * 0.012);
   rotateVrmBone(
     vrm,
@@ -191,37 +202,41 @@ export function applyTrackedVrmPose(
   t: number,
   dt: number
 ): void {
-  const alpha = 1 - Math.exp(-clampUnit(dt, 0.001, 0.08) * 18);
+  const safeDt = clampUnit(dt, 0.001, 0.08);
+  const boneAlpha = 1 - Math.exp(-safeDt * 24);
+  const exprAlpha = 1 - Math.exp(-safeDt * 28);
   const yaw = clampUnit(frame.head.yaw, -1, 1);
   const pitch = clampUnit(frame.head.pitch, -1, 1);
   const roll = clampUnit(frame.head.roll, -1, 1);
   const leanX = clampUnit(frame.head.x, -1, 1);
+  const leanY = clampUnit(frame.head.y, -1, 1);
   const gazeX = clampUnit(frame.eyes.gazeX, -1, 1);
   const gazeY = clampUnit(frame.eyes.gazeY, -1, 1);
 
-  vrm.scene.position.x += (leanX * 0.04 - vrm.scene.position.x) * alpha;
+  vrm.scene.position.x += (leanX * 0.085 - vrm.scene.position.x) * boneAlpha;
+  vrm.scene.position.y += (-leanY * 0.035 - vrm.scene.position.y) * boneAlpha;
 
   lerpVrmBone(
     vrm,
     'spine',
-    Math.sin(t * 1.45) * 0.005 + pitch * 0.04,
-    yaw * 0.08,
-    -roll * 0.06 + Math.sin(t * 0.5) * 0.004,
-    alpha
+    Math.sin(t * 1.45) * 0.005 + pitch * 0.06,
+    yaw * 0.11,
+    -roll * 0.10 + Math.sin(t * 0.5) * 0.004,
+    boneAlpha
   );
   lerpVrmBone(
     vrm,
     'chest',
-    Math.sin(t * 1.45) * 0.008 + pitch * 0.06,
-    yaw * 0.12,
-    -roll * 0.08,
-    alpha
+    Math.sin(t * 1.45) * 0.008 + pitch * 0.10,
+    yaw * 0.17,
+    -roll * 0.15,
+    boneAlpha
   );
-  lerpVrmBone(vrm, 'neck', pitch * 0.16, yaw * 0.22, -roll * 0.16, alpha);
-  lerpVrmBone(vrm, 'head', pitch * 0.34, yaw * 0.44, -roll * 0.32, alpha);
+  lerpVrmBone(vrm, 'neck', pitch * 0.22, yaw * 0.28, -roll * 0.22, boneAlpha);
+  lerpVrmBone(vrm, 'head', pitch * 0.46, yaw * 0.58, -roll * 0.44, boneAlpha);
 
-  lerpVrmBone(vrm, 'leftEye', gazeY * 0.16, gazeX * 0.22, 0, alpha);
-  lerpVrmBone(vrm, 'rightEye', gazeY * 0.16, gazeX * 0.22, 0, alpha);
+  lerpVrmBone(vrm, 'leftEye', gazeY * 0.22, gazeX * 0.28, 0, boneAlpha);
+  lerpVrmBone(vrm, 'rightEye', gazeY * 0.22, gazeX * 0.28, 0, boneAlpha);
 
   rotateVrmBone(vrm, 'leftUpperArm', -0.06, 0.04, -1.39 + Math.sin(t * 0.76) * 0.01);
   rotateVrmBone(vrm, 'rightUpperArm', -0.08, -0.04, 1.41 + Math.sin(t * 0.76 + 1) * 0.01);
@@ -233,17 +248,17 @@ export function applyTrackedVrmPose(
     const aaVal = clampUnit(frame.mouth.aa * 0.62, 0, 0.62);
     const happyScale = 1 - aaVal * 0.4;
     em.setValue('blink', 0);
-    em.setValue('blinkLeft', clampUnit(frame.eyes.blinkLeft, 0, 1));
-    em.setValue('blinkRight', clampUnit(frame.eyes.blinkRight, 0, 1));
-    em.setValue('aa', aaVal);
-    em.setValue('ih', clampUnit(frame.mouth.ih * 0.48, 0, 0.48));
-    em.setValue('ou', clampUnit(frame.mouth.ou * 0.48, 0, 0.48));
-    em.setValue('ee', clampUnit(frame.mouth.ee * 0.42, 0, 0.42));
-    em.setValue('oh', clampUnit(frame.mouth.oh * 0.48, 0, 0.48));
-    em.setValue('happy', clampUnit(frame.expressions.smile * 0.55 * happyScale, 0, 0.55));
-    em.setValue('surprised', clampUnit(frame.expressions.browUp * 0.6, 0, 0.6));
-    em.setValue('angry', clampUnit(frame.expressions.browDown * 0.6, 0, 0.6));
-    em.setValue('sad', clampUnit(frame.expressions.frown * 0.55, 0, 0.55));
+    lerpVrmExpr(em, 'blinkLeft', clampUnit(frame.eyes.blinkLeft, 0, 1), exprAlpha);
+    lerpVrmExpr(em, 'blinkRight', clampUnit(frame.eyes.blinkRight, 0, 1), exprAlpha);
+    lerpVrmExpr(em, 'aa', aaVal, exprAlpha);
+    lerpVrmExpr(em, 'ih', clampUnit(frame.mouth.ih * 0.48, 0, 0.48), exprAlpha);
+    lerpVrmExpr(em, 'ou', clampUnit(frame.mouth.ou * 0.48, 0, 0.48), exprAlpha);
+    lerpVrmExpr(em, 'ee', clampUnit(frame.mouth.ee * 0.42, 0, 0.42), exprAlpha);
+    lerpVrmExpr(em, 'oh', clampUnit(frame.mouth.oh * 0.48, 0, 0.48), exprAlpha);
+    lerpVrmExpr(em, 'happy', clampUnit(frame.expressions.smile * 0.55 * happyScale, 0, 0.55), exprAlpha);
+    lerpVrmExpr(em, 'surprised', clampUnit(frame.expressions.browUp * 0.6, 0, 0.6), exprAlpha);
+    lerpVrmExpr(em, 'angry', clampUnit(frame.expressions.browDown * 0.6, 0, 0.6), exprAlpha);
+    lerpVrmExpr(em, 'sad', clampUnit(frame.expressions.frown * 0.55, 0, 0.55), exprAlpha);
     em.setValue('relaxed', 0.04);
   }
 }

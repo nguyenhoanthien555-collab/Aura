@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-13 17:04 — Responsive 60 FPS 2.5D/3D Head Tracking & Continuous Mouth Morphing
+
+- **Head Responsiveness, Auto-Recenter & 60 Hz Capture (`web-studio/`)**:
+  - Updated [faceTracking.ts](../web-studio/src/utils/faceTracking.ts) + [faceTracking.test.ts](../web-studio/src/utils/faceTracking.test.ts): tightened head pose normalization (`yaw/0.36`, `pitch/0.28`, `roll/0.30`, `1.6x` X/Y lean), raised default sensitivity (`1.25x`), snappier One-Euro smoothing (`40%`, `1.8x` fast filters), and lower jaw threshold.
+  - Updated [useFaceTracking.tsx](../web-studio/src/hooks/useFaceTracking.tsx) & [CameraTrackerPanel.tsx](../web-studio/src/components/CameraTrackerPanel.tsx): added 6-frame auto-recenter on first face lock, single-publisher WS guard in `openPubWs()`, `16ms` worker ticker with adaptive GPU/CPU cooldown (`2ms`/`10ms`), and `0.6x–2.4x` head sensitivity slider.
+- **Expressive 2.5D/3D Tracking Physics, Continuous 60 FPS Mouth & Clean Cutouts (`web-studio/`)**:
+  - Expanded tracking springs & bounded poses in [rig25d.ts](../web-studio/src/utils/rig25d.ts) + [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts) (`bodyY` spring, `bodyOffsetY ±26px`, `bodyOffsetX ±44px`, `rollDeg ±16°`, `bodyRollDeg ±6.8°`, `hairLagX ±11px`).
+  - Upgraded [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [StudioMindView.tsx](../web-studio/src/views/StudioMindView.tsx), [TransparentStageView.tsx](../web-studio/src/views/TransparentStageView.tsx), [TransparentStage3DView.tsx](../web-studio/src/views/TransparentStage3DView.tsx), and [vrmLookDev.ts](../web-studio/src/utils/vrmLookDev.ts): defaulted to `60 FPS`, eliminated rAF skipping at `>= 60 FPS`, replaced stepped 85ms 3-sprite mouth switches with continuous `smoothMouthOpen`/`smoothMouthWidth`/`smoothBlink` morphing + opaque-core elliptical skin concealer + `HEAD_RECT` partial canvas blit, and boosted 3D VRM head/neck/chest/spine/lean amplitudes + expression interpolation.
+  - Cleaned [head_clean.png](../web-studio/public/avatar-2d/rig/head_clean.png), extended neck & healed V-scar/hair bristles on [body_neck.png](../web-studio/public/avatar-2d/rig/body_neck.png), and shaped [hair_back.png](../web-studio/public/avatar-2d/rig/hair_back.png) into a compact radial-feathered shadow matching [idle.png](../web-studio/public/avatar-2d/idle.png).
+- **Verified**: `35/35` Vitest + `tsc -b && vite build` clean, real-hardware `Integrated Camera (30c9:0042)` live check (`640×480`, `mean=140.52`, `faceLocked=true`), and Chrome CDP audit (`draw_to_raf_ratio=1.0`, continuous mouth sweep diffs `24.072 / 9.416 / 4.016 / 5.798`, `stage_3d.trackingActive=true`, `0` errors; [stage_tracking_2d_right.png](../web-studio/screenshots/stage_tracking_2d_right.png), [stage_tracking_2d_left.png](../web-studio/screenshots/stage_tracking_2d_left.png), [stage_tracking_2d.png](../web-studio/screenshots/stage_tracking_2d.png), [stage_tracking_3d.png](../web-studio/screenshots/stage_tracking_3d.png), [studio_camera_tracking.png](../web-studio/screenshots/studio_camera_tracking.png)).
+
 ## 2026-12-13 16:31 — Physical Webcam Auto-Selection, Hot-Switch & Black-Frame Detection Fix
 
 - **Root Cause & Fix (`web-studio/`)**:

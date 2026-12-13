@@ -220,7 +220,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
               <input
                 type="range"
                 min="0.6"
-                max="1.8"
+                max="2.4"
                 step="0.05"
                 value={settings.headSensitivity}
                 onChange={(e) => updateSettings({ headSensitivity: Number(e.target.value) })}

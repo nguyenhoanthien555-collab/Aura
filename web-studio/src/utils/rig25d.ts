@@ -21,6 +21,7 @@ export interface Rig25DPose {
   hairLagDeg: number;
   bodyRollDeg: number;
   bodyOffsetX: number;
+  bodyOffsetY: number;
   breathY: number;
   headBreathY: number;
   breathScaleX: number;
@@ -37,6 +38,8 @@ export interface Rig25DState {
   pitch: SpringAxis;
   roll: SpringAxis;
   bodyRoll: SpringAxis;
+  bodyX: SpringAxis;
+  bodyY: SpringAxis;
   gazeX: SpringAxis;
   gazeY: SpringAxis;
   hairLag: SpringAxis;
@@ -56,6 +59,7 @@ export interface Rig25DInput {
   override?: Partial<Rig25DTargets> | null;
   trackingMode?: boolean;
   bodyLeanX?: number;
+  bodyLeanY?: number;
   smileBoost?: number;
 }
 
@@ -125,6 +129,8 @@ export function createInitialRig25DState(): Rig25DState {
     pitch: { value: 0, velocity: 0 },
     roll: { value: 0, velocity: 0 },
     bodyRoll: { value: 0, velocity: 0 },
+    bodyX: { value: 0, velocity: 0 },
+    bodyY: { value: 0, velocity: 0 },
     gazeX: { value: 0, velocity: 0 },
     gazeY: { value: 0, velocity: 0 },
     hairLag: { value: 0, velocity: 0 },
@@ -228,27 +234,47 @@ export function stepRig25D(
 
   // Integrate springs (faster eye saccades, weighty organic head, grounded torso, trailing hair physics)
   const trackingActive = Boolean(input.trackingMode) && !input.killActive;
-  const headStiff = trackingActive ? 95 : input.override ? 160 : 22;
-  const headDamp = trackingActive ? 15 : input.override ? 22 : 6.2;
+  const headStiff = trackingActive ? 175 : input.override ? 160 : 22;
+  const headDamp = trackingActive ? 23 : input.override ? 22 : 6.2;
+  const effectiveBodyRollTarget = trackingActive
+    ? clamp(targetRoll * 0.65 + targetYaw * 0.25, -1, 1)
+    : bodyRollTarget;
   state.yaw = stepSpring(state.yaw, targetYaw, headStiff, headDamp, dt);
   state.pitch = stepSpring(state.pitch, targetPitch, headStiff + 6, headDamp + 0.5, dt);
   state.roll = stepSpring(state.roll, targetRoll, headStiff - 3, headDamp - 0.4, dt);
-  state.bodyRoll = stepSpring(state.bodyRoll, bodyRollTarget, trackingActive ? 14 : 6.5, trackingActive ? 7.2 : 4.8, dt);
+  state.bodyRoll = stepSpring(
+    state.bodyRoll,
+    effectiveBodyRollTarget,
+    trackingActive ? 38 : 6.5,
+    trackingActive ? 10.5 : 4.8,
+    dt,
+  );
 
-  const eyeStiff = trackingActive ? 175 : input.override ? 220 : 95;
-  const eyeDamp = trackingActive ? 21 : input.override ? 26 : 13.5;
+  const eyeStiff = trackingActive ? 220 : input.override ? 220 : 95;
+  const eyeDamp = trackingActive ? 26 : input.override ? 26 : 13.5;
   state.gazeX = stepSpring(state.gazeX, targetGazeX, eyeStiff, eyeDamp, dt);
   state.gazeY = stepSpring(state.gazeY, targetGazeY, eyeStiff, eyeDamp, dt);
 
   // Hair lags slightly behind head yaw + roll with under-damped bounce
-  const hairTarget = state.yaw.value * 0.65 + state.roll.value * 0.55;
+  const hairTarget = trackingActive
+    ? state.yaw.value * 0.8 + state.roll.value * 0.65
+    : state.yaw.value * 0.65 + state.roll.value * 0.55;
   state.hairLag = stepSpring(
     state.hairLag,
     hairTarget,
-    trackingActive ? 18 : 15,
-    trackingActive ? 4.2 : 3.8,
+    trackingActive ? 24 : 15,
+    trackingActive ? 4.6 : 3.8,
     dt,
   );
+
+  const bodyXTarget = trackingActive
+    ? clamp((input.bodyLeanX ?? 0) * 0.85 + state.yaw.value * 0.35, -1.1, 1.1)
+    : 0;
+  const bodyYTarget = trackingActive
+    ? clamp((input.bodyLeanY ?? 0) * 0.75 + state.pitch.value * 0.25, -1.1, 1.1)
+    : 0;
+  state.bodyX = stepSpring(state.bodyX, bodyXTarget, trackingActive ? 75 : 20, trackingActive ? 15 : 8, dt);
+  state.bodyY = stepSpring(state.bodyY, bodyYTarget, trackingActive ? 75 : 20, trackingActive ? 15 : 8, dt);
 
   // Continuous phase-accumulated human breathing (~15 BPM) so cycle transitions never jump
   const t = input.killActive ? 0 : state.elapsed;
@@ -276,7 +302,12 @@ export function stepRig25D(
   const bodyOffsetX = input.killActive
     ? 0
     : trackingActive
-      ? clamp((input.bodyLeanX ?? 0) * 18, -22, 22)
+      ? clamp(state.bodyX.value * 38, -44, 44)
+      : 0;
+  const bodyOffsetY = input.killActive
+    ? 0
+    : trackingActive
+      ? clamp(state.bodyY.value * 24, -26, 26)
       : 0;
 
   const smileBonus = trackingActive ? clamp(input.smileBoost ?? 0, 0, 1) * 0.24 : 0;
@@ -284,16 +315,30 @@ export function stepRig25D(
     ? 0
     : clamp((pleasure - 0.15) * 0.55 + state.speechPresence * 0.08 + smileBonus, 0, 0.45);
 
+  const rollDeg = trackingActive
+    ? clamp(state.roll.value * 14.5 + state.yaw.value * 2.0 + microRoll, -16.0, 16.0)
+    : clamp(state.roll.value * 6.8 + microRoll, -9.5, 9.5);
+  const hairLagX = trackingActive
+    ? clamp(-state.hairLag.value * 9.5, -11, 11)
+    : clamp(-state.hairLag.value * 7.5, -10, 10);
+  const hairLagDeg = trackingActive
+    ? clamp(state.hairLag.value * 5.8 + microRoll * 0.4, -7.2, 7.2)
+    : clamp(state.hairLag.value * 4.5 + microRoll * 0.4, -6.5, 6.5);
+  const bodyRollDeg = trackingActive
+    ? clamp(state.bodyRoll.value * 4.8 + Math.sin(t * 0.48) * 0.55 * driftScale, -6.8, 6.8)
+    : clamp(state.bodyRoll.value * 1.35 + Math.sin(t * 0.48) * 0.55 * driftScale, -3.2, 3.2);
+
   return {
     yaw: clamp(state.yaw.value, -1.1, 1.1),
     pitch: clamp(state.pitch.value + microPitch, -1.1, 1.1),
-    rollDeg: clamp(state.roll.value * 6.8 + microRoll, -9.5, 9.5),
+    rollDeg,
     gazeX: clamp(state.gazeX.value, -1.1, 1.1),
     gazeY: clamp(state.gazeY.value, -1.1, 1.1),
-    hairLagX: clamp(-state.hairLag.value * 7.5, -10, 10),
-    hairLagDeg: clamp(state.hairLag.value * 4.5 + microRoll * 0.4, -6.5, 6.5),
-    bodyRollDeg: clamp(state.bodyRoll.value * 1.35 + Math.sin(t * 0.48) * 0.55 * driftScale, -3.2, 3.2),
+    hairLagX,
+    hairLagDeg,
+    bodyRollDeg,
     bodyOffsetX,
+    bodyOffsetY,
     breathY,
     headBreathY,
     breathScaleX,

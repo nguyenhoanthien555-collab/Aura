@@ -186,7 +186,7 @@ export function StudioMindView({
     'transparent',
   );
   const [stageCamera, setStageCamera] = useState<'portrait' | 'full'>('portrait');
-  const [stageFps, setStageFps] = useState<'30' | '60'>('30');
+  const [stageFps, setStageFps] = useState<'30' | '60'>('60');
   const [stageAlwaysOnTop, setStageAlwaysOnTop] = useState(false);
   const [stageStatus, setStageStatus] = useState<StageWindowStatus | null>(null);
   const [stageBusy, setStageBusy] = useState(false);
@@ -759,7 +759,7 @@ export function StudioMindView({
                       ? events[0].outcome.spoken_text
                       : null
                   }
-                  targetFps={30}
+                  targetFps={60}
                   cameraMode="portrait"
                   compact
                 />

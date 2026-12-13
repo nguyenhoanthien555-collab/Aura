@@ -21,7 +21,7 @@ export function TransparentStageView() {
   const bgMode: OutputBgMode =
     rawOutput === 'chroma-green' || rawOutput === 'chroma-magenta' ? rawOutput : 'transparent';
   const cameraMode: CameraMode = params.get('camera') === 'full' ? 'full' : 'portrait';
-  const targetFps = clamp(Number(params.get('fps') || '30') || 30, 15, 60);
+  const targetFps = clamp(Number(params.get('fps') || '60') || 60, 15, 60);
   const token = params.get('token') ?? getStoredToken();
 
   const { snapshot, events } = useMindStream(mode === '2d' ? token : '');

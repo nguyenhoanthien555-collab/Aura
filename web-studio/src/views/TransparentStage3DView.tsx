@@ -244,12 +244,20 @@ export function TransparentStageView() {
           lipSyncRef.current !== null ||
           now < speechBurstUntilRef.current ||
           blinkDuration > 0);
-      const effectiveFps = isAnimatingSpeech ? targetFps : Math.min(targetFps, 18);
-      const effectiveMinFrameMs = 1000 / effectiveFps;
-      if (now - lastRendered < effectiveMinFrameMs - 0.5) {
-        return;
+      const effectiveFps = trackingNow
+        ? Math.max(targetFps, 60)
+        : isAnimatingSpeech
+          ? targetFps
+          : Math.min(targetFps, 18);
+      if (effectiveFps < 60) {
+        const effectiveMinFrameMs = 1000 / effectiveFps;
+        if (now - lastRendered < effectiveMinFrameMs - 0.5) {
+          return;
+        }
+        lastRendered = now - ((now - lastRendered) % effectiveMinFrameMs);
+      } else {
+        lastRendered = now;
       }
-      lastRendered = now - ((now - lastRendered) % effectiveMinFrameMs);
       const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       elapsed += dt;
