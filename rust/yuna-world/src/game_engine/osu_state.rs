@@ -117,10 +117,14 @@ impl SharedOsuTelemetry {
 
     /// Projects the current song audio clock in milliseconds using the latest `tosu` sample
     /// plus monotonic elapsed wall-clock time scaled by `speed_mult` (e.g. `1.5` for DT, `0.75` for HT).
+    /// Positive user calibration delays input, so the scheduling clock trails the audio.
     pub fn projected_audio_time_ms(&self, speed_mult: f64, audio_offset_ms: i64) -> Option<f64> {
         let guard = self.inner.read().ok()?;
         let snap = &guard.snapshot;
-        if snap.source != OsuTelemetrySource::TosuWebsocket || !snap.connected {
+        if snap.source != OsuTelemetrySource::TosuWebsocket
+            || !snap.connected
+            || snap.scene != OsuScene::Playing
+        {
             return None;
         }
         let received = guard.received_at?;
@@ -129,10 +133,10 @@ impl SharedOsuTelemetry {
             return None;
         }
         if snap.paused {
-            return Some(snap.audio_time_ms as f64 + audio_offset_ms as f64);
+            return Some(snap.audio_time_ms as f64 - audio_offset_ms as f64);
         }
         let elapsed_ms = age.as_secs_f64() * 1000.0;
-        Some(snap.audio_time_ms as f64 + elapsed_ms * speed_mult.clamp(0.5, 2.0) + audio_offset_ms as f64)
+        Some(snap.audio_time_ms as f64 + elapsed_ms * speed_mult.clamp(0.5, 2.0) - audio_offset_ms as f64)
     }
 }
 
@@ -794,6 +798,25 @@ mod tests {
             assert!(!state.window.focused);
             assert!(!state.window.is_ready_for_input());
         }
+    }
+
+    #[test]
+    fn audio_offset_delays_positive_values_and_ignores_preview_music() {
+        let clock = SharedOsuTelemetry::new();
+        let mut frame = OsuLiveTelemetrySnapshot {
+            connected: true,
+            source: OsuTelemetrySource::TosuWebsocket,
+            scene: OsuScene::SongSelect,
+            audio_time_ms: 5000,
+            paused: true,
+            ..Default::default()
+        };
+        clock.update(frame.clone());
+        assert_eq!(clock.projected_audio_time_ms(1.0, 0), None);
+        frame.scene = OsuScene::Playing;
+        clock.update(frame);
+        assert_eq!(clock.projected_audio_time_ms(1.0, 20), Some(4980.0));
+        assert_eq!(clock.projected_audio_time_ms(1.0, -20), Some(5020.0));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,10 @@ use yuna_world::game_engine::{
     osu_actuator::{is_f9_pressed, is_global_kill_hotkey_pressed},
     osu_beatmap::{OsuActiveMods, OsuBeatmap, OsuBeatmapSummary, SAMPLE_DEMO_OSU_V14},
     osu_input::KillSwitch as OsuKillSwitch,
-    osu_library::{OsuCatalogEntry, OsuCatalogSource, OsuLibraryIndex},
-    osu_navigator::{navigate_and_start_beatmap, return_to_song_select},
+    osu_library::{OsuCatalogEntry, OsuCatalogSource, OsuLibraryIndex, md5_hex},
+    osu_navigator::{
+        TITLE_LEAD_IN_MS, navigate_and_start_beatmap, return_to_song_select, telemetry_matches_entry,
+    },
     osu_player::{
         HeadlessOsuRunner, LiveOsuPlaybackConfig, OsuAimProfile, OsuFaultInjection,
         OsuPlayOutcomeKind, OsuSimulationReport, OsuSkillProfile, OsuSkillTier,
@@ -39,6 +41,7 @@ use yuna_world::game_engine::{
     },
     osu_state::{
         OsuScene, OsuTelemetrySource, OsuWindowState, SharedOsuTelemetry, Win32OsuWindowReader,
+        parse_osu_playing_title, query_window_title,
     },
 };
 
@@ -1399,6 +1402,15 @@ impl OsuSessionService {
         req: &OsuPlayRequest,
         mind: Option<Arc<MindHub>>,
     ) -> Result<OsuPlayOutcome, String> {
+        self.play_song_at(req, mind, None).await
+    }
+
+    async fn play_song_at(
+        &self,
+        req: &OsuPlayRequest,
+        mind: Option<Arc<MindHub>>,
+        title_transition: Option<Instant>,
+    ) -> Result<OsuPlayOutcome, String> {
         let (entry, request_id, beatmap, req_mode, profile, live_ctx) = {
             let mut guard = self.inner.lock().await;
             let req_mode = req.mode.unwrap_or(guard.play_mode);
@@ -1506,7 +1518,7 @@ impl OsuSessionService {
                 resolved_entry = Some(first_local);
             }
 
-            let entry = resolved_entry
+            let mut entry = resolved_entry
                 .ok_or_else(|| "no playable beatmap matched request or queue".to_owned())?;
             if entry.source == OsuCatalogSource::OnlineMirror {
                 let dl = entry.download_url.as_deref().unwrap_or("catboy.best");
@@ -1531,6 +1543,10 @@ impl OsuSessionService {
                 return Err(format!("beatmap '{}' has no readable .osu source", entry.id));
             };
 
+            if req_mode == OsuPlayMode::Live {
+                // A pre-checksum cache must not make an ambiguous match authoritative.
+                entry.md5 = Some(md5_hex(raw_osu.as_bytes()));
+            }
             let parsed = OsuBeatmap::parse(&raw_osu).map_err(|e| e.to_string())?;
             let humanize = req.humanize.unwrap_or(guard.humanize_enabled);
             let social_energy = req.social_energy.unwrap_or(0.75).clamp(0.0, 1.0);
@@ -1591,7 +1607,8 @@ impl OsuSessionService {
             let allow_mid_song_join = req.allow_mid_song_join.unwrap_or(true);
 
             match tokio::task::spawn_blocking(move || {
-                let mut fallback_start_song_ms = 0i64;
+                let mut fallback_start_song_ms = title_transition
+                    .map_or(0, |at| at.elapsed().as_millis() as i64 - TITLE_LEAD_IN_MS);
                 if search_in_game {
                     let nav = navigate_and_start_beatmap(
                         &entry_for_nav,
@@ -1603,6 +1620,11 @@ impl OsuSessionService {
                 }
 
                 let snap = telemetry.current();
+                if snap.connected && snap.source == OsuTelemetrySource::TosuWebsocket
+                    && snap.scene == OsuScene::Playing && !telemetry_matches_entry(&snap, &entry_for_nav)
+                {
+                    return Err("Beatmap trong osu! không khớp tệp đang phát.".to_owned());
+                }
                 let active_mods = if snap.connected && snap.mods_bitmask != 0 {
                     OsuActiveMods::from_bitmask(snap.mods_bitmask)
                 } else if snap.connected && !snap.mods_name.is_empty() {
@@ -2062,10 +2084,12 @@ impl OsuSessionService {
         let weak_inner = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             let mut last_attempt_key: Option<(String, tokio::time::Instant)> = None;
+            let mut title_clock = TitleClock::default();
+            let mut poll_ms = 250;
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(poll_ms)) => {}
                 }
                 let Some(inner_arc) = weak_inner.upgrade() else {
                     break;
@@ -2080,51 +2104,61 @@ impl OsuSessionService {
                         && !guard.live_playing
                         && !guard.f9_soft_stopped
                         && !guard.live_kill_switch.is_triggered();
+                    poll_ms = 250;
                     if !eligible {
+                        title_clock = TitleClock::default();
                         None
                     } else {
-                        let snap = guard.telemetry.current();
-                        if snap.connected
-                            && (snap.source == OsuTelemetrySource::TosuWebsocket
-                                || (snap.source == OsuTelemetrySource::VisualFallback
-                                    && !snap.beatmap_title.is_empty()))
-                            && snap.scene == OsuScene::Playing
-                            && !snap.paused
-                            && !snap.bancho_logged_in
-                        {
-                            let key = if !snap.beatmap_md5.is_empty() {
-                                snap.beatmap_md5.clone()
-                            } else {
-                                format!("{}::{}", snap.beatmap_title, snap.beatmap_version)
-                            };
-                            let recently_tried = last_attempt_key.as_ref().is_some_and(|(k, at)| {
-                                k == &key && at.elapsed() < Duration::from_secs(4)
-                            });
-                            if recently_tried {
-                                None
-                            } else {
-                                guard
-                                    .library
-                                    .resolve_live_beatmap(
-                                        (!snap.beatmap_md5.is_empty())
-                                            .then_some(snap.beatmap_md5.as_str()),
-                                        (!snap.beatmap_title.is_empty())
-                                            .then_some(snap.beatmap_title.as_str()),
-                                        (!snap.beatmap_version.is_empty())
-                                            .then_some(snap.beatmap_version.as_str()),
-                                        (!snap.beatmap_artist.is_empty())
-                                            .then_some(snap.beatmap_artist.as_str()),
-                                    )
-                                    .cloned()
-                                    .map(|entry| (key, entry))
+                        let mut snap = guard.telemetry.current();
+                        if snap.bancho_logged_in || snap.paused {
+                            title_clock = TitleClock::default();
+                            continue;
+                        }
+                        let transition = if snap.connected && snap.source == OsuTelemetrySource::TosuWebsocket {
+                            title_clock = TitleClock::default();
+                            if snap.scene != OsuScene::Playing
+                                || guard.telemetry.projected_audio_time_ms(1.0, 0).is_none()
+                            {
+                                continue;
                             }
-                        } else {
                             None
+                        } else {
+                            // The visual monitor samples too slowly to timestamp a beat.
+                            // Read only a cached HWND's title while waiting for a new song.
+                            let detected = title_clock.poll();
+                            if title_clock.hwnd != 0 {
+                                poll_ms = 16;
+                            }
+                            let Some((at, (artist, title, version))) = detected else {
+                                continue;
+                            };
+                            snap.beatmap_title = title;
+                            snap.beatmap_artist = artist;
+                            snap.beatmap_version = version;
+                            snap.beatmap_md5.clear();
+                            Some(at)
+                        };
+                        let key = if !snap.beatmap_md5.is_empty() {
+                            snap.beatmap_md5.clone()
+                        } else {
+                            format!("{}::{}", snap.beatmap_title, snap.beatmap_version)
+                        };
+                        let recently_tried = transition.is_none() && last_attempt_key.as_ref()
+                            .is_some_and(|(k, at)| k == &key && at.elapsed() < Duration::from_secs(4));
+                        if recently_tried {
+                            None
+                        } else {
+                            guard.library.resolve_live_beatmap(
+                                (!snap.beatmap_md5.is_empty()).then_some(snap.beatmap_md5.as_str()),
+                                Some(&snap.beatmap_title),
+                                Some(&snap.beatmap_version),
+                                Some(&snap.beatmap_artist),
+                            ).cloned().map(|entry| (key, entry, transition))
                         }
                     }
                 };
 
-                if let Some((key, entry)) = candidate {
+                if let Some((key, entry, transition)) = candidate {
                     last_attempt_key = Some((key, tokio::time::Instant::now()));
                     tracing::info!(
                         song = %entry.display_name(),
@@ -2147,7 +2181,7 @@ impl OsuSessionService {
                     };
                     let mind_clone = Arc::clone(&mind);
                     tokio::spawn(async move {
-                        if let Err(err) = svc.play_song_with_mind(&req, Some(mind_clone)).await {
+                        if let Err(err) = svc.play_song_at(&req, Some(mind_clone), transition).await {
                             tracing::warn!(error = %err, "Auto-Takeover live run ended");
                         }
                     });
@@ -2738,6 +2772,57 @@ impl OsuSessionService {
             "recent_brain_events": guard.recent_brain_events,
         })
     }
+}
+
+/// Bracket the title change between consecutive samples. A title first seen
+/// halfway through a song cannot establish its clock without tosu.
+#[derive(Default)]
+struct TitleClock {
+    hwnd: u64,
+    last_idle: Option<Instant>,
+}
+
+impl TitleClock {
+    fn poll(&mut self) -> Option<(Instant, (String, String, String))> {
+        if self.hwnd == 0 {
+            let window = Win32OsuWindowReader::new().query_window();
+            if !window.valid || window.minimized {
+                return None;
+            }
+            self.hwnd = window.hwnd;
+        }
+        let Some(title) = query_window_title(self.hwnd) else {
+            *self = Self::default();
+            return None;
+        };
+        self.observe(&title, Instant::now())
+    }
+
+    fn observe(&mut self, title: &str, now: Instant) -> Option<(Instant, (String, String, String))> {
+        let Some(map) = parse_osu_playing_title(title) else {
+            self.last_idle = Some(now);
+            return None;
+        };
+        let before = self.last_idle.take()?;
+        let gap = now.duration_since(before);
+        (gap <= Duration::from_millis(100)).then_some((before + gap / 2, map))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn title_clock_brackets_a_new_map_and_never_restarts_an_active_song() {
+    let mut clock = TitleClock::default();
+    let start = Instant::now();
+    let playing = "osu! - A - B [Hard]";
+    assert!(clock.observe(playing, start).is_none());
+    assert!(clock.observe("osu!", start).is_none());
+    let (anchor, (_, title, version)) = clock.observe(playing, start + Duration::from_millis(16)).unwrap();
+    assert_eq!(anchor, start + Duration::from_millis(8));
+    assert_eq!((title.as_str(), version.as_str()), ("B", "Hard"));
+    assert!(clock.observe(playing, start + Duration::from_secs(1)).is_none());
+    clock.observe("osu!", start + Duration::from_secs(2));
+    assert!(clock.observe(playing, start + Duration::from_secs(3)).is_none());
 }
 
 fn calibration_file_path(data_dir: &Path) -> PathBuf {

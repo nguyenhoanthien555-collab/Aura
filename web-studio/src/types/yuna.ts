@@ -455,6 +455,7 @@ export interface OsuSafetyAudit {
 }
 
 export interface OsuSimulationReport {
+  telemetry_source?: OsuTelemetrySource;
   beatmap: OsuBeatmapSummary;
   completed: boolean;
   aborted_reason: string | null;

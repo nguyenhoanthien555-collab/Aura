@@ -298,7 +298,8 @@ pub fn parse_tosu_v2_message(raw: &str) -> Option<OsuLiveTelemetrySnapshot> {
 
     let audio_time_ms = v
         .pointer("/beatmap/time/live")
-        .and_then(Value::as_i64)
+        .and_then(Value::as_f64)
+        .map(|ms| ms.round() as i64)
         .unwrap_or(0);
     let first_object_ms = v
         .pointer("/beatmap/time/firstObject")
@@ -509,6 +510,8 @@ mod tests {
         assert_eq!(snap.scene, OsuScene::Playing);
         assert!(!snap.paused);
         assert_eq!(snap.audio_time_ms, 14820);
+        let decimal = parse_tosu_v2_message(&sample.replace("14820", "-354.75")).unwrap();
+        assert_eq!(decimal.audio_time_ms, -355);
         assert_eq!(snap.beatmap_md5, "a1b2c3d4e5f60708090a0b0c0d0e0f10");
         assert_eq!(snap.mods_name, "HRDT");
         assert_eq!(snap.mods_bitmask, 80);

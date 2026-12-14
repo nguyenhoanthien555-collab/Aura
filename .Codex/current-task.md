@@ -1,3 +1,9 @@
+# Current Task — osu!lazer offline gameplay — 2026-12-14 22:51
+
+- Completed beatmap matching, takeover timing, live movement and tap ordering, pause/seek/exit handling and Studio score display. See [operator instructions](../docs/YUNA_VTUBER_STUDIO.md).
+- Verified 57 world library tests, 9 transport osu tests, local replay benchmark, 190 Python input tests, 49 Vitest tests, Studio build, transport release build, and Chrome checks against the isolated release server with mocked score reports.
+- Pending field validation only. No physical gameplay, score, audio or hardware latency measurement. With no tosu, arm at selection before starting the map and keep the intro. One old cached file remains unavailable.
+
 # Current Task — Yuna VTuber controls and live stage continuity — 2026-12-14 22:19
 
 - Implemented the Studio expression pad (Alt+1..5 and Alt+0), authenticated cue relay, live kill/reset and speech interruption. Both renderers share speech playback and automatic reactions. 2.5D supports independent eyes. VRM output falls back to 2.5D on WebGL or model failure.

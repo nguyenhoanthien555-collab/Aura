@@ -1,3 +1,7 @@
+## 2026-12-14 22:51 — Guest/offline osu!lazer
+
+Live gameplay now matches local files by MD5 or unique metadata, uses a fresh tosu playing clock or an observed window-title transition for automatic takeover, and moves before pressing on each scheduled hit. The Studio distinguishes actual telemetry, simulated results and unavailable scores. See [operator guide](../docs/YUNA_VTUBER_STUDIO.md). Local timing and mock input tests pass. Hardware latency and live accuracy remain unmeasured.
+
 ## 2026-12-14 22:19 — Yuna VTuber live controls
 
 Web Studio now shares performance timing and VRM pose logic across preview and live output. The operator can trigger five short expressions or reset them over the Rust mind stream. Independent 2.5D winks, speech interruption, voluntary 30/60 FPS caps and automatic VRM-to-2.5D failover are available. Stage settings persist in the browser and apply to manual launch and Go Live. See [Yuna VTuber Studio](../docs/YUNA_VTUBER_STUDIO.md) for shortcuts and fallback behavior.

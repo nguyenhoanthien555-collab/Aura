@@ -8,7 +8,7 @@ use crate::game_engine::{
         OsuNavKey, Win32OsuActuator, is_f9_pressed, is_global_kill_hotkey_pressed,
     },
     osu_input::KillSwitch,
-    osu_library::{OsuCatalogEntry, fold_for_search},
+    osu_library::{OsuCatalogEntry, same_map_field},
     osu_state::{
         OsuLiveTelemetrySnapshot, OsuScene, OsuTelemetrySource, SharedOsuTelemetry,
         Win32OsuWindowReader, is_bound_window_focused, parse_osu_playing_title,
@@ -39,28 +39,18 @@ pub fn telemetry_matches_entry(
     if !snap.connected || snap.source != OsuTelemetrySource::TosuWebsocket {
         return false;
     }
-    if let (Some(entry_md5), false) = (entry.md5.as_deref(), snap.beatmap_md5.trim().is_empty())
-        && entry_md5.eq_ignore_ascii_case(snap.beatmap_md5.trim())
+    if let Some(hash) = entry.md5.as_deref()
+        && !snap.beatmap_md5.trim().is_empty()
     {
-        return true;
+        return hash.eq_ignore_ascii_case(snap.beatmap_md5.trim());
     }
-    let snap_title = fold_for_search(&snap.beatmap_title);
-    let entry_title = fold_for_search(&entry.title);
-    if snap_title.is_empty() || entry_title.is_empty() {
-        return false;
-    }
-    let title_ok =
-        snap_title == entry_title || snap_title.contains(&entry_title) || entry_title.contains(&snap_title);
-    if !title_ok {
-        return false;
-    }
-    let entry_ver = fold_for_search(&entry.version);
-    let snap_ver = fold_for_search(&snap.beatmap_version);
-    if entry_ver.is_empty() || snap_ver.is_empty() {
-        return true;
-    }
-    snap_ver == entry_ver || snap_ver.contains(&entry_ver) || entry_ver.contains(&snap_ver)
+    same_map_field(&snap.beatmap_title, &entry.title)
+        && same_map_field(&snap.beatmap_version, &entry.version)
+        && (snap.beatmap_artist.is_empty() || same_map_field(&snap.beatmap_artist, &entry.artist))
 }
+
+/// Existing title-transition calibration shared by navigation and manual takeover.
+pub const TITLE_LEAD_IN_MS: i64 = 1_450;
 
 /// Navigates `osu!lazer` cleanly from Main Menu / Results / Fail / Song Select to `entry`,
 /// disambiguates difficulty using `tosu` telemetry when available, presses Enter, and waits
@@ -249,6 +239,10 @@ pub fn navigate_and_start_beatmap(
         }
     }
 
+    if tosu_connected && !matched {
+        return Err("Không tìm thấy đúng độ khó trong osu!lazer, đã dừng trước khi bấm Enter.".into());
+    }
+
     // Capture baseline visual frame right before pressing Enter for fallback transition detection.
     let pre_enter_sig =
         sample_window_visual_signature(viewport, visual_luma.as_deref()).map(|(sig, luma)| {
@@ -270,6 +264,9 @@ pub fn navigate_and_start_beatmap(
             if let Some(telem) = telemetry {
                 let snap = telem.current();
                 if snap.scene == OsuScene::Playing {
+                    if !telemetry_matches_entry(&snap, entry) {
+                        return Err("Beatmap đang chạy khác bản đã chọn.".into());
+                    }
                     let md5 = (!snap.beatmap_md5.trim().is_empty())
                         .then_some(snap.beatmap_md5.clone());
                     return Ok(OsuNavigationResult {
@@ -278,17 +275,8 @@ pub fn navigate_and_start_beatmap(
                         matched_md5: md5,
                         scene_at_exit: OsuScene::Playing,
                         fallback_start_song_ms: snap.audio_time_ms,
-                        detail: if matched {
-                            format!(
-                                "verified start via tosu: {} [{}]",
-                                snap.beatmap_title, snap.beatmap_version
-                            )
-                        } else {
-                            format!(
-                                "started via tosu (closest carousel match): {} [{}]",
-                                snap.beatmap_title, snap.beatmap_version
-                            )
-                        },
+                        detail: format!("verified start via tosu: {} [{}]",
+                            snap.beatmap_title, snap.beatmap_version),
                     });
                 }
             }
@@ -303,9 +291,13 @@ pub fn navigate_and_start_beatmap(
     let fallback_deadline = Instant::now() + Duration::from_millis(6_000);
     while Instant::now() < fallback_deadline {
         sleep_checked(60, bound_hwnd, stop_flag, kill_switch, telemetry)?;
-        let title_playing = query_window_title(bound_hwnd)
-            .and_then(|t| parse_osu_playing_title(&t))
-            .is_some();
+        let playing = query_window_title(bound_hwnd).and_then(|t| parse_osu_playing_title(&t));
+        if let Some((_, title, version)) = &playing
+            && (!same_map_field(title, &entry.title) || !same_map_field(version, &entry.version))
+        {
+            return Err(format!("Sai beatmap khi bắt đầu: {title} [{version}]"));
+        }
+        let title_playing = playing.is_some();
         if let Some((curr_sig, next_luma)) =
             sample_window_visual_signature(viewport, visual_luma.as_deref())
         {
@@ -324,7 +316,7 @@ pub fn navigate_and_start_beatmap(
                     scene_at_exit: OsuScene::Playing,
                     // Empirically calibrated on osu!lazer: window title switches to
                     // "osu! - Artist - Title [Diff]" ~1.45s before song_ms=0 (vs ~1.10s for visual fade).
-                    fallback_start_song_ms: if title_playing { -1_450 } else { -1_100 },
+                    fallback_start_song_ms: if title_playing { -TITLE_LEAD_IN_MS } else { -1_100 },
                     detail: if title_playing {
                         "detected SongSelect -> Playing transition via osu!lazer window title"
                             .to_owned()
@@ -339,7 +331,7 @@ pub fn navigate_and_start_beatmap(
                 verified_by_tosu: false,
                 matched_md5: entry.md5.clone(),
                 scene_at_exit: OsuScene::Playing,
-                fallback_start_song_ms: -1_450,
+                fallback_start_song_ms: -TITLE_LEAD_IN_MS,
                 detail: "detected SongSelect -> Playing transition via osu!lazer window title"
                     .to_owned(),
             });
@@ -509,6 +501,12 @@ mod tests {
             ..Default::default()
         };
         assert!(telemetry_matches_entry(&tv_snap, &entry));
+        assert!(!telemetry_matches_entry(&OsuLiveTelemetrySnapshot {
+            beatmap_md5: "different-checksum".into(), ..tv_snap.clone()
+        }, &entry));
+        assert!(!telemetry_matches_entry(&OsuLiveTelemetrySnapshot {
+            beatmap_version: "DIMENSIONS".into(), ..tv_snap
+        }, &entry));
 
         let wrong_diff = OsuLiveTelemetrySnapshot {
             source: OsuTelemetrySource::TosuWebsocket,

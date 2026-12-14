@@ -12,7 +12,7 @@ use crate::game_engine::{
     },
     osu_beatmap::{
         HitObject, HitObjectKind, OSU_PLAYFIELD_HEIGHT, OSU_PLAYFIELD_WIDTH, OsuActiveMods,
-        OsuBeatmap, OsuBeatmapSummary, OsuPlayfieldTransform,
+        OsuBeatmap, OsuBeatmapSummary, OsuPlayfieldTransform, SliderPath,
     },
     osu_input::{
         DEFAULT_MAX_FRAME_AGE_MS, DEFAULT_TAP_DURATION_MS, KillSwitch, OsuInputGuard, OsuKey,
@@ -687,6 +687,8 @@ enum CursorSegment {
         start_ms: f64,
         end_ms: f64,
         object: HitObject,
+        path: Option<SliderPath>,
+        timing_offset_ms: i64,
         spinner_rpm: f64,
         aim_jitter_px: f64,
         note_index: usize,
@@ -736,13 +738,22 @@ impl CursorSegment {
             }
             Self::TrackObject {
                 object,
+                path,
+                start_ms,
+                timing_offset_ms,
                 spinner_rpm,
                 aim_jitter_px,
                 note_index,
                 ..
             } => {
-                let clamped_ms = t_ms.max(0.0).round() as u64;
-                let follow = object.position_at_ms(clamped_ms, *spinner_rpm);
+                // Meet a late slider press at its head, then converge to actual slider time.
+                let start = object.time_ms as f64 + *timing_offset_ms as f64;
+                let lag = (*start_ms - start).max(0.0);
+                let recovery = (object.end_time_ms() as f64 + *timing_offset_ms as f64 - start_ms)
+                    .clamp(1.0, 45.0);
+                let correction = lag * (1.0 - (t_ms - start_ms) / recovery).clamp(0.0, 1.0);
+                let clamped_ms = (t_ms - *timing_offset_ms as f64 - correction).max(0.0).round() as u64;
+                let follow = object.position_on_path(clamped_ms, *spinner_rpm, path.as_ref());
                 if *aim_jitter_px > 0.0 {
                     apply_deterministic_jitter(
                         follow,
@@ -832,16 +843,20 @@ impl LiveTimelinePlan {
                     radius_px,
                     matches!(obj.kind, HitObjectKind::Spinner { .. }),
                 );
-                // Keep humanized live timing realistic without wildly sabotaging real gameplay.
-                let clamped_timing = sample.timing_jitter_ms.clamp(-24.0, 24.0);
-                let signed = profile.timing_offset_ms as f64 + clamped_timing;
-                let press = (obj.time_ms as f64 + signed).max(0.0);
-                let max_aim_err = (radius_px * 0.65).max(8.0);
+                // Reserve timing and spatial margin for input latency. Dense streams and
+                // small circles need tighter bounds than isolated, low-OD jumps.
+                let next_gap = prepared.hit_objects.get(idx + 1)
+                    .map_or(400, |next| next.time_ms.saturating_sub(obj.time_ms));
+                let spacing = dt_since_prev_ms.min(next_gap) as f64;
+                let window = prepared.difficulty.hit_window_300_ms();
+                let budget = (window * 0.63).min(spacing * 0.16).min(18.0);
+                let jitter = (sample.timing_jitter_ms * 0.6).clamp(-budget, budget);
+                let press = (obj.time_ms as f64 + profile.timing_offset_ms as f64 + jitter).max(0.0);
+                let distance = sample.aim_dx.hypot(sample.aim_dy);
+                let gain = (radius_px * 0.45 / distance.max(0.001)).min(0.65);
                 let base_target = (
-                    (obj.x + sample.aim_dx.clamp(-max_aim_err, max_aim_err))
-                        .clamp(0.0, OSU_PLAYFIELD_WIDTH),
-                    (obj.y + sample.aim_dy.clamp(-max_aim_err, max_aim_err))
-                        .clamp(0.0, OSU_PLAYFIELD_HEIGHT),
+                    (obj.x + sample.aim_dx * gain).clamp(0.0, OSU_PLAYFIELD_WIDTH),
+                    (obj.y + sample.aim_dy * gain).clamp(0.0, OSU_PLAYFIELD_HEIGHT),
                 );
                 let target =
                     apply_deterministic_jitter(base_target, idx as u64, profile.aim_jitter_px);
@@ -853,6 +868,11 @@ impl LiveTimelinePlan {
                 (press, target, 0.0, 0.0)
             };
 
+            let target = if obj.is_hold() {
+                obj.position_at_ms(obj.time_ms, profile.spinner_rpm)
+            } else {
+                target
+            };
             let end_ms = if obj.is_hold() {
                 (obj.end_time_ms() as f64 + profile.timing_offset_ms as f64).max(press_ms + 24.0)
             } else {
@@ -910,16 +930,25 @@ impl LiveTimelinePlan {
             }
 
             if meta.is_hold {
-                cursor_segments.push(CursorSegment::TrackObject {
+                // Keep the key down through the tail while allowing a short exit into
+                // a close following jump. Never insert overlapping, out-of-order segments.
+                let exit_ms = metas.get(idx + 1).map_or(meta.end_ms, |next| {
+                    let travel = ((next.press_ms - meta.press_ms) * 0.2).clamp(0.0, 22.0);
+                    meta.end_ms.min(next.press_ms - travel).max(meta.press_ms)
+                });
+                let track = CursorSegment::TrackObject {
                     start_ms: meta.press_ms,
-                    end_ms: meta.end_ms,
+                    end_ms: exit_ms,
                     object: obj.clone(),
+                    path: obj.slider_path(),
+                    timing_offset_ms: profile.timing_offset_ms,
                     spinner_rpm: profile.spinner_rpm,
                     aim_jitter_px: profile.aim_jitter_px,
                     note_index: idx,
-                });
-                cursor_time = meta.end_ms;
-                cursor_pos = note_end_position(obj, profile.spinner_rpm);
+                };
+                cursor_time = exit_ms;
+                cursor_pos = track.eval(exit_ms);
+                cursor_segments.push(track);
             } else {
                 // On fast streams (gap <= 105ms), move immediately from press_ms to next note with 0 dwell!
                 // On slower jumps, briefly rest on the hit circle for 6-12ms for crisp hit registration.
@@ -1055,6 +1084,92 @@ impl LiveTimelinePlan {
     }
 }
 
+/// All transitions for the current song instant, shared by the real and mock actuators.
+#[derive(Default)]
+struct LiveDispatch {
+    next: usize,
+    held: [Option<usize>; 2],
+    last_move: Option<((i32, i32), Instant)>,
+    moves: usize,
+    presses: usize,
+    releases: usize,
+}
+
+impl LiveDispatch {
+    fn release<A: OsuActuatorBackend>(&mut self, actuator: &mut A) -> Result<(), String> {
+        actuator.release_all().map_err(|e| format!("key release failed: {e:?}"))?;
+        self.releases += self.held.iter().flatten().count();
+        self.held = [None; 2];
+        self.last_move = None;
+        Ok(())
+    }
+
+    fn tick<A: OsuActuatorBackend>(
+        &mut self,
+        plan: &LiveTimelinePlan,
+        transform: &OsuPlayfieldTransform,
+        actuator: &mut A,
+        song_ms: f64,
+        rejoin: bool,
+    ) -> Result<(), String> {
+        let events = plan.key_events();
+        if rejoin {
+            self.next = events.partition_point(|e| e.at_ms < song_ms - 12.0);
+        }
+        let first = self.next;
+        while self.next < events.len() && events[self.next].at_ms <= song_ms {
+            self.next += 1;
+        }
+        let due = &events[first..self.next];
+        // A seek can cross many taps. Only the newest still-playable head can be hit.
+        let mut press = due.iter().rev().find(|e| e.is_down).copied().filter(|e| {
+            song_ms - e.at_ms <= 32.0
+                && !due.iter().any(|up| !up.is_down && up.note_index == e.note_index)
+        });
+        for ev in due.iter().filter(|e| !e.is_down) {
+            let slot = &mut self.held[ev.key as usize];
+            if *slot == Some(ev.note_index) {
+                actuator.send_key(ev.key, false).map_err(|e| format!("key up failed: {e:?}"))?;
+                *slot = None;
+                self.releases += 1;
+            }
+        }
+
+        // Resume a hold at its current path position instead of replaying its head.
+        let mut aim_ms = press.map_or(song_ms, |e| e.at_ms);
+        if rejoin && press.is_none() {
+            let i = plan.cursor_segments.partition_point(|s| s.start_ms() <= song_ms);
+            if let Some(CursorSegment::TrackObject { note_index, end_ms, .. }) =
+                plan.cursor_segments[..i].last()
+                && *end_ms > song_ms + 12.0
+            {
+                press = events[..self.next].iter().rev()
+                    .find(|e| e.note_index == *note_index)
+                    .filter(|e| e.is_down)
+                    .copied();
+                aim_ms = song_ms;
+            }
+        }
+
+        // Position the cursor BEFORE key-down, even on a late OS wakeup.
+        let (x, y) = plan.cursor_position_at(aim_ms);
+        let pos = transform.osu_to_screen(x, y);
+        if press.is_some() || self.last_move.is_none_or(|(old, at)| {
+            old != pos || at.elapsed() >= Duration::from_millis(8)
+        }) {
+            actuator.move_cursor(pos.0, pos.1).map_err(|e| format!("cursor move failed: {e:?}"))?;
+            self.last_move = Some((pos, Instant::now()));
+            self.moves += 1;
+        }
+        if let Some(ev) = press {
+            actuator.send_key(ev.key, true).map_err(|e| format!("key down failed: {e:?}"))?;
+            self.held[ev.key as usize] = Some(ev.note_index);
+            self.presses += 1;
+        }
+        Ok(())
+    }
+}
+
 /// Real-time Win32 `osu!` playback runner using [`Win32OsuWindowReader`] and [`Win32OsuActuator`].
 /// Thin backward-compatible entry point delegating to [`run_live_playback_closed_loop`].
 pub fn run_live_playback(
@@ -1087,6 +1202,7 @@ pub fn run_live_playback_closed_loop<F>(
 where
     F: FnMut(&GameSummaryEvent),
 {
+    let setup_started = Instant::now();
     if stop_flag.load(Ordering::SeqCst) {
         return Err("live playback aborted: stop flag is set".to_owned());
     }
@@ -1278,10 +1394,8 @@ where
     );
 
     let key_events = plan.key_events();
-    let mut next_key_idx = 0usize;
-    let mut cursor_moves = 0usize;
-    let mut key_presses = 0usize;
-    let mut key_releases = 0usize;
+    let mut dispatch = LiveDispatch::default();
+    let mut rejoin = false;
     let mut aborted_reason: Option<String> = None;
     let mut map_failed = false;
     let mut telemetry_source = if using_tosu_initial {
@@ -1313,11 +1427,13 @@ where
     let loop_started = Instant::now();
     let mut fallback_origin = Instant::now();
     let mut fallback_base_song_ms =
-        cfg.fallback_start_song_ms as f64 + calibration.audio_offset_ms as f64;
+        cfg.fallback_start_song_ms as f64 - calibration.audio_offset_ms as f64;
+    if cfg.fallback_start_song_ms != 0 && effective_start_delay_ms == 0 {
+        // The fallback timestamp was sampled before building the timeline.
+        fallback_base_song_ms += setup_started.elapsed().as_secs_f64() * 1000.0 * speed_mult;
+    }
     let mut prev_song_ms: Option<f64> = None;
     let mut saw_playing_in_tosu = false;
-    let mut last_screen_pos: Option<(i32, i32)> = None;
-    let mut last_move_at = Instant::now();
     let mut last_viewport_poll = Instant::now();
     let mut last_telemetry_summary_at = Instant::now();
     let mut last_song_ms_u64 = 0u64;
@@ -1327,10 +1443,7 @@ where
         && let Some(now_song_ms) = telemetry
             .and_then(|t| t.projected_audio_time_ms(speed_mult, calibration.audio_offset_ms))
     {
-        while next_key_idx < key_events.len() && key_events[next_key_idx].at_ms < now_song_ms - 80.0
-        {
-            next_key_idx += 1;
-        }
+        rejoin = true;
         fallback_origin = Instant::now();
         fallback_base_song_ms = now_song_ms;
         prev_song_ms = Some(now_song_ms);
@@ -1368,7 +1481,7 @@ where
         // Pull live telemetry if connected.
         let mut tosu_song_ms: Option<f64> = None;
         if let Some(telem) = telemetry {
-            let (snap, _) = telem.snapshot();
+            let (snap, received_at) = telem.snapshot();
             if snap.connected && snap.bancho_logged_in {
                 aborted_reason = Some("bancho_online_account_detected".to_owned());
                 break;
@@ -1379,7 +1492,17 @@ where
                     saw_playing_in_tosu = true;
                 }
                 if snap.paused {
-                    let _ = actuator.release_all();
+                    if received_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
+                        aborted_reason = Some("stale_paused_clock".to_owned());
+                        break;
+                    }
+                    if !rejoin && let Err(reason) = dispatch.release(&mut actuator) {
+                        aborted_reason = Some(reason);
+                        break;
+                    }
+                    fallback_origin = Instant::now();
+                    fallback_base_song_ms = snap.audio_time_ms as f64 - calibration.audio_offset_ms as f64;
+                    rejoin = true;
                     std::thread::sleep(Duration::from_millis(16));
                     continue;
                 }
@@ -1481,11 +1604,20 @@ where
             } else if snap.source == OsuTelemetrySource::VisualFallback
                 && snap.connected
                 && loop_started.elapsed() >= Duration::from_millis(3_500)
-                && matches!(snap.scene, OsuScene::Results | OsuScene::SongSelect | OsuScene::Menu)
+                && matches!(snap.scene, OsuScene::Results | OsuScene::SongSelect | OsuScene::Menu | OsuScene::Fail)
             {
                 telemetry_source = OsuTelemetrySource::VisualFallback;
-                if snap.scene == OsuScene::Results {
-                    break;
+                match snap.scene {
+                    OsuScene::Results => break,
+                    OsuScene::Fail => {
+                        map_failed = true;
+                        break;
+                    }
+                    _ if snap.beatmap_title.is_empty() => {
+                        aborted_reason = Some("exited_to_menu_or_song_select".to_owned());
+                        break;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1499,58 +1631,25 @@ where
             fallback_base_song_ms + (fallback_origin.elapsed().as_secs_f64() * 1000.0) * speed_mult
         };
 
-        // Detect Quick Retry (audio clock jumped backward by > 350ms).
-        if let Some(prev) = prev_song_ms
-            && song_ms + 350.0 < prev
-        {
-            let _ = actuator.release_all();
-            next_key_idx = key_events.partition_point(|e| e.at_ms < song_ms - 10.0);
+        // Release held keys and reposition on retries and forward seeks.
+        if prev_song_ms.is_some_and(|prev| prev - song_ms > 350.0 || song_ms - prev > 100.0) {
+            if let Err(reason) = dispatch.release(&mut actuator) {
+                aborted_reason = Some(reason);
+                break;
+            }
+            rejoin = true;
         }
         prev_song_ms = Some(song_ms);
         last_song_ms_u64 = song_ms.max(0.0).round() as u64;
 
-        // 1. Dispatch all due key events (Z/X press or release) independently from cursor tracking.
-        while next_key_idx < key_events.len() && key_events[next_key_idx].at_ms <= song_ms {
-            let ev = key_events[next_key_idx];
-            next_key_idx += 1;
-            // Skip stale key-down events if clock jumped forward > 180ms (e.g. seek/resume),
-            // while always honoring key-up releases so keys never stick.
-            if ev.is_down && song_ms - ev.at_ms > 180.0 {
-                continue;
-            }
-            if let Err(err) = actuator.send_key(ev.key, ev.is_down) {
-                aborted_reason = Some(format!("win32 key event failed: {err}"));
-                break;
-            }
-            if ev.is_down {
-                key_presses += 1;
-            } else {
-                key_releases += 1;
-            }
-        }
-        if aborted_reason.is_some() {
+        if let Err(reason) = dispatch.tick(&plan, &transform, &mut actuator, song_ms, rejoin) {
+            aborted_reason = Some(reason);
             break;
         }
+        rejoin = false;
 
-        // 2. Continuously update cursor position along smooth trajectory (500 Hz).
-        let (ox, oy) = plan.cursor_position_at(song_ms);
-        let (sx, sy) = transform.osu_to_screen(ox, oy);
-        let should_send_move = match last_screen_pos {
-            None => true,
-            Some((px, py)) => px != sx || py != sy || last_move_at.elapsed() >= Duration::from_millis(8),
-        };
-        if should_send_move {
-            if let Err(err) = actuator.move_cursor(sx, sy) {
-                aborted_reason = Some(format!("win32 move_cursor failed: {err}"));
-                break;
-            }
-            last_screen_pos = Some((sx, sy));
-            last_move_at = Instant::now();
-            cursor_moves += 1;
-        }
-
-        // 3. Exit once all scheduled events and beatmap duration have completed.
-        if next_key_idx >= key_events.len() && song_ms >= plan.end_song_ms() {
+        // Exit once all scheduled events and beatmap duration have completed.
+        if dispatch.next >= key_events.len() && song_ms >= plan.end_song_ms() {
             // If `tosu` is live, wait briefly up to 2.5s for osu!lazer Results screen to register final score.
             if telemetry_source == OsuTelemetrySource::TosuWebsocket
                 && song_ms < plan.end_song_ms() + 2_500.0
@@ -1561,19 +1660,18 @@ where
             break;
         }
 
-        // 4. Hybrid sleep + sub-ms spin-wait to the earlier of next key event or 2ms cursor tick.
+        // Hybrid sleep + sub-ms spin-wait to the earlier of next key event or 2ms cursor tick.
         let wait_to_key_ms = key_events
-            .get(next_key_idx)
+            .get(dispatch.next)
             .map(|e| ((e.at_ms - song_ms) / speed_mult).max(0.0))
             .unwrap_or(2.0);
         let target_wait_ms = wait_to_key_ms.min(TICK_PERIOD.as_secs_f64() * 1000.0);
         let wake_at = Instant::now() + Duration::from_secs_f64((target_wait_ms / 1000.0).max(0.0));
 
-        if target_wait_ms > 2.5 {
-            let sleep_ms = ((target_wait_ms - 2.0) as u64).min(6);
-            if sleep_ms > 0 {
-                std::thread::sleep(Duration::from_millis(sleep_ms));
-            }
+        // A 2 ms tick can never reach a 2.5 ms sleep threshold. Yield the first
+        // millisecond and reserve the final fraction for precise key timing.
+        if target_wait_ms >= 1.8 {
+            std::thread::sleep(Duration::from_millis(1));
         }
         while Instant::now() < wake_at {
             std::hint::spin_loop();
@@ -1581,7 +1679,7 @@ where
     }
 
     // Unconditionally release all held Z/X keys and disarm guard before returning.
-    let release_ok = actuator.release_all().is_ok();
+    let release_ok = dispatch.release(&mut actuator).is_ok();
     guard.disarm();
 
     let completed = aborted_reason.is_none() && !map_failed;
@@ -1682,9 +1780,9 @@ where
         final_combo,
         score,
         accuracy_pct,
-        cursor_moves,
-        key_presses,
-        key_releases,
+        cursor_moves: dispatch.moves,
+        key_presses: dispatch.presses,
+        key_releases: dispatch.releases,
         simulated_duration_ms: last_song_ms_u64,
         safety_audit: OsuSafetyAudit {
             disarmed_by_default,
@@ -2182,6 +2280,132 @@ fn compute_accuracy_pct(h300: u32, h100: u32, h50: u32, misses: u32) -> f32 {
 mod tests {
     use super::*;
     use crate::game_engine::osu_beatmap::SAMPLE_DEMO_OSU_V14;
+
+    #[test]
+    fn live_tick_moves_before_press_and_drops_expired_taps_on_late_wakeup() {
+        let map = OsuBeatmap::parse(SAMPLE_DEMO_OSU_V14).unwrap();
+        let plan = LiveTimelinePlan::build(&map, &OsuAimProfile::default(), OsuActiveMods::default());
+        let transform = OsuPlayfieldTransform::from_viewport((0, 0, 1920, 1080)).unwrap();
+        let mut sink = MockOsuActuator::new();
+        let mut input = LiveDispatch::default();
+        input.tick(&plan, &transform, &mut sink, 511.0, false).unwrap();
+        let (x, y) = transform.osu_to_screen(120.0, 120.0);
+        assert_eq!(sink.events, [
+            RecordedActuatorEvent::MoveCursor { x, y },
+            RecordedActuatorEvent::Key { key: OsuKey::Z, down: true },
+        ]);
+        // Skip an entire note and arrive late for the third. No burst of stale taps.
+        input.tick(&plan, &transform, &mut sink, 1175.0, false).unwrap();
+        assert_eq!(sink.cursor, transform.osu_to_screen(320.0, 160.0));
+        assert_eq!((input.presses, input.releases), (2, 1));
+        assert!(sink.pressed_z && !sink.pressed_x);
+        input.release(&mut sink).unwrap();
+        assert_eq!(input.releases, 2);
+        assert!(!sink.pressed_z && !sink.pressed_x);
+    }
+
+    #[test]
+    fn live_rejoin_recovers_slider_and_spinner_without_replaying_old_notes() {
+        let map = OsuBeatmap::parse(SAMPLE_DEMO_OSU_V14).unwrap();
+        let plan = LiveTimelinePlan::build(&map, &OsuAimProfile::default(), OsuActiveMods::default());
+        let transform = OsuPlayfieldTransform::from_viewport((0, 0, 1280, 720)).unwrap();
+        let mut sink = MockOsuActuator::new();
+        let mut input = LiveDispatch::default();
+        for time in [2800.0, 2950.0, 5710.0, 2830.0] {
+            input.tick(&plan, &transform, &mut sink, time, true).unwrap();
+            let (x, y) = plan.cursor_position_at(time);
+            assert_eq!(sink.cursor, transform.osu_to_screen(x, y));
+            assert_ne!(sink.pressed_z, sink.pressed_x);
+            input.release(&mut sink).unwrap();
+        }
+        input.tick(&plan, &transform, &mut sink, 6350.0, true).unwrap();
+        assert_eq!((input.presses, input.releases), (4, 4));
+        assert_eq!(sink.key_press_count(), 4);
+    }
+
+    #[test]
+    fn cached_tracks_follow_offset_and_repeats_including_hard_rock() {
+        let map = OsuBeatmap::parse(SAMPLE_DEMO_OSU_V14).unwrap();
+        let mods = OsuActiveMods::from_acronym_str("HR");
+        let prepared = map.prepared_for_play(mods);
+        for offset in [-65, 85] {
+            let profile = OsuAimProfile { timing_offset_ms: offset, ..Default::default() };
+            let plan = LiveTimelinePlan::build(&map, &profile, mods);
+            for obj in prepared.hit_objects.iter().filter(|o| o.is_hold()) {
+                for ms in (obj.time_ms..=obj.end_time_ms()).step_by(7) {
+                    let expected = obj.position_at_ms(ms, profile.spinner_rpm);
+                    let actual = plan.cursor_position_at(ms as f64 + offset as f64);
+                    assert!((actual.0 - expected.0).hypot(actual.1 - expected.1) < 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_streams_survive_irregular_ticks_without_losing_taps_or_sticking_keys() {
+        let mut map = build_7_star_jump_map(6.0, 1000);
+        for (i, obj) in map.hit_objects.iter_mut().enumerate() {
+            obj.time_ms = 500 + i as u64 * 55;
+        }
+        let mut profile = OsuAimProfile::default();
+        profile.skill.humanize = true;
+        profile.skill.seed = 20261214;
+        let transform = OsuPlayfieldTransform::from_viewport((160, 90, 1280, 720)).unwrap();
+        for mods in [
+            OsuActiveMods::default(),
+            OsuActiveMods::from_bitmask(16 | 64), // Hard Rock + Double Time
+        ] {
+            let plan = LiveTimelinePlan::build(&map, &profile, mods);
+            let prepared = map.prepared_for_play(mods);
+            let mut sink = MockOsuActuator::new();
+            let mut dispatch = LiveDispatch::default();
+            let mut time = 0.0;
+            let mut ticks = 0;
+            while time <= plan.end_song_ms() {
+                let before = dispatch.presses;
+                dispatch.tick(&plan, &transform, &mut sink, time, false).unwrap();
+                if before != dispatch.presses {
+                    let obj = &prepared.hit_objects[before];
+                    let (x, y) = transform.osu_to_screen(obj.x, obj.y);
+                    let delta = (sink.cursor.0 - x) as f64;
+                    let distance = delta.hypot((sink.cursor.1 - y) as f64);
+                    assert!(distance < prepared.difficulty.circle_radius_osu_px() * transform.scale);
+                    assert!((time - obj.time_ms as f64).abs() <= prepared.difficulty.hit_window_300_ms());
+                }
+                ticks += 1;
+                let elapsed = if ticks % 37 == 0 { 6.0 } else { 2.0 };
+                time += elapsed * mods.speed_multiplier();
+            }
+            assert_eq!(dispatch.presses, 1000);
+            assert_eq!(dispatch.releases, 1000);
+            assert!(!sink.pressed_z && !sink.pressed_x);
+        }
+    }
+
+    #[test]
+    fn tight_streams_respect_circle_radius_and_keep_timing_variation() {
+        let mut map = build_7_star_jump_map(6.0, 100);
+        map.difficulty.circle_size = 7.0;
+        map.difficulty.overall_difficulty = 10.0;
+        for (i, obj) in map.hit_objects.iter_mut().enumerate() {
+            obj.time_ms = 500 + i as u64 * 55;
+        }
+        let mut profile = OsuAimProfile::default();
+        profile.skill.humanize = true;
+        let plan = LiveTimelinePlan::build(&map, &profile, OsuActiveMods::default());
+        // The repeated jump pattern is stacked. Judge against the rendered positions.
+        let prepared = map.prepared_for_play(OsuActiveMods::default());
+        let mut varied = false;
+        for e in plan.key_events().iter().filter(|e| e.is_down) {
+            let obj = &prepared.hit_objects[e.note_index];
+            let (x, y) = plan.cursor_position_at(e.at_ms);
+            assert!((obj.x - x).hypot(obj.y - y) < map.difficulty.circle_radius_osu_px() * 0.5);
+            let error = (e.at_ms - obj.time_ms as f64).abs();
+            varied |= error > 0.5;
+            assert!(error < 9.0);
+        }
+        assert!(varied);
+    }
 
     fn build_7_star_jump_map(hp: f64, notes: u64) -> OsuBeatmap {
         let mut raw = format!(

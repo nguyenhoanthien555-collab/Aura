@@ -366,43 +366,22 @@ impl OsuLibraryIndex {
         {
             return Some(found);
         }
-        let want_title = title.map(fold_for_search).unwrap_or_default();
-        let want_ver = version.map(fold_for_search).unwrap_or_default();
-        let want_artist = artist.map(fold_for_search).unwrap_or_default();
-        if want_title.is_empty() {
+        // A search result is not a playback identity. Older caches can lack MD5,
+        // so require a unique exact metadata match and verify its file on load.
+        let title = title?.trim();
+        if title.is_empty() {
             return None;
         }
-        let mut best: Option<(i32, &OsuCatalogEntry)> = None;
-        for entry in &self.entries {
-            if entry.source != OsuCatalogSource::LocalFile {
-                continue;
-            }
-            let e_title = fold_for_search(&entry.title);
-            if e_title != want_title && !e_title.contains(&want_title) {
-                continue;
-            }
-            let mut score = if e_title == want_title { 100 } else { 50 };
-            let e_ver = fold_for_search(&entry.version);
-            if !want_ver.is_empty() {
-                if e_ver == want_ver {
-                    score += 80;
-                } else if e_ver.contains(&want_ver) || want_ver.contains(&e_ver) {
-                    score += 35;
-                } else {
-                    score -= 40;
-                }
-            }
-            if !want_artist.is_empty() {
-                let e_artist = fold_for_search(&entry.artist);
-                if e_artist == want_artist || e_artist.contains(&want_artist) {
-                    score += 25;
-                }
-            }
-            if best.is_none_or(|(bs, _)| score > bs) {
-                best = Some((score, entry));
-            }
-        }
-        best.and_then(|(s, e)| (s >= 80).then_some(e))
+        let mut matches = self.entries.iter().filter(|entry| {
+            entry.source == OsuCatalogSource::LocalFile
+                && same_map_field(title, &entry.title)
+                && version.is_none_or(|v| v.trim().is_empty() || same_map_field(v, &entry.version))
+                && artist.is_none_or(|a| a.trim().is_empty() || same_map_field(a, &entry.artist))
+                && !matches!((md5, entry.md5.as_deref()), (Some(a), Some(b))
+                    if !a.trim().is_empty() && !a.trim().eq_ignore_ascii_case(b))
+        });
+        let candidate = matches.next()?;
+        matches.next().is_none().then_some(candidate)
     }
 
     pub fn insert_entry(&mut self, entry: OsuCatalogEntry) -> bool {
@@ -447,6 +426,12 @@ impl OsuLibraryIndex {
         if !dir.is_dir() || max_files == 0 {
             return 0;
         }
+        // Re-scanning an older library also upgrades its missing checksums. A
+        // duplicate path would otherwise be discarded by insert_entry forever.
+        let mut missing_hashes: HashMap<String, usize> = self.entries.iter().enumerate()
+            .filter(|(_, e)| e.source == OsuCatalogSource::LocalFile && e.md5.is_none())
+            .filter_map(|(idx, e)| e.path.clone().map(|p| (p, idx)))
+            .collect();
         let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
         let mut inspected = 0usize;
         let mut added = 0usize;
@@ -502,6 +487,11 @@ impl OsuLibraryIndex {
                     .unwrap_or(path)
                     .to_string_lossy()
                     .replace('\\', "/");
+                if let Some(idx) = missing_hashes.remove(&clean_path) {
+                    self.entries[idx].md5 = Some(md5.clone());
+                    self.by_md5.insert(md5, idx);
+                    continue;
+                }
                 let id = format!("local:{:016x}", stable_fnv1a64(&clean_path));
                 let summary = parsed.summary();
                 let mut tags = vec!["local".to_owned()];
@@ -796,6 +786,11 @@ fn looks_like_osu_beatmap(path: &Path) -> bool {
     let text = String::from_utf8_lossy(&header[..n]);
     text.trim_start_matches('\u{feff}')
         .starts_with("osu file format v")
+}
+
+pub(crate) fn same_map_field(a: &str, b: &str) -> bool {
+    let folded = fold_for_search(a);
+    a.trim().eq_ignore_ascii_case(b.trim()) || (!folded.is_empty() && folded == fold_for_search(b))
 }
 
 pub fn fold_for_search(input: &str) -> String {
@@ -1099,6 +1094,24 @@ mod tests {
             .resolve_live_beatmap(None, Some("Harumachi Clover"), Some("Fiery's Extreme"), None)
             .expect("resolve by title+version");
         assert_eq!(resolved_tv.id, resolved_md5.id);
+        assert!(lib.resolve_live_beatmap(None, Some("Harumachi Clover"), Some("Hard"),
+            Some("Will Stetson")).is_none());
+        assert!(lib.resolve_live_beatmap(Some("different"), Some("Harumachi Clover"),
+            Some("Fiery's Extreme"), None).is_none());
+        let mut legacy = resolved_tv.clone();
+        legacy.md5 = None;
+        let mut old_lib = OsuLibraryIndex::new_with_builtins();
+        old_lib.load_cached_entries(vec![legacy]);
+        assert_eq!(old_lib.scan_directory(&dir, 10), 0);
+        assert_eq!(old_lib.get_by_md5(&expected_md5).unwrap().id, resolved_tv.id);
+
+        let mut other = resolved_tv.clone();
+        other.version = "Hard".into();
+        other.id = "second".into();
+        other.path = None;
+        other.md5 = None;
+        assert!(lib.insert_entry(other));
+        assert!(lib.resolve_live_beatmap(None, Some("Harumachi Clover"), None, None).is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

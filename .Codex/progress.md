@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-14 22:51 — osu!lazer offline timing and aim
+
+- Switched to verified map identity, timestamped manual starts, cached slider paths, timing and aim bounds based on actual difficulty and spacing, and cursor placement before key down. Rejoin restores held paths and skips expired notes. Studio labels simulated and unavailable results separately.
+- Replayed the first 50 local maps estimated at 7–8 stars with humanization, seed 20261214 and no mods. For 41,521 circles and slider heads, mean absolute scheduled error changed from 11.144 to 6.628 ms, outside radius from 63 to 0 and outside the model's 300 window from 1,738 to 0. This measures planned values only. Mock dispatch passed 1,000 fast taps each in normal and HR+DT under irregular tick intervals.
+- Scanned an isolated cache copy, independently verified 3,329 local file hashes and backed up the original before refreshing generated cache metadata. Preserved 3,042 records including one missing file and added 288. No game files or settings changed.
+- Passed world library 57, osu transport 3 unit + 6 integration, Python input 190, Vitest 49 and optional replay. Production Studio and offline release transport built. Headless Chrome checked visual and tosu result views using mocked telemetry. Actual offline play remains unmeasured.
+
+
 ## 2026-12-14 22:19 — VTuber Studio and output stages
 
 - Added a six-button cue pad, independent eyelid hysteresis, Vietnamese vowel estimates, interpolated RMS playback, mood reactions with a six-second cooldown and manual/webcam priority. Shared VRM pose control and framing across preview and stage.

@@ -78,6 +78,10 @@ function formatStarRating(starRating?: number | null): string | null {
   return `${starRating.toFixed(2)}★`;
 }
 
+function hasScore(report: OsuSimulationReport): boolean {
+  return report.safety_audit.zero_real_os_input || report.telemetry_source === 'tosu_websocket';
+}
+
 function outcomeBadge(
   outcome?: OsuPlayOutcomeKind,
   completed?: boolean,
@@ -809,7 +813,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
       if (res.async_job) {
         setNotice({
           ok: true,
-          text: 'Yuna đã chuyển sang osu!lazer, tự tìm bài và bắt đầu đánh Live! (Nhấn F9 để nghỉ game, Ctrl+Shift+Y dừng khẩn).',
+          text: 'Yuna đang chuẩn bị vào bài trong osu!lazer. (Nhấn F9 để nghỉ game, Ctrl+Shift+Y dừng khẩn).',
         });
         await refreshAll();
         return;
@@ -817,16 +821,20 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
       if (res.report && res.played_entry) {
         setReport(res.report);
         const badge = outcomeBadge(res.report.outcome, res.report.completed);
-        const modeText = effectiveMode === 'live' ? 'Live osu!lazer' : 'Headless · 0 Input OS';
-        setNotice({
-          ok: res.report.completed && res.report.outcome !== 'failed',
-          text:
-            res.report.outcome === 'failed'
-              ? `Yuna bị FAIL "${res.played_entry.title}" (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
-              : res.report.completed
-                ? `Yuna chơi xong "${res.played_entry.title}" [${badge.text}] (${res.report.accuracy_pct.toFixed(1)}% · ${res.report.max_combo}x combo · ${modeText})`
-                : `Guard đã ngắt an toàn khi chơi "${res.played_entry.title}": ${res.report.aborted_reason ?? 'stopped'}`,
-        });
+        const { report: result, played_entry: song } = res;
+        const modeText = effectiveMode === 'live' ? 'Live osu!lazer' : 'Mô phỏng';
+        const stats = hasScore(result)
+          ? `${result.accuracy_pct.toFixed(1)}% · ${result.max_combo}x combo · ${modeText}`
+          : 'Không có dữ liệu điểm từ tosu';
+        let text = `Đã ngắt khi chơi "${song.title}" · ${result.aborted_reason ?? 'stopped'}`;
+        if (result.outcome === 'failed') {
+          text = `Yuna bị FAIL "${song.title}" (${stats})`;
+        } else if (result.completed) {
+          text = hasScore(result)
+            ? `Yuna chơi xong "${song.title}" [${badge.text}] (${stats})`
+            : `Yuna đã chạy hết lịch nốt của "${song.title}". ${stats}.`;
+        }
+        setNotice({ ok: result.completed && result.outcome !== 'failed', text });
       }
       await refreshAll();
     } catch (err) {
@@ -1660,7 +1668,9 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
             {report ? (
               <>
                 {(() => {
-                  const outcome = outcomeBadge(report.outcome, report.completed);
+                  const outcome = report.completed && !hasScore(report)
+                    ? { text: 'Đã chạy hết lịch nốt', tone: 'sky' }
+                    : outcomeBadge(report.outcome, report.completed);
                   const reportStar = formatStarRating(
                     report.star_rating ?? report.beatmap.star_rating,
                   );
@@ -1698,7 +1708,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                         )}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        {minHpText && (
+                        {hasScore(report) && minHpText && (
                           <span
                             className={`tag ${
                               (report.min_hp_pct ?? 100) < 20 ? 'sakura' : 'mint'
@@ -1707,7 +1717,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                             Min HP: {minHpText}
                           </span>
                         )}
-                        {finalHpText && (
+                        {hasScore(report) && finalHpText && (
                           <span className="tag sky">Final HP: {finalHpText}</span>
                         )}
                       </div>
@@ -1715,26 +1725,33 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   );
                 })()}
 
+                {report.aborted_reason && <div role="status">{report.aborted_reason}</div>}
                 <div className="telemetry-kv">
-                  <div className="kv-cell">
-                    <span className="flag-label">Accuracy / Trạng thái</span>
-                    <span className="flag-val">
-                      {report.accuracy_pct.toFixed(1)}% ·{' '}
-                      {outcomeBadge(report.outcome, report.completed).text}
-                    </span>
-                  </div>
-                  <div className="kv-cell">
-                    <span className="flag-label">Max Combo / Score</span>
-                    <span className="flag-val">
-                      {report.max_combo}x · {report.score.toLocaleString()}
-                    </span>
-                  </div>
-                  <div className="kv-cell">
-                    <span className="flag-label">Judgements (300/100/50/X)</span>
-                    <span className="flag-val">
-                      {report.hits_300} / {report.hits_100} / {report.hits_50} / {report.misses}
-                    </span>
-                  </div>
+                  {hasScore(report) ? (
+                    <>
+                      <div className="kv-cell">
+                        <span className="flag-label">Accuracy / Trạng thái</span>
+                        <span className="flag-val">
+                          {report.accuracy_pct.toFixed(1)}% ·{' '}
+                          {outcomeBadge(report.outcome, report.completed).text}
+                        </span>
+                      </div>
+                      <div className="kv-cell">
+                        <span className="flag-label">Max Combo / Score</span>
+                        <span className="flag-val">
+                          {report.max_combo}x · {report.score.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="kv-cell">
+                        <span className="flag-label">Judgements (300/100/50/X)</span>
+                        <span className="flag-val">
+                          {report.hits_300} / {report.hits_100} / {report.hits_50} / {report.misses}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="kv-cell">Không có dữ liệu điểm từ tosu.</div>
+                  )}
                   <div className="kv-cell">
                     <span className="flag-label">Cursor / Phím Z-X</span>
                     <span className="flag-val">
@@ -1745,7 +1762,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
 
                 <div className="thought-tags">
                   <span className={`tag ${report.safety_audit.zero_real_os_input ? 'mint' : 'amber'}`}>
-                    Zero OS Input: {report.safety_audit.zero_real_os_input ? 'OK' : 'FAIL'}
+                    {report.safety_audit.zero_real_os_input ? 'Mô phỏng' : 'Điều khiển trực tiếp'}
                   </span>
                   <span className={`tag ${report.safety_audit.cursor_within_viewport ? 'mint' : 'amber'}`}>
                     Viewport Clamped: {report.safety_audit.cursor_within_viewport ? 'OK' : 'FAIL'}
@@ -1805,7 +1822,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <span className={`tag ${preflight?.tosu_connected ? 'mint' : 'sky'}`}>
-              Sync: {preflight?.tosu_connected ? 'tosu ±2ms' : 'Visual Fallback'}
+              Sync: {preflight?.tosu_connected ? 'tosu · đồng hồ nhạc' : 'Ước lượng theo cửa sổ'}
             </span>
             <span className={`tag ${preflight?.raw_input_enabled ? 'amber' : 'mint'}`}>
               RawInput: {preflight?.raw_input_enabled === true ? 'BẬT (Nên tắt)' : preflight?.raw_input_enabled === false ? 'TẮT (Chuẩn)' : 'Chưa rõ'}
@@ -1816,6 +1833,10 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           </div>
         </div>
         <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="field-note">
+            Audio Offset dương để bấm muộn hơn, âm để bấm sớm hơn. Thử chỉnh từng 5 ms.{' '}
+            {preflight && !preflight.tosu_connected && 'Khi tự chọn bài, bật Yuna trước khi vào bài và đừng bỏ qua đoạn mở đầu.'}
+          </div>
           <div className="calib-grid">
             <label className="go-live-field">
               <span>Audio Offset (ms)</span>

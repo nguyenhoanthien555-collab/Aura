@@ -221,6 +221,23 @@ impl HitObject {
     /// Computes deterministic cursor position in osu! coordinates `(0..512, 0..384)`
     /// at virtual clock `clock_ms`.
     pub fn position_at_ms(&self, clock_ms: u64, spinner_rpm: f64) -> (f64, f64) {
+        self.position_on_path(clock_ms, spinner_rpm, self.slider_path().as_ref())
+    }
+
+    pub(crate) fn slider_path(&self) -> Option<SliderPath> {
+        let HitObjectKind::Slider { curve_kind, control_points, pixel_length, .. } = &self.kind else {
+            return None;
+        };
+        let points = build_slider_polyline((self.x, self.y), *curve_kind, control_points, *pixel_length);
+        Some(SliderPath::new(points))
+    }
+
+    pub(crate) fn position_on_path(
+        &self,
+        clock_ms: u64,
+        spinner_rpm: f64,
+        path: Option<&SliderPath>,
+    ) -> (f64, f64) {
         match &self.kind {
             HitObjectKind::Circle => (self.x, self.y),
             HitObjectKind::Spinner { end_time_ms } => {
@@ -235,13 +252,7 @@ impl HitObject {
                         .clamp(0.0, OSU_PLAYFIELD_HEIGHT),
                 )
             }
-            HitObjectKind::Slider {
-                curve_kind,
-                control_points,
-                slides,
-                pixel_length,
-                end_time_ms,
-            } => {
+            HitObjectKind::Slider { slides, end_time_ms, .. } => {
                 let dur = end_time_ms.saturating_sub(self.time_ms);
                 if dur == 0 || clock_ms <= self.time_ms {
                     return (self.x, self.y);
@@ -261,13 +272,7 @@ impl HitObject {
                         1.0 - frac
                     }
                 };
-                let polyline = build_slider_polyline(
-                    (self.x, self.y),
-                    *curve_kind,
-                    control_points,
-                    *pixel_length,
-                );
-                let (px, py) = sample_polyline_at_fraction(&polyline, path_progress);
+                let (px, py) = path.map_or((self.x, self.y), |path| path.sample(path_progress));
                 (
                     px.clamp(0.0, OSU_PLAYFIELD_WIDTH),
                     py.clamp(0.0, OSU_PLAYFIELD_HEIGHT),
@@ -1081,39 +1086,36 @@ fn truncate_polyline_to_length(pts: &[(f64, f64)], max_len: f64) -> Vec<(f64, f6
     out
 }
 
-fn sample_polyline_at_fraction(pts: &[(f64, f64)], frac: f64) -> (f64, f64) {
-    if pts.is_empty() {
-        return OSU_SPINNER_CENTER;
-    }
-    if pts.len() == 1 {
-        return pts[0];
-    }
-    let frac = frac.clamp(0.0, 1.0);
-    let mut total_len = 0.0f64;
-    for pair in pts.windows(2) {
-        let dx = pair[1].0 - pair[0].0;
-        let dy = pair[1].1 - pair[0].1;
-        total_len += (dx * dx + dy * dy).sqrt();
-    }
-    if total_len <= f64::EPSILON {
-        return pts[0];
-    }
-    let target = total_len * frac;
-    let mut accum = 0.0f64;
-    for pair in pts.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
-        let seg = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        if seg <= f64::EPSILON {
-            continue;
+/// Arc-length table prepared once per live slider, never rebuilt on the 2 ms input tick.
+#[derive(Clone, Debug)]
+pub(crate) struct SliderPath {
+    points: Vec<(f64, f64)>,
+    lengths: Vec<f64>,
+}
+
+impl SliderPath {
+    fn new(points: Vec<(f64, f64)>) -> Self {
+        let mut lengths = Vec::with_capacity(points.len());
+        let mut total = 0.0;
+        lengths.push(total);
+        for pair in points.windows(2) {
+            total += (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1);
+            lengths.push(total);
         }
-        if accum + seg >= target {
-            let local = ((target - accum) / seg).clamp(0.0, 1.0);
-            return (a.0 + (b.0 - a.0) * local, a.1 + (b.1 - a.1) * local);
-        }
-        accum += seg;
+        Self { points, lengths }
     }
-    *pts.last().unwrap_or(&pts[0])
+
+    fn sample(&self, fraction: f64) -> (f64, f64) {
+        let target = self.lengths.last().copied().unwrap_or_default() * fraction.clamp(0.0, 1.0);
+        let i = self.lengths.partition_point(|&len| len < target);
+        if i == 0 || i >= self.points.len() {
+            return self.points.first().copied().unwrap_or(OSU_SPINNER_CENTER);
+        }
+        let a = self.points[i - 1];
+        let b = self.points[i];
+        let t = (target - self.lengths[i - 1]) / (self.lengths[i] - self.lengths[i - 1]);
+        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+    }
 }
 
 /// Built-in osu! v14 calibration beatmap used for zero-dependency headless playtests.

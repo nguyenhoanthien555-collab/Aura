@@ -541,7 +541,11 @@ export function StudioMindView({
                 : 'Bấm 1 Nút Để Yuna Lên Sóng Chơi osu!lazer'}
             </h2>
             <p className="go-live-sub">
-              Tự động mở osu!lazer (Guest/Offline), đồng bộ nhạc {hasRealTosu ? 'tosu ±2ms' : 'Visual Fallback'}, bật Stage trong suốt, giọng nói TTS &amp; đọc chat TikTok. Nhấn <strong>F9</strong> bất cứ lúc nào để nghỉ game, <strong>Ctrl+Shift+Y</strong> để dừng khẩn.
+              Tự động mở osu!lazer (Guest/Offline), bật Stage, giọng nói TTS và đọc chat TikTok.{' '}
+              {hasRealTosu
+                ? 'Yuna canh nhịp theo đồng hồ nhạc của tosu.'
+                : 'Khi tự chọn bài, hãy bật Yuna trước khi vào bài và giữ nguyên đoạn mở đầu. Cần tosu để tiếp quản giữa bài.'}{' '}
+              Nhấn <strong>F9</strong> bất cứ lúc nào để nghỉ game, <strong>Ctrl+Shift+Y</strong> để dừng khẩn.
             </p>
           </div>
 
@@ -639,7 +643,7 @@ export function StudioMindView({
             osu!lazer: {preflight?.osu_running ? 'Đang mở' : preflight?.osu_installed || osuStatus?.osu_install_detected ? 'Sẵn sàng tự mở' : 'Chưa thấy'}
           </span>
           <span className={`tag ${hasRealTosu ? 'mint' : 'sky'}`}>
-            Sync: {hasRealTosu ? 'tosu ±2ms' : 'Visual Fallback'}
+            Sync: {hasRealTosu ? 'tosu · đồng hồ nhạc' : 'Ước lượng theo cửa sổ'}
           </span>
           <span className={`tag ${stageStatus?.running ? 'mint' : ''}`}>
             Stage: {stageStatus?.running ? 'Đang mở' : 'Tự mở khi Live'}

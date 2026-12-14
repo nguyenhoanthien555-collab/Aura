@@ -1,5 +1,10 @@
 # Architectural decisions
 
+## 2026-12-14 22:51 — osu! takeover and clock selection
+
+Prefer the tosu audio timestamp only during gameplay. For automatic takeover without a clock, require a freshly observed transition from idle to a playable window title and reuse the 1,450 ms lead-in estimate. The window title alone cannot locate a player mid-song. A positive Audio Offset delays input on both clocks. Plan slider arc lengths once per live segment, then dispatch cursor and key events through the same actuator interface for real playback and deterministic tests. Report unavailable game scores separately in Studio.
+
+
 ## 2026-12-14 22:19 — VTuber stage synchronization
 
 Use the authenticated mind SSE connection for transient avatar cues, speech interruption and the existing kill-switch watch. Only live speech events animate dialogue so a reconnect cannot replay the last snapshot's text. Manual cues take priority over automatic reactions. The stage shell owns one stream and the background while swapping renderers. Store display preferences locally and pass a typed optional stage request to Go Live, preserving defaults for existing clients.
