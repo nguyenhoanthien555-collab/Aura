@@ -163,8 +163,18 @@ export function sanitizeLipSyncEnvelope(
  * Never uses synthetic Math.sin waves; produces ~180-240ms syllable envelopes & punctuation pauses.
  */
 export function buildSpeechCadenceFrames(text: string, frameMs = 20): number[] {
-  const cleaned = text.trim().toLowerCase();
-  if (!cleaned) return [];
+  return buildSpeechCadence(text, frameMs).frames;
+}
+
+export type Viseme = 'aa' | 'ee' | 'ih' | 'oh' | 'ou';
+
+/** Approximate the main vowel of each syllable, keeping shape and energy on the same clock. */
+export function buildSpeechCadence(text: string, frameMs = 20) {
+  const cleaned = text.trim().toLowerCase().normalize('NFC');
+  const frames: number[] = [];
+  const visemes: Viseme[] = [];
+  if (!cleaned) return { frames, visemes };
+  let vowel: Viseme = 'aa';
 
   const clampedMs = Math.max(10, Math.min(50, frameMs));
   const scale = 20 / clampedMs;
@@ -173,11 +183,11 @@ export function buildSpeechCadenceFrames(text: string, frameMs = 20): number[] {
     for (let i = 0; i < count; i += 1) {
       if (out.length >= 298) break;
       out.push(val);
+      visemes.push(vowel);
     }
   };
 
-  const tokens = cleaned.match(/[a-zđà-ỹ0-9]+|[.!?,;:—-]+/g) ?? [];
-  const frames: number[] = [];
+  const tokens = cleaned.match(/[a-zđà-ỹ0-9]+|[.!?…,;:—-]+/g) ?? [];
 
   for (const token of tokens) {
     if (frames.length >= 298) break;
@@ -202,6 +212,11 @@ export function buildSpeechCadenceFrames(text: string, frameMs = 20): number[] {
       }
     }
 
+    const base = token.normalize('NFD').replace(/\p{M}/gu, '');
+    const nucleus = base.match(/[aeo]/)?.[0] ?? base.match(/[iuy]/)?.[0];
+    vowel = nucleus === 'o' ? 'oh' : nucleus === 'u' ? 'ou' :
+      nucleus === 'e' ? 'ee' : nucleus === 'i' || nucleus === 'y' ? 'ih' : 'aa';
+
     // Smooth syllable-level curve (~200-240ms): mid onset -> vowel sustain -> mid release -> brief dip
     if (hasOpenVowel) {
       pushCount(frames, 0.14, 2);
@@ -221,5 +236,6 @@ export function buildSpeechCadenceFrames(text: string, frameMs = 20): number[] {
 
   // Smooth release tail back to closed mouth
   frames.push(0.05, 0.0);
-  return frames.slice(0, 300);
+  visemes.push(vowel, vowel);
+  return { frames, visemes };
 }

@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { useAvatarPerformance } from '../hooks/useAvatarPerformance';
+import { renderDeadline } from '../utils/avatarPerformance';
 import { useFaceTrackingReceiver } from '../hooks/useFaceTracking';
 import type { AffectState } from '../types/yuna';
 import {
   applyNaturalIdlePose,
-  applyTrackedVrmPose,
+  VrmPerformance,
+  frameVrmCamera,
   attachYunaAccessories,
   enhanceVrmLookDev,
   setupAnimeVrmLighting,
@@ -20,6 +23,8 @@ interface YunaCompanionAuraProps {
   inFocusMode: boolean;
   inVoiceCall: boolean;
   previewPaused?: boolean;
+  cameraMode?: 'portrait' | 'full';
+  targetFps?: number;
   token?: string;
 }
 
@@ -34,8 +39,11 @@ export function YunaCompanionAura({
   inFocusMode,
   inVoiceCall,
   previewPaused = false,
+  cameraMode = 'portrait',
+  targetFps = 60,
   token = '',
 }: YunaCompanionAuraProps) {
+  const player = useAvatarPerformance(killActive || previewPaused);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'fallback' | 'paused'>(
@@ -46,8 +54,8 @@ export function YunaCompanionAura({
   const getTrackedFrameRef = useRef(getActiveFrame);
   getTrackedFrameRef.current = getActiveFrame;
 
-  const affectRef = useRef({ affect, mood, killActive });
-  affectRef.current = { affect, mood, killActive };
+  const affectRef = useRef({ affect, mood, killActive, cameraMode, targetFps });
+  affectRef.current = { affect, mood, killActive, cameraMode, targetFps };
 
   const pleasure = clamp(affect.pad.pleasure, -1, 1);
   const arousal = clamp(affect.pad.arousal, -1, 1);
@@ -91,18 +99,16 @@ export function YunaCompanionAura({
     renderer.setClearColor(0x000000, 0);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(26, 300 / 236, 0.01, 100);
-    camera.position.set(0.02, 1.37, 1.18);
-    camera.lookAt(0, 1.32, 0);
+    const camera = new THREE.PerspectiveCamera(28, 1, 0.01, 100);
 
     setupAnimeVrmLighting(scene);
 
+    let framing = affectRef.current.cameraMode;
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
       const w = Math.max(220, Math.round(rect.width || 300));
       const h = Math.max(200, Math.round(rect.height || 236));
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
+      frameVrmCamera(camera, framing, w / h);
       renderer.setSize(w, h, false);
     };
     syncSize();
@@ -114,8 +120,8 @@ export function YunaCompanionAura({
     let rafId = 0;
     let elapsed = 0;
     let lastTime = performance.now();
-    let blinkTimer = 0;
-    let blinkDuration = 0;
+    let lastRendered = 0;
+    const controller = new VrmPerformance();
 
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -124,6 +130,7 @@ export function YunaCompanionAura({
       '/api/avatar/yuna.vrm',
       (gltf) => {
         if (disposed) {
+          VRMUtils.deepDispose(gltf.scene);
           return;
         }
         const vrm = gltf.userData.vrm as VRM | undefined;
@@ -165,58 +172,25 @@ export function YunaCompanionAura({
         rafId = requestAnimationFrame(animate);
         return;
       }
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const cur = affectRef.current;
+      const deadline = renderDeadline(lastRendered, now, cur.targetFps);
+      if (deadline === null) {
+        rafId = requestAnimationFrame(animate);
+        return;
+      }
+      lastRendered = deadline;
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       elapsed += dt;
 
       if (activeVrm) {
-        const cur = affectRef.current;
-        const p = clamp(cur.affect.pad.pleasure, -1, 1);
-        const a = clamp(cur.affect.pad.arousal, -1, 1);
-        const t = cur.killActive ? 0 : elapsed;
-        const tracked = !cur.killActive ? getTrackedFrameRef.current(now) : null;
-
-        if (tracked) {
-          applyTrackedVrmPose(activeVrm, tracked, t, dt);
-        } else {
-          blinkTimer += dt;
-          let blink = cur.killActive ? 0.4 : 0;
-          if (!cur.killActive) {
-            if (blinkDuration > 0) {
-              blinkDuration -= dt;
-              blink = Math.sin((1 - Math.max(0, blinkDuration) / 0.14) * Math.PI);
-            } else if (blinkTimer >= 4.0 - a * 1.1) {
-              blinkTimer = 0;
-              blinkDuration = 0.14;
-            }
-          }
-
-          applyNaturalIdlePose(activeVrm, t);
-
-          const em = activeVrm.expressionManager;
-          if (em) {
-            em.setValue(
-              'happy',
-              cur.killActive ? 0 : clamp(0.04 + Math.max(0, p - 0.15) * 0.42, 0, 0.42)
-            );
-            em.setValue('relaxed', cur.killActive ? 0 : 0.08);
-            em.setValue(
-              'surprised',
-              cur.mood === 'curious' ? clamp(Math.max(0, a) * 0.32, 0, 0.35) : 0
-            );
-            em.setValue('sad', cur.killActive ? 0.25 : clamp(Math.max(0, -p) * 0.3, 0, 0.32));
-            em.setValue('blinkLeft', 0);
-            em.setValue('blinkRight', 0);
-            em.setValue('blink', blink);
-            em.setValue('aa', 0);
-            em.setValue('ih', 0);
-            em.setValue('ou', 0);
-            em.setValue('ee', 0);
-            em.setValue('oh', 0);
-            em.setValue('angry', 0);
-          }
+        if (framing !== cur.cameraMode) {
+          framing = cur.cameraMode;
+          frameVrmCamera(camera, framing, camera.aspect);
         }
-
+        const tracked = !cur.killActive ? getTrackedFrameRef.current(now) : null;
+        controller.update(activeVrm, { ...cur.affect.pad, mood: cur.mood, killActive: cur.killActive },
+          tracked, player.sample(now, !!tracked), elapsed, dt);
         activeVrm.update(dt);
         renderer.render(scene, camera);
       }
@@ -235,7 +209,7 @@ export function YunaCompanionAura({
       }
       renderer.dispose();
     };
-  }, [previewPaused]);
+  }, [previewPaused, player]);
 
   return (
     <div

@@ -1,14 +1,14 @@
-import { Suspense, lazy, useEffect, useMemo } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { getStoredToken } from '../api/client';
 import { Yuna2DAvatar } from '../components/Yuna2DAvatar';
 import { useMindStream } from '../hooks/useMindStream';
+import type { StageAvatarProps } from '../types/yuna';
 
 const TransparentStage3DView = lazy(() =>
-  import('./TransparentStage3DView').then((m) => ({ default: m.TransparentStageView }))
+  import('./TransparentStage3DView').then((m) => ({ default: m.TransparentStage3DView }))
 );
 
 type OutputBgMode = 'transparent' | 'chroma-green' | 'chroma-magenta';
-type CameraMode = 'portrait' | 'full';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -20,11 +20,21 @@ export function TransparentStageView() {
   const rawOutput = params.get('output') || 'transparent';
   const bgMode: OutputBgMode =
     rawOutput === 'chroma-green' || rawOutput === 'chroma-magenta' ? rawOutput : 'transparent';
-  const cameraMode: CameraMode = params.get('camera') === 'full' ? 'full' : 'portrait';
   const targetFps = clamp(Number(params.get('fps') || '60') || 60, 15, 60);
   const token = params.get('token') ?? getStoredToken();
 
-  const { snapshot, events } = useMindStream(mode === '2d' ? token : '');
+  const { snapshot } = useMindStream(token);
+  const [fallback, setFallback] = useState(false);
+  const onUnavailable = useCallback(() => setFallback(true), []);
+  const avatar: StageAvatarProps = {
+    mood: snapshot?.mood ?? 'neutral',
+    pleasure: snapshot?.affect.pad.pleasure ?? 0.22,
+    arousal: snapshot?.affect.pad.arousal ?? 0.12,
+    killActive: snapshot?.kill_switch.active ?? false,
+    token,
+    targetFps,
+    cameraMode: params.get('camera') === 'full' ? 'full' : 'portrait',
+  };
 
   useEffect(() => {
     const prevTitle = document.title;
@@ -35,7 +45,6 @@ export function TransparentStageView() {
   }, []);
 
   useEffect(() => {
-    if (mode === '3d') return;
     const html = document.documentElement;
     const body = document.body;
     const prevHtmlBg = html.style.backgroundColor;
@@ -64,37 +73,29 @@ export function TransparentStageView() {
       body.style.backgroundImage = prevBodyBgImg;
       body.style.overflow = prevOverflow;
     };
-  }, [bgMode, mode]);
+  }, [bgMode]);
 
-  if (mode === '3d') {
+  if (mode === '3d' && !fallback) {
     return (
       <Suspense fallback={null}>
-        <TransparentStage3DView />
+        <TransparentStage3DView
+          {...avatar}
+          antialias={params.get('aa') !== '0'}
+          accessories={params.get('acc') !== '0'}
+          onUnavailable={onUnavailable}
+        />
       </Suspense>
     );
   }
-
-  const latestEvent = events[0];
-  const latestOutcome = latestEvent?.outcome;
-  const latestSpoken =
-    latestOutcome && latestOutcome.status === 'thought_applied' ? latestOutcome.spoken_text : null;
 
   return (
     <main
       className="transparent-stage-root"
       data-tauri-drag-region=""
+      data-vrm-fallback={fallback || undefined}
       aria-label="YUNA 2D Anime Transparent Output Stage"
     >
-      <Yuna2DAvatar
-        mood={snapshot?.mood ?? 'neutral'}
-        pleasure={snapshot?.affect.pad.pleasure ?? 0.22}
-        arousal={snapshot?.affect.pad.arousal ?? 0.12}
-        killActive={snapshot?.kill_switch.active ?? false}
-        token={token}
-        latestSpoken={latestSpoken}
-        targetFps={targetFps}
-        cameraMode={cameraMode}
-      />
+      <Yuna2DAvatar {...avatar} />
     </main>
   );
 }

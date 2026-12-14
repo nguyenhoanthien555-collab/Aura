@@ -205,6 +205,10 @@ export const yunaApi = {
     );
   },
 
+  pushAvatarCue(cue: import('../utils/avatarPerformance').AvatarCue, token?: string): Promise<{ receivers: number }> {
+    return requestJson('/api/avatar/cue', { method: 'POST', body: JSON.stringify({ cue }) }, token);
+  },
+
   pushLipSync(
     payload: { frames: number[]; frame_ms?: number; source?: string },
     token?: string,

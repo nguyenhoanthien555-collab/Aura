@@ -693,10 +693,14 @@ describe('YUNA Web Studio API client', () => {
     expect(cal.calibration.audio_offset_ms).toBe(-10);
 
     const live = await yunaApi.goLive(
-      { tiktok_username: 'yuna_live', gameplay_mode: 'auto_dj_and_takeover' },
+      { tiktok_username: 'yuna_live', gameplay_mode: 'auto_dj_and_takeover',
+        stage: { mode: '3d', bg: 'transparent', camera: 'full', fps: 60 } },
       'live-tok',
     );
     expect(live.is_live).toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body).stage).toEqual({
+      mode: '3d', bg: 'transparent', camera: 'full', fps: 60,
+    });
 
     const stopped = await yunaApi.stopLive('soft_outro', 'live-tok');
     expect(stopped.is_live).toBe(false);

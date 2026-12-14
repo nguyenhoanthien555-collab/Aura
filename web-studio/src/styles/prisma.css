@@ -547,6 +547,75 @@ button {
   padding: 4px 0 8px;
 }
 
+.cue-pad {
+  margin: 4px 0 14px;
+  container-type: inline-size;
+}
+
+.cue-header,
+.cue-buttons button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.cue-header {
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: var(--text-secondary);
+}
+
+.cue-header span {
+  color: var(--accent-mint);
+  font-family: var(--font-mono);
+}
+
+.cue-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cue-buttons button {
+  padding: 9px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border-soft);
+  cursor: pointer;
+}
+
+.cue-buttons svg {
+  color: var(--accent-violet);
+}
+
+.cue-buttons kbd {
+  margin-left: auto;
+  font: 11px var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.cue-buttons button:is(:hover, :focus-visible, .playing):enabled {
+  background: var(--bg-panel-hover);
+  border-color: var(--accent-violet);
+}
+
+.cue-buttons button.playing svg {
+  color: var(--accent-mint);
+}
+
+.cue-buttons button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+@container (max-width: 340px) {
+  .cue-buttons {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .companion-flags {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1167,7 +1236,8 @@ button {
 
 .tiktok-select-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(92px, auto));
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(124px, 100%), 1fr));
   gap: 8px;
 }
 
@@ -1815,6 +1885,26 @@ button {
 }
 
 @media (max-width: 720px) {
+  .studio-main {
+    padding: 12px 10px 20px;
+  }
+  .nav-rail {
+    max-width: 100%;
+    overflow-x: auto;
+    border-radius: var(--radius-md);
+    scrollbar-width: thin;
+  }
+  .nav-tab {
+    flex-shrink: 0;
+  }
+  .header-actions,
+  .companion-meta-row,
+  .panel-header {
+    flex-wrap: wrap;
+  }
+  .mind-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .camera-tracker-sliders,
   .camera-preview-row {
     grid-template-columns: 1fr;

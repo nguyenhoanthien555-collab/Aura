@@ -1,3 +1,10 @@
+# Current Task — Yuna VTuber controls and live stage continuity — 2026-12-14 22:19
+
+- Implemented the Studio expression pad (Alt+1..5 and Alt+0), authenticated cue relay, live kill/reset and speech interruption. Both renderers share speech playback and automatic reactions. 2.5D supports independent eyes. VRM output falls back to 2.5D on WebGL or model failure.
+- Go Live and manual stage launch share the saved configuration. See [Vietnamese operator guide](../docs/YUNA_VTUBER_STUDIO.md).
+- Verified 49 Vitest, 12 Rust wave2 integration tests, 26 Python avatar tests, production Studio build and offline Rust release build. Chrome checks on the isolated release binary covered live cues, speech interruption, kill/reset, stage fallback and stored settings.
+- Remaining coverage includes physical webcam, real TTS timing, full Go Live with osu! and capture inside OBS or TikTok. No external broadcast was started.
+
 # Current Task — Multi-Signal Landmark+Blendshape Face Tracker Precision & Real-Degree Telemetry — COMPLETE & VERIFIED (2026-12-14 09:26)
 
 - **Diagnosed Accuracy Issues**:

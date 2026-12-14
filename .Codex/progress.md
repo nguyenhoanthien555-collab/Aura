@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-14 22:19 — VTuber Studio and output stages
+
+- Added a six-button cue pad, independent eyelid hysteresis, Vietnamese vowel estimates, interpolated RMS playback, mood reactions with a six-second cooldown and manual/webcam priority. Shared VRM pose control and framing across preview and stage.
+- Rust relays transient cues, barge-in and kill changes over the existing SSE connection. Both launch paths accept the same selected renderer, background, framing, FPS and always-on-top setting. The 3D stage recovers to 2.5D without a second SSE connection.
+- Checks passed with 49 Web Studio tests, TypeScript/Vite build, 12 wave2 Rust tests and 26 Python avatar tests. The offline release build passed. Chrome local tests against that binary verified one stream per output, Alt+2 and button delivery to both stages, voice interruption, kill/reset, preference reload, VRM 404 with green chroma and WebGL context loss. Synthetic tracking on a 540x810 2.5D stage measured 29.5 and 60.3 draws/s over 2.2s. No horizontal page overflow at 320, 390, 768, 1150 and 1440px. Real hardware capture and external live delivery remain untested.
+
+
 ## 2026-12-14 09:26 — Multi-Signal Landmark+Blendshape Face Tracker Precision & Real-Degree Telemetry
 
 - **Tracker Math, Multi-Signal Fusion & Calibration (`web-studio/src/`)**:

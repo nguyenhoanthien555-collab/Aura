@@ -1057,6 +1057,7 @@ pub(crate) async fn post_voice_barge_in(
     if let Err(reason) = state.authenticate(&headers, None) {
         return unauthorized(reason);
     }
+    state.mind.stop_avatar_speech();
     if let Some(cm) = &state.conversation_manager {
         let outcome = cm.trigger_barge_in().await;
         return Json(outcome).into_response();

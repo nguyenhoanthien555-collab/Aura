@@ -80,6 +80,28 @@ pub struct LipSyncBroadcast {
     pub source: String,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AvatarCue {
+    Smile,
+    Wink,
+    Surprise,
+    Nod,
+    Shy,
+    Reset,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AvatarCueRequest {
+    cue: AvatarCue,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AvatarEvent {
+    Cue(AvatarCue),
+    StopSpeech,
+}
+
 /// Shared Rust-native inner mind, autonomy dial, and memory/studio hub state.
 pub struct MindHub {
     engine: Mutex<InnerMindEngine>,
@@ -87,6 +109,7 @@ pub struct MindHub {
     autonomy_level: RwLock<AutonomyLevel>,
     last_event: AsyncRwLock<Option<InnerMindEvent>>,
     lip_sync_tx: broadcast::Sender<LipSyncBroadcast>,
+    avatar_tx: broadcast::Sender<AvatarEvent>,
     core_blocks: AsyncRwLock<Option<Arc<CoreMemoryStore>>>,
     graph: AsyncRwLock<Option<Arc<TemporalGraphStore>>>,
     diary: AsyncRwLock<Option<Arc<DiaryStore>>>,
@@ -121,6 +144,7 @@ impl MindHub {
             autonomy_level: RwLock::new(initial_level),
             last_event: AsyncRwLock::new(None),
             lip_sync_tx,
+            avatar_tx: broadcast::channel(16).0,
             core_blocks: AsyncRwLock::new(None),
             graph: AsyncRwLock::new(None),
             diary: AsyncRwLock::new(None),
@@ -137,6 +161,10 @@ impl MindHub {
 
     pub fn subscribe_lip_sync(&self) -> broadcast::Receiver<LipSyncBroadcast> {
         self.lip_sync_tx.subscribe()
+    }
+
+    pub(crate) fn stop_avatar_speech(&self) {
+        let _ = self.avatar_tx.send(AvatarEvent::StopSpeech);
     }
 
     pub async fn pop_next_chat_event(&self) -> Option<QueuedChatEvent> {
@@ -505,6 +533,8 @@ pub(crate) async fn mind_stream(
         engine.subscribe_events()
     };
     let mut lip_rx = state.mind.subscribe_lip_sync();
+    let mut avatar_rx = state.mind.avatar_tx.subscribe();
+    let mut kill_rx = state.mind.kill_switch.subscribe();
     let initial = state.mind.snapshot().await;
 
     let sse_stream: std::pin::Pin<
@@ -518,6 +548,27 @@ pub(crate) async fn mind_stream(
                 res = rx.recv() => match res {
                     Ok(ev) => {
                         if let Ok(event) = Event::default().event("mind_event").json_data(&ev) {
+                            yield Ok(event);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                },
+                res = kill_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let signal = kill_rx.borrow_and_update().clone();
+                    if let Ok(event) = Event::default().event("kill_switch").json_data(signal) {
+                        yield Ok(event);
+                    }
+                },
+                res = avatar_rx.recv() => match res {
+                    Ok(AvatarEvent::StopSpeech) => {
+                        yield Ok(Event::default().event("stop_speech").data("stop"));
+                    }
+                    Ok(AvatarEvent::Cue(cue)) => {
+                        if let Ok(event) = Event::default().event("avatar_cue").json_data(cue) {
                             yield Ok(event);
                         }
                     }
@@ -540,6 +591,21 @@ pub(crate) async fn mind_stream(
     Sse::new(sse_stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("heartbeat"))
         .into_response()
+}
+
+pub(crate) async fn push_avatar_cue(
+    State(state): State<Transport>,
+    headers: HeaderMap,
+    Json(body): Json<AvatarCueRequest>,
+) -> Response {
+    if let Err(reason) = state.authenticate(&headers, None) {
+        return unauthorized(reason);
+    }
+    if state.mind.kill_switch.is_triggered() {
+        return (StatusCode::CONFLICT, Json(json!({"error": "kill_switch_active"}))).into_response();
+    }
+    let receivers = state.mind.avatar_tx.send(AvatarEvent::Cue(body.cue)).unwrap_or(0);
+    Json(json!({"cue": body.cue, "receivers": receivers})).into_response()
 }
 
 pub(crate) async fn trigger_mind_tick(

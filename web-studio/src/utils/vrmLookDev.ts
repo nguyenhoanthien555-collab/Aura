@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { VRM } from '@pixiv/three-vrm';
+import type { PerformanceFrame } from './avatarPerformance';
 import type { FaceTrackingFrame } from '../types/yuna';
 
 interface MToonLikeMaterial extends THREE.Material {
@@ -260,6 +261,100 @@ export function applyTrackedVrmPose(
     lerpVrmExpr(em, 'angry', clampUnit(frame.expressions.browDown * 0.6, 0, 0.6), exprAlpha);
     lerpVrmExpr(em, 'sad', clampUnit(frame.expressions.frown * 0.55, 0, 0.55), exprAlpha);
     em.setValue('relaxed', 0.04);
+  }
+}
+
+export function frameVrmCamera(camera: THREE.PerspectiveCamera, mode: 'portrait' | 'full', aspect: number) {
+  camera.aspect = aspect;
+  if (mode === 'full') {
+    camera.position.set(0.04, 0.9, Math.max(3.6, 2.3 / Math.max(0.45, aspect)));
+    camera.lookAt(0, 0.86, 0);
+  } else {
+    camera.position.set(0.01, 1.38, Math.max(1.27, 0.92 / Math.max(0.45, aspect)));
+    camera.lookAt(0, 1.33, 0);
+  }
+  camera.updateProjectionMatrix();
+}
+
+interface AvatarState {
+  killActive: boolean;
+  pleasure: number;
+  arousal: number;
+  mood: string;
+}
+
+// One controller per mounted VRM. Stage and Studio mix the same live input and idle animation.
+export class VrmPerformance {
+  private blinkTimer = 0;
+  private blinkRemaining = 0;
+
+  get blinking() {
+    return this.blinkRemaining > 0;
+  }
+
+  update(vrm: VRM, state: AvatarState, tracked: FaceTrackingFrame | null,
+    frame: PerformanceFrame, elapsed: number, dt: number) {
+    const { killActive, pleasure, arousal, mood } = state;
+    const { motion, rms, viseme } = frame;
+    const t = killActive ? 0 : elapsed;
+    const mouth = Math.min(1, Math.max(rms * 1.45, motion.surprise * 0.46));
+    if (tracked && !killActive) {
+      this.blinkRemaining = 0;
+      applyTrackedVrmPose(vrm, frame.active ? {
+        ...tracked,
+        head: { ...tracked.head, pitch: tracked.head.pitch + motion.pitch, roll: tracked.head.roll + motion.roll },
+        eyes: { ...tracked.eyes, blinkLeft: Math.max(tracked.eyes.blinkLeft, motion.wink), gazeY: tracked.eyes.gazeY + motion.gazeY },
+        mouth: { ...tracked.mouth, [viseme]: Math.max(tracked.mouth[viseme], mouth) },
+        expressions: { ...tracked.expressions, smile: Math.max(tracked.expressions.smile, motion.smile),
+          browUp: Math.max(tracked.expressions.browUp, motion.surprise) },
+      } : tracked, t, dt);
+      return;
+    }
+
+    let blink = 0;
+    if (killActive) {
+      this.blinkRemaining = this.blinkTimer = 0;
+    } else {
+      this.blinkTimer += dt;
+      if (this.blinkRemaining > 0) {
+        this.blinkRemaining = Math.max(0, this.blinkRemaining - dt);
+        blink = Math.sin((1 - this.blinkRemaining / 0.14) * Math.PI);
+      } else if (this.blinkTimer >= 4 - arousal * 1.1) {
+        this.blinkTimer = 0;
+        this.blinkRemaining = 0.14;
+      }
+    }
+
+    applyNaturalIdlePose(vrm, t);
+    const em = vrm.expressionManager;
+    if (killActive) {
+      em?.resetValues();
+      em?.setValue('blink', 1);
+      return;
+    }
+    const head = vrm.humanoid.getNormalizedBoneNode('head');
+    if (head) {
+      head.rotation.x += motion.pitch * 0.48 + Math.sin(t * 7) * rms * 0.08;
+      head.rotation.z -= motion.roll * 0.35;
+    }
+    for (const eye of ['leftEye', 'rightEye'] as const) {
+      rotateVrmBone(vrm, eye, motion.gazeY * 0.22, 0, 0);
+    }
+    if (!em) return;
+    const alpha = 1 - Math.exp(-dt * 28);
+    const happy = Math.max(motion.smile * 0.55, 0.04 + Math.max(0, pleasure - 0.15) * 0.42);
+    lerpVrmExpr(em, 'happy', happy * (1 - mouth * 0.35), alpha);
+    em.setValue('relaxed', 0.08);
+    em.setValue('surprised', Math.max(motion.surprise * 0.65, mood === 'curious' ? Math.max(0, arousal) * 0.32 : 0));
+    em.setValue('sad', Math.max(0, -pleasure) * 0.3);
+    em.setValue('blinkLeft', motion.wink * (1 - blink));
+    em.setValue('blinkRight', 0);
+    em.setValue('blink', blink);
+    for (const shape of ['aa', 'ih', 'ou', 'ee', 'oh'] as const) {
+      const weight = shape === viseme ? mouth * 0.62 : 0;
+      lerpVrmExpr(em, shape, Math.max(weight, shape === 'oh' ? motion.surprise * 0.22 : 0), alpha);
+    }
+    em.setValue('angry', 0);
   }
 }
 

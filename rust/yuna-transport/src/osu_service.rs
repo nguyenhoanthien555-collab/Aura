@@ -123,6 +123,8 @@ pub struct GoLiveRequest {
     pub gameplay_mode: Option<OsuLiveGameplayMode>,
     pub auto_launch_osu: Option<bool>,
     pub auto_launch_stage: Option<bool>,
+    #[serde(default)]
+    pub stage: StageLaunchRequest,
     pub auto_start_tts: Option<bool>,
     pub auto_connect_tiktok: Option<bool>,
     pub viewer_requests_enabled: Option<bool>,
@@ -2296,8 +2298,7 @@ impl OsuSessionService {
 
         // 6. Launch YUNA Live Stage window if enabled.
         if profile.auto_launch_stage {
-            let stage_req = StageLaunchRequest::default();
-            match stage_window.launch(&stage_req) {
+            match stage_window.launch(&req.stage) {
                 Ok(st) => steps.push(json!({
                     "step": "stage",
                     "ok": true,

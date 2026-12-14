@@ -1,5 +1,10 @@
 # Architectural decisions
 
+## 2026-12-14 22:19 — VTuber stage synchronization
+
+Use the authenticated mind SSE connection for transient avatar cues, speech interruption and the existing kill-switch watch. Only live speech events animate dialogue so a reconnect cannot replay the last snapshot's text. Manual cues take priority over automatic reactions. The stage shell owns one stream and the background while swapping renderers. Store display preferences locally and pass a typed optional stage request to Go Live, preserving defaults for existing clients.
+
+
 ## 2026-12-06 16:45 — YUNA v2.2 Rust-First Free-Will Architecture & Shared GLM-4 Gateway
 
 - **Clean `Melvin56` vs corrupted `DevQuasar` GGUF**: Switched `GLM-4-9B-0414-abliterated` downloads strictly to `Melvin56/GLM-4-9B-0414-abliterated-GGUF` (`Q4_K_M` / `Q4_K_S`) after verifying DevQuasar's export degenerated on 2k-token VTuber prompts; enforce GBNF JSON-Schema envelopes (`glm4_envelope.rs` / `REPLY_SCHEMA`) because `llama-server` reports `Chat format: Generic`.

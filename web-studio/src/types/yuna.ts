@@ -364,6 +364,16 @@ export interface VoiceBargeInResponse {
   generation: number;
 }
 
+export interface StageAvatarProps {
+  mood: string;
+  pleasure: number;
+  arousal: number;
+  killActive: boolean;
+  token: string;
+  targetFps: number;
+  cameraMode: 'portrait' | 'full';
+}
+
 export interface StageLaunchRequest {
   mode: '2d' | '3d';
   bg: 'transparent' | 'chroma-magenta' | 'chroma-green';
@@ -660,6 +670,7 @@ export interface GoLiveRequest {
   gameplay_mode?: OsuLiveGameplayMode;
   auto_launch_osu?: boolean;
   auto_launch_stage?: boolean;
+  stage?: StageLaunchRequest;
   auto_start_tts?: boolean;
   auto_connect_tiktok?: boolean;
   viewer_requests_enabled?: boolean;

@@ -942,3 +942,66 @@ async fn tracking_ws_relay_status_and_publisher_disconnect_reset() {
     let _ = stop_tx.send(());
     let _ = server_task.await;
 }
+
+#[test]
+fn go_live_accepts_studio_framing_and_preserves_legacy_defaults() {
+    use yuna_transport::{osu_service::GoLiveRequest, stage_window::StageLaunchRequest};
+    let legacy: GoLiveRequest = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(legacy.stage, StageLaunchRequest::default());
+    let live: GoLiveRequest = serde_json::from_value(json!({
+        "stage": {"mode": "3d", "camera": "full", "fps": 60, "bg": "chroma-green", "always_on_top": true}
+    })).unwrap();
+    assert_eq!(live.stage.mode, "3d");
+    assert_eq!(live.stage.camera, "full");
+    assert_eq!(live.stage.fps, 60);
+    assert_eq!(live.stage.bg, "chroma-green");
+    assert_eq!(live.stage.always_on_top, Some(true));
+}
+
+#[tokio::test]
+async fn avatar_cues_and_kill_changes_reach_live_stages() {
+    let transport = test_transport();
+    let app = transport.clone().router();
+    let post = |token, cue: &str| {
+        send_json(&app, Method::POST, "/api/avatar/cue", token, Some(json!({"cue": cue})))
+    };
+    assert_eq!(post(None, "wink").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(post(Some("test-secret"), "other").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let req = Request::builder()
+        .uri("/api/brain/mind-stream?token=test-secret")
+        .body(Body::empty())
+        .unwrap();
+    let mut stream = app.clone().oneshot(req).await.unwrap().into_body().into_data_stream();
+    macro_rules! next_event {
+        () => {{
+            let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                .await.expect("SSE timeout").unwrap().unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        }};
+    }
+    assert!(next_event!().contains("event: snapshot"));
+    for cue in ["smile", "wink", "surprise", "nod", "shy", "reset"] {
+        let (status, body) = post(Some("test-secret"), cue).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["receivers"], 1);
+        let event = next_event!();
+        assert!(event.contains("event: avatar_cue"));
+        assert!(event.contains(&format!("data: \"{cue}\"")));
+    }
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/voice/barge-in",
+        Some("test-secret"),
+        None,
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(next_event!().contains("event: stop_speech"));
+    transport.mind().kill_switch().trigger("test");
+    assert_eq!(post(Some("test-secret"), "nod").await.0, StatusCode::CONFLICT);
+    let stopped = next_event!();
+    assert!(stopped.contains("event: kill_switch"));
+    assert!(stopped.contains("\"active\":true"));
+    transport.mind().kill_switch().reset();
+    assert!(next_event!().contains("\"active\":false"));
+}

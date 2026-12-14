@@ -21,6 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { yunaApi } from '../api/client';
+import { AvatarCuePad } from '../components/AvatarCuePad';
 import { CameraTrackerPanel } from '../components/CameraTrackerPanel';
 import { Yuna2DAvatar } from '../components/Yuna2DAvatar';
 import { DEMO_LIP_SYNC_TEXT, buildSpeechCadenceFrames } from '../utils/lipSync';
@@ -34,6 +35,7 @@ import type {
   OsuLiveGameplayMode,
   OsuSkillTier,
   OsuStatusResponse,
+  StageLaunchRequest,
   StageWindowStatus,
   StreamLiveStatusResponse,
 } from '../types/yuna';
@@ -166,6 +168,16 @@ function UnitGauge({
   );
 }
 
+const STAGE_PREFS = 'yuna.studio.stage';
+
+function readStagePrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(STAGE_PREFS) ?? '{}') ?? {};
+  } catch {
+    return {};
+  }
+}
+
 export function StudioMindView({
   snapshot,
   events,
@@ -181,13 +193,23 @@ export function StudioMindView({
   const [submitting, setSubmitting] = useState(false);
   const [tickError, setTickError] = useState<string | null>(null);
   const [tickComposerOpen, setTickComposerOpen] = useState(false);
-  const [stageMode, setStageMode] = useState<'2d' | '3d'>('2d');
+  const [saved] = useState(readStagePrefs);
+  const [stageMode, setStageMode] = useState<'2d' | '3d'>(saved.mode === '3d' ? '3d' : '2d');
   const [stageBg, setStageBg] = useState<'transparent' | 'chroma-green' | 'chroma-magenta'>(
-    'transparent',
+    saved.bg === 'chroma-green' || saved.bg === 'chroma-magenta' ? saved.bg : 'transparent',
   );
-  const [stageCamera, setStageCamera] = useState<'portrait' | 'full'>('portrait');
-  const [stageFps, setStageFps] = useState<'30' | '60'>('60');
-  const [stageAlwaysOnTop, setStageAlwaysOnTop] = useState(false);
+  const [stageCamera, setStageCamera] = useState<'portrait' | 'full'>(saved.camera === 'full' ? 'full' : 'portrait');
+  const [stageFps, setStageFps] = useState<'30' | '60'>(saved.fps === '30' ? '30' : '60');
+  const [stageAlwaysOnTop, setStageAlwaysOnTop] = useState(saved.top === true);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STAGE_PREFS, JSON.stringify({
+        mode: stageMode, bg: stageBg, camera: stageCamera, fps: stageFps, top: stageAlwaysOnTop,
+      }));
+    } catch {
+      // Storage may be unavailable in embedded browsers.
+    }
+  }, [stageMode, stageBg, stageCamera, stageFps, stageAlwaysOnTop]);
   const [stageStatus, setStageStatus] = useState<StageWindowStatus | null>(null);
   const [stageBusy, setStageBusy] = useState(false);
   const [stageError, setStageError] = useState<string | null>(null);
@@ -256,6 +278,16 @@ export function StudioMindView({
     };
   }, [liveStatus?.is_live, liveStatus?.osu.live_playing, loadHybridTelemetry]);
 
+  const stageRequest: StageLaunchRequest = {
+    mode: stageMode,
+    bg: stageBg,
+    camera: stageCamera,
+    fps: stageFps === '60' ? 60 : 30,
+    width: 540,
+    height: 810,
+    always_on_top: stageAlwaysOnTop,
+  };
+
   const handleGoLive = async () => {
     setGoLiveBusy(true);
     setGoLiveFeedback(null);
@@ -268,6 +300,7 @@ export function StudioMindView({
           humanize_enabled: true,
           auto_launch_osu: true,
           auto_launch_stage: true,
+          stage: stageRequest,
           auto_start_tts: true,
           auto_connect_tiktok: liveTiktokUser.trim().length > 0,
           viewer_requests_enabled: true,
@@ -372,18 +405,7 @@ export function StudioMindView({
     setStageBusy(true);
     setStageError(null);
     try {
-      const next = await yunaApi.launchStageWindow(
-        {
-          mode: stageMode,
-          bg: stageBg,
-          camera: stageCamera,
-          fps: Number(stageFps) === 60 ? 60 : 30,
-          width: 540,
-          height: 810,
-          always_on_top: stageAlwaysOnTop,
-        },
-        token,
-      );
+      const next = await yunaApi.launchStageWindow(stageRequest, token);
       setStageStatus(next);
     } catch (err) {
       setStageError(err instanceof Error ? err.message : 'Không mở được cửa sổ Yuna riêng');
@@ -754,14 +776,8 @@ export function StudioMindView({
                   arousal={affect.pad.arousal}
                   killActive={killActive}
                   token={token}
-                  latestSpoken={
-                    events[0]?.outcome.status === 'thought_applied'
-                      ? events[0].outcome.spoken_text
-                      : null
-                  }
-                  targetFps={60}
-                  cameraMode="portrait"
-                  compact
+                  targetFps={Number(stageFps)}
+                  cameraMode={stageCamera}
                 />
               </div>
             ) : (
@@ -773,11 +789,15 @@ export function StudioMindView({
                   inFocusMode={snapshot?.in_focus_mode ?? false}
                   inVoiceCall={snapshot?.in_voice_call ?? false}
                   previewPaused={previewPaused}
+                  cameraMode={stageCamera}
+                  targetFps={Number(stageFps)}
                   token={token}
                 />
               </Suspense>
             )}
           </div>
+
+          <AvatarCuePad token={token} stopped={killActive} />
 
           <div className="companion-flags">
             <div className="flag-cell">

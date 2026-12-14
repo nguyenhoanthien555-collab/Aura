@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAvatarPerformance } from '../hooks/useAvatarPerformance';
+import { eyeClosed, renderDeadline } from '../utils/avatarPerformance';
 import { useFaceTrackingReceiver } from '../hooks/useFaceTracking';
+import type { StageAvatarProps } from '../types/yuna';
 import {
   type SpriteKey,
-  buildSpeechCadenceFrames,
   createInitialMouthSmootherState,
-  sanitizeLipSyncEnvelope,
   selectSpriteFromMouthLevel,
   stepMouthSmoother,
 } from '../utils/lipSync';
@@ -15,11 +16,7 @@ import {
   stepRig25D,
 } from '../utils/rig25d';
 
-export interface Yuna2DAvatarProps {
-  mood: string;
-  pleasure: number;
-  arousal: number;
-  killActive: boolean;
+export interface Yuna2DAvatarProps extends Omit<StageAvatarProps, 'token' | 'targetFps' | 'cameraMode'> {
   token?: string;
   latestSpoken?: string | null;
   targetFps?: number;
@@ -281,8 +278,7 @@ export function Yuna2DAvatar({
   const getTrackedFrameRef = useRef(getActiveFrame);
   getTrackedFrameRef.current = getActiveFrame;
 
-  const lipSyncRef = useRef<{ frames: number[]; frameMs: number; startedAt: number } | null>(null);
-  const lastSpokenRef = useRef<string | null>(null);
+  const player = useAvatarPerformance(killActive, latestSpoken);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const overrideRef = useRef<PoseOverride | null>(null);
   const stateRef = useRef({ mood, pleasure, arousal, killActive });
@@ -338,41 +334,11 @@ export function Yuna2DAvatar({
     };
   }, []);
 
-  // Deterministic syllable-weighted speech cadence when only spoken text arrives
-  useEffect(() => {
-    if (latestSpoken && latestSpoken !== lastSpokenRef.current) {
-      lastSpokenRef.current = latestSpoken;
-      if (!lipSyncRef.current) {
-        const frames = buildSpeechCadenceFrames(latestSpoken, 20);
-        if (frames.length > 0) {
-          lipSyncRef.current = {
-            frames,
-            frameMs: 20,
-            startedAt: performance.now(),
-          };
-        }
-      }
-    }
-  }, [latestSpoken]);
-
-  // Listen for real-time RMS lip-sync (from SSE) and optional 2.5D pose control
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const data = ev.data as Record<string, unknown> | null;
       if (!data || typeof data.type !== 'string') return;
-      if (data.type === 'yuna_lip_sync') {
-        const env = sanitizeLipSyncEnvelope(
-          data.frames,
-          data.frameMs,
-          typeof data.source === 'string' ? data.source : undefined,
-        );
-        if (!env) return;
-        lipSyncRef.current = {
-          frames: env.frames,
-          frameMs: env.frameMs,
-          startedAt: performance.now(),
-        };
-      } else if (data.type === 'yuna_25d_pose') {
+      if (data.type === 'yuna_25d_pose') {
         if (data.reset) {
           overrideRef.current = null;
           return;
@@ -420,12 +386,12 @@ export function Yuna2DAvatar({
     let blinkTimer = 0;
     let nextBlinkIn = 3.2;
     let blinkRemaining = 0;
-    let trackedBlink = false;
+    let leftClosed = false;
+    let rightClosed = false;
     let smoothMouthOpen = 0;
     let smoothMouthWidth = 1.0;
     let smoothSmile = 0.25;
     let smoothRound = 0;
-    let smoothBlink = 0;
     let prevTrackingActive = false;
     document.documentElement.dataset.trackingActive = 'false';
     let currentSprite: SpriteKey = 'idle';
@@ -477,38 +443,18 @@ export function Yuna2DAvatar({
         document.documentElement.dataset.trackingActive = trackingNow ? 'true' : 'false';
       }
 
-      const isActive =
-        !cur.killActive &&
-        (trackingNow ||
-          lipSyncRef.current !== null ||
-          pointerRef.current !== null ||
-          ov !== null);
-      const effectiveFps = trackingNow
-        ? Math.max(targetFps, 60)
-        : isActive || blinkRemaining > 0
-          ? targetFps
-          : Math.min(targetFps, 24);
-      if (effectiveFps < 60) {
-        const minFrameMs = 1000 / effectiveFps;
-        if (now - lastRendered < minFrameMs - 0.5) return;
-        lastRendered = now - ((now - lastRendered) % minFrameMs);
-      } else {
-        lastRendered = now;
-      }
+      const { motion, rms, viseme, active } = player.sample(now, trackingNow);
+      const animate = !cur.killActive && (trackingNow || active || pointerRef.current || ov || blinkRemaining > 0);
+      const deadline = renderDeadline(lastRendered, now, animate ? targetFps : Math.min(targetFps, 24));
+      if (deadline === null) return;
+      lastRendered = deadline;
 
       const dt = clamp((now - lastTime) / 1000, 0.001, 0.05);
       lastTime = now;
 
       // Natural randomized blinking (or tracked webcam blink with hysteresis / override)
-      let blinking = cur.killActive;
-      if (typeof ov?.blink === 'boolean') {
-        blinking = ov.blink;
-      } else if (tracked) {
-        const avgBlink = (tracked.eyes.blinkLeft + tracked.eyes.blinkRight) * 0.5;
-        trackedBlink = trackedBlink ? avgBlink > 0.34 : avgBlink >= 0.50;
-        blinking = trackedBlink;
-      } else if (!cur.killActive) {
-        trackedBlink = false;
+      let blinking = false;
+      if (!tracked && !cur.killActive && ov?.blink === undefined) {
         blinkTimer += dt;
         if (blinkRemaining > 0) {
           blinkRemaining -= dt;
@@ -525,18 +471,7 @@ export function Yuna2DAvatar({
       }
 
       // Real RMS lip-sync level (TTS SSE OR webcam/mic mouth tracking)
-      let activeRms = 0;
-      if (typeof ov?.mouthRms === 'number') {
-        activeRms = clamp(ov.mouthRms, 0, 1);
-      } else if (!cur.killActive && lipSyncRef.current) {
-        const activeLip = lipSyncRef.current;
-        const idx = Math.floor((now - activeLip.startedAt) / activeLip.frameMs);
-        if (idx >= 0 && idx < activeLip.frames.length) {
-          activeRms = activeLip.frames[idx];
-        } else {
-          lipSyncRef.current = null;
-        }
-      }
+      const activeRms = cur.killActive ? 0 : clamp(ov?.mouthRms ?? rms, 0, 1);
       const effectiveRms = tracked ? Math.max(activeRms, clamp(tracked.mouth.open, 0, 1)) : activeRms;
 
       const mouthLevel = stepMouthSmoother(
@@ -548,15 +483,16 @@ export function Yuna2DAvatar({
       );
 
       // Continuous 60 FPS mouth opening, width (smile/vowel), and eye-squish envelopes
-      const mouthTarget = cur.killActive
+      const baseMouth = cur.killActive
         ? 0
         : typeof ov?.mouthRms === 'number'
           ? clamp(ov.mouthRms, 0, 1)
           : tracked
             ? clamp(Math.max(activeRms, tracked.mouth.open), 0, 1)
             : clamp(effectiveRms * 1.45, 0, 1);
+      const mouthTarget = Math.max(baseMouth, motion.surprise * 0.44);
       if (cur.killActive) {
-        smoothMouthOpen += (0 - smoothMouthOpen) * (1 - Math.exp(-dt / 0.045));
+        smoothMouthOpen = 0;
       } else if (typeof ov?.mouthRms === 'number') {
         smoothMouthOpen = mouthTarget;
       } else {
@@ -574,40 +510,27 @@ export function Yuna2DAvatar({
             1.18,
           )
         : 1.0;
-      smoothMouthWidth += (mouthWidthTarget - smoothMouthWidth) * (1 - Math.exp(-dt / 0.05));
+      const vowelWeight = clamp(rms * 4, 0, 1);
+      const wide = viseme === 'ee' || viseme === 'ih' ? vowelWeight : 0;
+      const rounded = viseme === 'oh' || viseme === 'ou' ? vowelWeight : 0;
+      const width = clamp(mouthWidthTarget + wide * 0.15 - motion.surprise * 0.22, 0.72, 1.18);
+      smoothMouthWidth += (width - smoothMouthWidth) * (1 - Math.exp(-dt / 0.05));
 
       const smileTarget = tracked
         ? clamp(tracked.expressions.smile, 0, 1)
         : clamp(0.25 + cur.pleasure * 0.45, 0, 1);
-      smoothSmile += (smileTarget - smoothSmile) * (1 - Math.exp(-dt / 0.05));
+      smoothSmile += (Math.max(smileTarget, motion.smile) - smoothSmile) * (1 - Math.exp(-dt / 0.05));
 
       const roundTarget = tracked
         ? clamp(tracked.mouth.ou * 0.8 + tracked.mouth.oh * 0.5, 0, 1)
         : 0;
-      smoothRound += (roundTarget - smoothRound) * (1 - Math.exp(-dt / 0.045));
+      smoothRound += (Math.max(roundTarget, motion.surprise, rounded) - smoothRound) * (1 - Math.exp(-dt / 0.045));
 
-      const blinkTarget =
-        typeof ov?.blink === 'boolean'
-          ? ov.blink
-            ? 1
-            : 0
-          : tracked
-            ? clamp((tracked.eyes.blinkLeft + tracked.eyes.blinkRight) * 0.5, 0, 1)
-            : blinking
-              ? 1
-              : 0;
-      if (typeof ov?.blink === 'boolean') {
-        smoothBlink = blinkTarget;
-      } else {
-        smoothBlink += (blinkTarget - smoothBlink) * (1 - Math.exp(-dt / 0.022));
-      }
-
-      const isClosedBlink =
-        typeof ov?.blink === 'boolean'
-          ? ov.blink
-          : tracked
-            ? smoothBlink >= 0.45
-            : blinking;
+      // MediaPipe and VRM use anatomical left/right. The front-facing PNG is screen-relative.
+      const forceBlink = cur.killActive ? true : ov?.blink;
+      leftClosed = forceBlink ?? eyeClosed(Math.max(motion.wink, tracked?.eyes.blinkLeft ?? Number(blinking)), leftClosed);
+      rightClosed = forceBlink ?? eyeClosed(tracked?.eyes.blinkRight ?? Number(blinking), rightClosed);
+      const isClosedBlink = leftClosed && rightClosed;
       const reportedMouthLevel = cur.killActive
         ? 0
         : tracked
@@ -651,6 +574,14 @@ export function Yuna2DAvatar({
         override: ov ?? trackedOverride,
       });
 
+      if (!cur.killActive && !ov) {
+        pose.rollDeg = clamp(pose.rollDeg + motion.roll * 11, -12.5, 12.5);
+        pose.pitch = clamp(pose.pitch + motion.pitch, -1, 1);
+        pose.gazeY = clamp(pose.gazeY + motion.gazeY, -1, 1);
+        pose.headBreathY += motion.pitch * 10;
+        pose.blushAlpha = Math.max(pose.blushAlpha, motion.blush);
+      }
+
       // ---- 1. Compose Head Assembly on Offscreen Canvas (tight HEAD_RECT for 4.5x faster blit) ----
       headCtx.clearRect(HEAD_RECT.x, HEAD_RECT.y, HEAD_RECT.w, HEAD_RECT.h);
       headCtx.drawImage(
@@ -672,13 +603,15 @@ export function Yuna2DAvatar({
         drawCheekBlush(452 + blushDx, 434 + blushDy, pose.blushAlpha);
       }
 
-      if (isClosedBlink) {
-        headCtx.drawImage(
-          assets.blinkOverlay,
-          BLINK_BOX.x + pose.yaw * (trackingNow ? 3.8 : 1.4),
-          BLINK_BOX.y + pose.pitch * (trackingNow ? 2.6 : 1.1),
-        );
-      } else {
+      if (leftClosed || rightClosed) {
+        const overlay = assets.blinkOverlay;
+        const half = overlay.width / 2;
+        const x = rightClosed ? 0 : half;
+        const width = isClosedBlink ? overlay.width : half;
+        headCtx.drawImage(overlay, x, 0, width, overlay.height,
+          BLINK_BOX.x + x, BLINK_BOX.y, width, overlay.height);
+      }
+      if (!isClosedBlink) {
         const irisDx = clamp(
           pose.gazeX * 6.5 + pose.yaw * (trackingNow ? 4.2 : 2.1),
           -9,
@@ -691,8 +624,8 @@ export function Yuna2DAvatar({
         );
         maskLeftCanvas ??= createAlphaMaskCanvas(assets.eyeMaskLeft, EYE_L.w, EYE_L.h);
         maskRightCanvas ??= createAlphaMaskCanvas(assets.eyeMaskRight, EYE_R.w, EYE_R.h);
-        drawClippedIris(assets.irisLeft, maskLeftCanvas, EYE_L, irisDx, irisDy);
-        drawClippedIris(assets.irisRight, maskRightCanvas, EYE_R, irisDx, irisDy);
+        if (!rightClosed) drawClippedIris(assets.irisLeft, maskLeftCanvas, EYE_L, irisDx, irisDy);
+        if (!leftClosed) drawClippedIris(assets.irisRight, maskRightCanvas, EYE_R, irisDx, irisDy);
       }
 
       // Always render Live2D continuous Bezier anime mouth onto mouthless head_clean.png (0.00 -> 1.00 seamless)
@@ -776,7 +709,7 @@ export function Yuna2DAvatar({
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [cameraMode, compact, targetFps]);
+  }, [cameraMode, compact, player, targetFps]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();

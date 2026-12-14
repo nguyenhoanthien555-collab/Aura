@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { buildMindStreamUrl, yunaApi } from '../api/client';
-import type { InnerMindEvent, MindSnapshotPayload } from '../types/yuna';
+import type { InnerMindEvent, KillSignal, MindSnapshotPayload } from '../types/yuna';
+import { CUE_EVENT, isAvatarCue } from '../utils/avatarPerformance';
 
 export type StreamConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'auth_required';
 
@@ -58,6 +59,7 @@ export function useMindStream(token: string): UseMindStreamResult {
     let active = true;
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
+    let lastSpeech = '';
 
     const connect = () => {
       if (!active) return;
@@ -82,6 +84,14 @@ export function useMindStream(token: string): UseMindStreamResult {
         if (!active) return;
         try {
           const ev = JSON.parse((rawEvent as MessageEvent<string>).data) as InnerMindEvent;
+          // Only live turns should animate speech. Snapshots include historical dialogue.
+          const key = ev.tick_index + '/' + ev.now_ms;
+          if (key !== lastSpeech && ev.outcome.status === 'thought_applied' && ev.outcome.spoken_text) {
+            lastSpeech = key;
+            window.dispatchEvent(new CustomEvent('yuna_speech', {
+              detail: { text: ev.outcome.spoken_text, mood: ev.mood },
+            }));
+          }
           lastTickRef.current = ev.tick_index;
           pushEvent(ev);
           setSnapshot((prev) =>
@@ -100,6 +110,33 @@ export function useMindStream(token: string): UseMindStreamResult {
         } catch {
           // Ignore malformed frame.
         }
+      });
+
+      source.addEventListener('avatar_cue', (rawEvent) => {
+        if (!active) return;
+        try {
+          const cue: unknown = JSON.parse(rawEvent.data);
+          if (isAvatarCue(cue)) window.dispatchEvent(new CustomEvent(CUE_EVENT, { detail: cue }));
+        } catch {
+          // Ignore malformed cues.
+        }
+      });
+
+      source.addEventListener('kill_switch', (rawEvent) => {
+        if (!active) return;
+        try {
+          const signal = JSON.parse(rawEvent.data) as KillSignal;
+          if (typeof signal.active !== 'boolean' || !Number.isSafeInteger(signal.generation)) return;
+          setSnapshot((prev) => prev && signal.generation >= prev.kill_switch.generation
+            ? { ...prev, kill_switch: signal }
+            : prev);
+        } catch {
+          // Ignore malformed signals.
+        }
+      });
+
+      source.addEventListener('stop_speech', () => {
+        if (active) window.dispatchEvent(new Event('yuna_stop_speech'));
       });
 
       source.addEventListener('lip_sync', (rawEvent) => {
@@ -143,7 +180,7 @@ export function useMindStream(token: string): UseMindStreamResult {
       };
     };
 
-    void refreshSnapshot();
+    // The server always sends a snapshot first. Avoid racing it with an older REST response.
     connect();
 
     return () => {

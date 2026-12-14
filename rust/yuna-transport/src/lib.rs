@@ -507,6 +507,7 @@ impl Transport {
                     .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
             )
             .route("/api/voice/lip-sync", post(mind_routes::push_voice_lip_sync))
+            .route("/api/avatar/cue", post(mind_routes::push_avatar_cue))
             .route("/api/voice/fillers", get(mind_routes::list_voice_fillers))
             .route(
                 "/api/voice/fillers/next",
