@@ -213,27 +213,27 @@ export function applyTrackedVrmPose(
   const gazeX = clampUnit(frame.eyes.gazeX, -1, 1);
   const gazeY = clampUnit(frame.eyes.gazeY, -1, 1);
 
-  vrm.scene.position.x += (leanX * 0.085 - vrm.scene.position.x) * boneAlpha;
-  vrm.scene.position.y += (-leanY * 0.035 - vrm.scene.position.y) * boneAlpha;
+  vrm.scene.position.x += (leanX * 0.042 - vrm.scene.position.x) * boneAlpha;
+  vrm.scene.position.y += (-leanY * 0.025 - vrm.scene.position.y) * boneAlpha;
 
   lerpVrmBone(
     vrm,
     'spine',
-    Math.sin(t * 1.45) * 0.005 + pitch * 0.06,
-    yaw * 0.11,
-    -roll * 0.10 + Math.sin(t * 0.5) * 0.004,
+    Math.sin(t * 1.45) * 0.005 + pitch * 0.04,
+    yaw * 0.06,
+    -roll * 0.05 + Math.sin(t * 0.5) * 0.004,
     boneAlpha
   );
   lerpVrmBone(
     vrm,
     'chest',
-    Math.sin(t * 1.45) * 0.008 + pitch * 0.10,
-    yaw * 0.17,
-    -roll * 0.15,
+    Math.sin(t * 1.45) * 0.008 + pitch * 0.07,
+    yaw * 0.10,
+    -roll * 0.09,
     boneAlpha
   );
-  lerpVrmBone(vrm, 'neck', pitch * 0.22, yaw * 0.28, -roll * 0.22, boneAlpha);
-  lerpVrmBone(vrm, 'head', pitch * 0.46, yaw * 0.58, -roll * 0.44, boneAlpha);
+  lerpVrmBone(vrm, 'neck', pitch * 0.16, yaw * 0.18, -roll * 0.16, boneAlpha);
+  lerpVrmBone(vrm, 'head', pitch * 0.34, yaw * 0.38, -roll * 0.32, boneAlpha);
 
   lerpVrmBone(vrm, 'leftEye', gazeY * 0.22, gazeX * 0.28, 0, boneAlpha);
   lerpVrmBone(vrm, 'rightEye', gazeY * 0.22, gazeX * 0.28, 0, boneAlpha);

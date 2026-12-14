@@ -257,24 +257,24 @@ export function stepRig25D(
 
   // Hair lags slightly behind head yaw + roll with under-damped bounce
   const hairTarget = trackingActive
-    ? state.yaw.value * 0.8 + state.roll.value * 0.65
+    ? state.yaw.value * 0.65 + state.roll.value * 0.5
     : state.yaw.value * 0.65 + state.roll.value * 0.55;
   state.hairLag = stepSpring(
     state.hairLag,
     hairTarget,
-    trackingActive ? 24 : 15,
-    trackingActive ? 4.6 : 3.8,
+    trackingActive ? 28 : 15,
+    trackingActive ? 5.2 : 3.8,
     dt,
   );
 
   const bodyXTarget = trackingActive
-    ? clamp((input.bodyLeanX ?? 0) * 0.85 + state.yaw.value * 0.35, -1.1, 1.1)
+    ? clamp((input.bodyLeanX ?? 0) * 0.8 + state.yaw.value * 0.3, -1.1, 1.1)
     : 0;
   const bodyYTarget = trackingActive
-    ? clamp((input.bodyLeanY ?? 0) * 0.75 + state.pitch.value * 0.25, -1.1, 1.1)
+    ? clamp((input.bodyLeanY ?? 0) * 0.65 + state.pitch.value * 0.2, -1.1, 1.1)
     : 0;
-  state.bodyX = stepSpring(state.bodyX, bodyXTarget, trackingActive ? 75 : 20, trackingActive ? 15 : 8, dt);
-  state.bodyY = stepSpring(state.bodyY, bodyYTarget, trackingActive ? 75 : 20, trackingActive ? 15 : 8, dt);
+  state.bodyX = stepSpring(state.bodyX, bodyXTarget, trackingActive ? 80 : 20, trackingActive ? 16 : 8, dt);
+  state.bodyY = stepSpring(state.bodyY, bodyYTarget, trackingActive ? 80 : 20, trackingActive ? 16 : 8, dt);
 
   // Continuous phase-accumulated human breathing (~15 BPM) so cycle transitions never jump
   const t = input.killActive ? 0 : state.elapsed;
@@ -302,12 +302,12 @@ export function stepRig25D(
   const bodyOffsetX = input.killActive
     ? 0
     : trackingActive
-      ? clamp(state.bodyX.value * 38, -44, 44)
+      ? clamp(state.bodyX.value * 32, -36, 36)
       : 0;
   const bodyOffsetY = input.killActive
     ? 0
     : trackingActive
-      ? clamp(state.bodyY.value * 24, -26, 26)
+      ? clamp(state.bodyY.value * 16, -18, 18)
       : 0;
 
   const smileBonus = trackingActive ? clamp(input.smileBoost ?? 0, 0, 1) * 0.24 : 0;
@@ -316,16 +316,16 @@ export function stepRig25D(
     : clamp((pleasure - 0.15) * 0.55 + state.speechPresence * 0.08 + smileBonus, 0, 0.45);
 
   const rollDeg = trackingActive
-    ? clamp(state.roll.value * 14.5 + state.yaw.value * 2.0 + microRoll, -16.0, 16.0)
+    ? clamp(state.roll.value * 11.5 + state.yaw.value * 1.5 + microRoll, -12.5, 12.5)
     : clamp(state.roll.value * 6.8 + microRoll, -9.5, 9.5);
   const hairLagX = trackingActive
-    ? clamp(-state.hairLag.value * 9.5, -11, 11)
+    ? clamp(-state.hairLag.value * 3.5, -4.5, 4.5)
     : clamp(-state.hairLag.value * 7.5, -10, 10);
   const hairLagDeg = trackingActive
-    ? clamp(state.hairLag.value * 5.8 + microRoll * 0.4, -7.2, 7.2)
+    ? clamp(state.hairLag.value * 2.2 + microRoll * 0.25, -3.0, 3.0)
     : clamp(state.hairLag.value * 4.5 + microRoll * 0.4, -6.5, 6.5);
   const bodyRollDeg = trackingActive
-    ? clamp(state.bodyRoll.value * 4.8 + Math.sin(t * 0.48) * 0.55 * driftScale, -6.8, 6.8)
+    ? clamp(state.bodyRoll.value * 4.2 + Math.sin(t * 0.48) * 0.55 * driftScale, -5.2, 5.2)
     : clamp(state.bodyRoll.value * 1.35 + Math.sin(t * 0.48) * 0.55 * driftScale, -3.2, 3.2);
 
   return {

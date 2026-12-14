@@ -32,8 +32,6 @@ const CANVAS_W = 768;
 const CANVAS_H = 1152;
 const NECK_PIVOT_X = 382;
 const NECK_PIVOT_Y = 512;
-const HAIR_BACK_PIVOT_X = 382;
-const HAIR_BACK_PIVOT_Y = 440;
 const BODY_PIVOT_X = 382;
 const BODY_PIVOT_Y = 860;
 
@@ -52,8 +50,6 @@ interface RigAssets {
   eyeMaskLeft: HTMLImageElement;
   eyeMaskRight: HTMLImageElement;
   blinkOverlay: HTMLImageElement;
-  mouthMid: HTMLImageElement;
-  mouthOpen: HTMLImageElement;
 }
 
 interface PoseOverride extends Partial<Rig25DTargets> {
@@ -69,6 +65,201 @@ function loadImage(src: string): Promise<HTMLImageElement> {
     img.onerror = () => reject(new Error(`Failed to load ${src}`));
     img.src = src;
   });
+}
+
+/**
+ * Converts a grayscale (L-mode) PNG mask whose alpha channel is 255 everywhere into
+ * an RGBA alpha-mask canvas where grayscale luminance drives opacity cleanly for `destination-in`.
+ */
+function createAlphaMaskCanvas(maskImg: HTMLImageElement, w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const mCtx = c.getContext('2d');
+  if (!mCtx) return c;
+  mCtx.drawImage(maskImg, 0, 0, w, h);
+  const imgData = mCtx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const lum = Math.round((d[i] + d[i + 1] + d[i + 2]) / 3);
+    d[i] = 255;
+    d[i + 1] = 255;
+    d[i + 2] = 255;
+    d[i + 3] = Math.round((lum * d[i + 3]) / 255);
+  }
+  mCtx.putImageData(imgData, 0, 0);
+  return c;
+}
+
+/**
+ * Renders a continuous C0-smooth Live2D anime Bezier mouth onto the mouthless head canvas
+ * spanning open [0..1], smile [0..1], widthFactor [0.72..1.18], and vowel roundness [0..1].
+ */
+function drawAnimeMouth(
+  mCtx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  open: number,
+  smile: number,
+  widthFactor: number,
+  roundness: number,
+): void {
+  const safeOpen = clamp(open, 0, 1);
+  const safeSmile = clamp(smile, 0, 1);
+  const safeRound = clamp(roundness, 0, 1);
+  const safeW = clamp(widthFactor, 0.72, 1.18);
+
+  const halfW = 19.5 * safeW * (1 - safeRound * 0.34) * (1 - safeOpen * 0.08);
+  const cornerLift = 1.6 + safeSmile * 3.2 - safeRound * 1.4;
+  const lx = cx - halfW;
+  const rx = cx + halfW;
+  const cornerY = cy - cornerLift;
+
+  if (safeOpen < 0.035) {
+    // Soft peach lower-lip blush + gloss highlight + delicate hand-drawn anime closed smile
+    mCtx.save();
+    mCtx.fillStyle = 'rgba(242, 186, 174, 0.42)';
+    mCtx.beginPath();
+    mCtx.ellipse(cx, cy + 2.6, Math.max(8, halfW * 0.56), 2.8, 0, 0, Math.PI * 2);
+    mCtx.fill();
+
+    mCtx.fillStyle = 'rgba(255, 251, 249, 0.78)';
+    mCtx.beginPath();
+    mCtx.ellipse(cx - 1.2, cy + 2.2, 2.2, 1.0, 0, 0, Math.PI * 2);
+    mCtx.fill();
+
+    const closedMidY = cy + 1.2;
+    mCtx.strokeStyle = '#6b4641';
+    mCtx.lineWidth = 1.55;
+    mCtx.lineCap = 'round';
+    mCtx.beginPath();
+    mCtx.moveTo(lx, cornerY);
+    mCtx.quadraticCurveTo(cx, closedMidY, rx, cornerY);
+    mCtx.stroke();
+
+    // Crisp outer-corner taper accents matching Yuna's resting smile linework
+    mCtx.lineWidth = 2.05;
+    mCtx.beginPath();
+    mCtx.moveTo(lx, cornerY);
+    mCtx.quadraticCurveTo(lx + halfW * 0.16, cornerY + 0.55, lx + halfW * 0.26, cornerY + 0.85);
+    mCtx.moveTo(rx, cornerY);
+    mCtx.quadraticCurveTo(rx - halfW * 0.16, cornerY + 0.55, rx - halfW * 0.26, cornerY + 0.85);
+    mCtx.stroke();
+    mCtx.restore();
+    return;
+  }
+
+  // Smooth C0-continuous upper-lip lift from the closed center point (1.2 -> negative arch)
+  const partBlend = clamp((safeOpen - 0.035) / 0.14, 0, 1);
+  const closedMidOffset = 1.2;
+  const openUpperOffset = -0.6 - safeOpen * 2.2 - safeSmile * 0.6 - safeRound * 2.0;
+  const upperMidY = cy + closedMidOffset * (1 - partBlend) + openUpperOffset * partBlend;
+  const lowerMidY = cy + 1.4 + safeOpen * 15.6;
+
+  mCtx.save();
+
+  // Subtle lower-lip soft shadow below the parted mouth
+  mCtx.fillStyle = 'rgba(242, 186, 174, 0.32)';
+  mCtx.beginPath();
+  mCtx.ellipse(cx, lowerMidY + 2.2, Math.max(7, halfW * 0.48), 2.4, 0, 0, Math.PI * 2);
+  mCtx.fill();
+
+  // Define closed mouth interior cavity path (gently arched top lip + soft rounded U bottom lip)
+  const traceCavity = () => {
+    mCtx.beginPath();
+    mCtx.moveTo(lx, cornerY);
+    mCtx.quadraticCurveTo(cx, upperMidY, rx, cornerY);
+    mCtx.bezierCurveTo(
+      rx - halfW * 0.08,
+      cy + (lowerMidY - cy) * 0.72,
+      cx + halfW * 0.48,
+      lowerMidY,
+      cx,
+      lowerMidY,
+    );
+    mCtx.bezierCurveTo(
+      cx - halfW * 0.48,
+      lowerMidY,
+      lx + halfW * 0.08,
+      cy + (lowerMidY - cy) * 0.72,
+      lx,
+      cornerY,
+    );
+    mCtx.closePath();
+  };
+
+  // Fill cavity with warm shadowed anime gradient, coral tongue dome & optional clean upper teeth
+  mCtx.save();
+  traceCavity();
+  mCtx.clip();
+
+  const cavTop = Math.min(cornerY, upperMidY) - 1;
+  const cavBot = lowerMidY + 1;
+  const cavGrad = mCtx.createLinearGradient(cx, cavTop, cx, cavBot);
+  cavGrad.addColorStop(0, '#8e4443');
+  cavGrad.addColorStop(0.45, '#cf675e');
+  cavGrad.addColorStop(1, '#ea877c');
+  mCtx.fillStyle = cavGrad;
+  mCtx.fillRect(lx - 4, cavTop, halfW * 2 + 8, cavBot - cavTop + 2);
+
+  // Soft coral tongue dome inside lower half of cavity
+  const cavH = Math.max(1.5, cavBot - cavTop);
+  const tongueY = cavBot - cavH * 0.14;
+  const tongueGrad = mCtx.createRadialGradient(cx, tongueY, 1, cx, tongueY, halfW * 0.74);
+  tongueGrad.addColorStop(0, '#fca996');
+  tongueGrad.addColorStop(1, 'rgba(240, 128, 116, 0)');
+  mCtx.fillStyle = tongueGrad;
+  mCtx.beginPath();
+  mCtx.ellipse(cx, tongueY, halfW * 0.72, Math.max(2, cavH * 0.44), 0, 0, Math.PI * 2);
+  mCtx.fill();
+
+  // Clean upper teeth crescent appearing naturally when mouth opens
+  if (safeOpen > 0.18) {
+    const teethFrac = clamp((safeOpen - 0.18) / 0.82, 0, 1);
+    const teethH = 2.0 + teethFrac * 1.9;
+    mCtx.fillStyle = 'rgba(255, 252, 250, 0.94)';
+    mCtx.beginPath();
+    mCtx.moveTo(lx - 2, cornerY - 2);
+    mCtx.lineTo(rx + 2, cornerY - 2);
+    mCtx.lineTo(rx - 1, upperMidY + teethH);
+    mCtx.quadraticCurveTo(cx, upperMidY + teethH + 1.2, lx + 1, upperMidY + teethH);
+    mCtx.closePath();
+    mCtx.fill();
+  }
+  mCtx.restore();
+
+  // Crisp upper lip stroke + delicate lower lip contour
+  mCtx.strokeStyle = '#68433e';
+  mCtx.lineWidth = 1.65;
+  mCtx.lineCap = 'round';
+  mCtx.beginPath();
+  mCtx.moveTo(lx, cornerY);
+  mCtx.quadraticCurveTo(cx, upperMidY, rx, cornerY);
+  mCtx.stroke();
+
+  mCtx.strokeStyle = 'rgba(116, 74, 68, 0.70)';
+  mCtx.lineWidth = 1.05;
+  mCtx.beginPath();
+  mCtx.moveTo(rx, cornerY);
+  mCtx.bezierCurveTo(
+    rx - halfW * 0.08,
+    cy + (lowerMidY - cy) * 0.72,
+    cx + halfW * 0.48,
+    lowerMidY,
+    cx,
+    lowerMidY,
+  );
+  mCtx.bezierCurveTo(
+    cx - halfW * 0.48,
+    lowerMidY,
+    lx + halfW * 0.08,
+    cy + (lowerMidY - cy) * 0.72,
+    lx,
+    cornerY,
+  );
+  mCtx.stroke();
+
+  mCtx.restore();
 }
 
 export function Yuna2DAvatar({
@@ -97,7 +288,7 @@ export function Yuna2DAvatar({
   const stateRef = useRef({ mood, pleasure, arousal, killActive });
   stateRef.current = { mood, pleasure, arousal, killActive };
 
-  // Preload all 10 ultra-lightweight 2.5D rig layers (~1.6 MB total, 0 WebGL VRAM)
+  // Preload ultra-lightweight 2.5D rig layers (~1.5 MB total, 0 WebGL VRAM)
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -109,8 +300,6 @@ export function Yuna2DAvatar({
       loadImage(`${RIG_BASE}/eye_mask_left.png`),
       loadImage(`${RIG_BASE}/eye_mask_right.png`),
       loadImage(`${RIG_BASE}/blink_overlay.png`),
-      loadImage(`${RIG_BASE}/mouth_mid.png`),
-      loadImage(`${RIG_BASE}/mouth_open.png`),
     ])
       .then(
         ([
@@ -122,8 +311,6 @@ export function Yuna2DAvatar({
           eyeMaskLeft,
           eyeMaskRight,
           blinkOverlay,
-          mouthMid,
-          mouthOpen,
         ]) => {
           if (cancelled) return;
           assetsRef.current = {
@@ -135,8 +322,6 @@ export function Yuna2DAvatar({
             eyeMaskLeft,
             eyeMaskRight,
             blinkOverlay,
-            mouthMid,
-            mouthOpen,
           };
           setLoaded(true);
           document.documentElement.dataset.vrmLoaded = 'true';
@@ -238,31 +423,25 @@ export function Yuna2DAvatar({
     let trackedBlink = false;
     let smoothMouthOpen = 0;
     let smoothMouthWidth = 1.0;
+    let smoothSmile = 0.25;
+    let smoothRound = 0;
     let smoothBlink = 0;
     let prevTrackingActive = false;
     document.documentElement.dataset.trackingActive = 'false';
     let currentSprite: SpriteKey = 'idle';
+    let maskLeftCanvas: HTMLCanvasElement | null = null;
+    let maskRightCanvas: HTMLCanvasElement | null = null;
 
     const drawClippedIris = (
       iris: HTMLImageElement,
-      mask: HTMLImageElement,
+      mask: CanvasImageSource,
       box: { x: number; y: number; w: number; h: number },
       dx: number,
       dy: number,
-      squish = 0,
     ) => {
       eyeCtx.clearRect(0, 0, eyeCanvas.width, eyeCanvas.height);
       eyeCtx.globalCompositeOperation = 'source-over';
       eyeCtx.drawImage(iris, dx, dy);
-      if (squish > 0.01) {
-        const lidH = box.h * squish * 0.72;
-        const grad = eyeCtx.createLinearGradient(0, 0, 0, lidH + 6);
-        grad.addColorStop(0, 'rgba(252, 232, 218, 0.96)');
-        grad.addColorStop(0.75, 'rgba(66, 48, 56, 0.78)');
-        grad.addColorStop(1, 'rgba(66, 48, 56, 0)');
-        eyeCtx.fillStyle = grad;
-        eyeCtx.fillRect(0, 0, box.w, lidH + 6);
-      }
       eyeCtx.globalCompositeOperation = 'destination-in';
       eyeCtx.drawImage(mask, 0, 0);
       eyeCtx.globalCompositeOperation = 'source-over';
@@ -390,12 +569,22 @@ export function Yuna2DAvatar({
             1.0 +
               tracked.expressions.smile * 0.14 +
               (tracked.mouth.ee + tracked.mouth.ih) * 0.10 -
-              (tracked.mouth.ou * 0.22 + tracked.mouth.oh * 0.14),
-            0.82,
-            1.16,
+              (tracked.mouth.ou * 0.24 + tracked.mouth.oh * 0.14),
+            0.72,
+            1.18,
           )
         : 1.0;
       smoothMouthWidth += (mouthWidthTarget - smoothMouthWidth) * (1 - Math.exp(-dt / 0.05));
+
+      const smileTarget = tracked
+        ? clamp(tracked.expressions.smile, 0, 1)
+        : clamp(0.25 + cur.pleasure * 0.45, 0, 1);
+      smoothSmile += (smileTarget - smoothSmile) * (1 - Math.exp(-dt / 0.05));
+
+      const roundTarget = tracked
+        ? clamp(tracked.mouth.ou * 0.8 + tracked.mouth.oh * 0.5, 0, 1)
+        : 0;
+      smoothRound += (roundTarget - smoothRound) * (1 - Math.exp(-dt / 0.045));
 
       const blinkTarget =
         typeof ov?.blink === 'boolean'
@@ -417,7 +606,7 @@ export function Yuna2DAvatar({
         typeof ov?.blink === 'boolean'
           ? ov.blink
           : tracked
-            ? smoothBlink >= 0.50
+            ? smoothBlink >= 0.45
             : blinking;
       const reportedMouthLevel = cur.killActive
         ? 0
@@ -500,51 +689,24 @@ export function Yuna2DAvatar({
           -6,
           6,
         );
-        const eyeSquish = tracked && smoothBlink > 0.06 ? clamp(smoothBlink, 0, 0.49) : 0;
-        drawClippedIris(assets.irisLeft, assets.eyeMaskLeft, EYE_L, irisDx, irisDy, eyeSquish);
-        drawClippedIris(assets.irisRight, assets.eyeMaskRight, EYE_R, irisDx, irisDy, eyeSquish);
+        maskLeftCanvas ??= createAlphaMaskCanvas(assets.eyeMaskLeft, EYE_L.w, EYE_L.h);
+        maskRightCanvas ??= createAlphaMaskCanvas(assets.eyeMaskRight, EYE_R.w, EYE_R.h);
+        drawClippedIris(assets.irisLeft, maskLeftCanvas, EYE_L, irisDx, irisDy);
+        drawClippedIris(assets.irisRight, maskRightCanvas, EYE_R, irisDx, irisDy);
       }
 
-      if (!cur.killActive && smoothMouthOpen > 0.025) {
-        const concealAlpha = clamp((smoothMouthOpen - 0.02) / 0.07, 0, 1);
-        headCtx.save();
-        headCtx.translate(MOUTH_BOX.x + 34, MOUTH_BOX.y + 23);
-        headCtx.scale(1.0, 0.44);
-        const concealGrad = headCtx.createRadialGradient(0, 0, 22, 0, 0, 32);
-        concealGrad.addColorStop(0, `rgba(254, 236, 222, ${concealAlpha.toFixed(3)})`);
-        concealGrad.addColorStop(1, 'rgba(254, 236, 222, 0)');
-        headCtx.fillStyle = concealGrad;
-        headCtx.beginPath();
-        headCtx.arc(0, 0, 32, 0, Math.PI * 2);
-        headCtx.fill();
-        headCtx.restore();
-
-        const anchorX = MOUTH_BOX.x + 34 + pose.yaw * (trackingNow ? 4.8 : 2.2);
-        const anchorY = MOUTH_BOX.y + 16 + pose.pitch * (trackingNow ? 3.4 : 1.5);
-        const blendToOpen = clamp((smoothMouthOpen - 0.36) / 0.28, 0, 1);
-        const fadeIn = clamp((smoothMouthOpen - 0.025) / 0.11, 0, 1);
-        const midAlpha = fadeIn * (1 - blendToOpen);
-        const openAlpha = fadeIn * blendToOpen;
-        const midScaleY = 0.22 + clamp(smoothMouthOpen / 0.46, 0, 1.2) * 0.82;
-        const openScaleY = 0.66 + clamp((smoothMouthOpen - 0.30) / 0.70, 0, 1) * 0.46;
-
-        if (midAlpha > 0.01) {
-          headCtx.save();
-          headCtx.globalAlpha = midAlpha;
-          headCtx.translate(anchorX, anchorY);
-          headCtx.scale(smoothMouthWidth, midScaleY);
-          headCtx.drawImage(assets.mouthMid, -34, -16);
-          headCtx.restore();
-        }
-        if (openAlpha > 0.01) {
-          headCtx.save();
-          headCtx.globalAlpha = openAlpha;
-          headCtx.translate(anchorX, anchorY);
-          headCtx.scale(smoothMouthWidth, openScaleY);
-          headCtx.drawImage(assets.mouthOpen, -34, -16);
-          headCtx.restore();
-        }
-      }
+      // Always render Live2D continuous Bezier anime mouth onto mouthless head_clean.png (0.00 -> 1.00 seamless)
+      const mouthCx = MOUTH_BOX.x + 34 + pose.yaw * (trackingNow ? 5.6 : 2.2);
+      const mouthCy = MOUTH_BOX.y + 23 + pose.pitch * (trackingNow ? 3.8 : 1.5);
+      drawAnimeMouth(
+        headCtx,
+        mouthCx,
+        mouthCy,
+        cur.killActive ? 0 : smoothMouthOpen,
+        cur.killActive ? 0 : smoothSmile,
+        smoothMouthWidth,
+        cur.killActive ? 0 : smoothRound,
+      );
 
       // ---- 2. Render Multi-Plane 2.5D Stack onto Main Transparent Canvas ----
       ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
@@ -557,20 +719,33 @@ export function Yuna2DAvatar({
       ctx.scale(baseScale, baseScale);
       ctx.translate(-CANVAS_W * 0.5, -CANVAS_H + baseOffsetY);
 
-      // Layer 0: Hair Back (counter-parallax + spring lag behind neck/headphones)
+      const scaleX25d = 1 - Math.abs(pose.yaw) * (trackingNow ? 0.045 : 0.022);
+      const scaleY25d = 1 - Math.max(0, pose.pitch) * (trackingNow ? 0.030 : 0.015);
+      const headTx = NECK_PIVOT_X + pose.yaw * (trackingNow ? 4.8 : 3.5) + pose.bodyOffsetX;
+      const headTy =
+        NECK_PIVOT_Y +
+        pose.pitch * (trackingNow ? 6.5 : 4.0) +
+        pose.bodyOffsetY +
+        pose.headBreathY;
+
+      // Layer 0: Unbroken Lower Bob & Behind-Neck Hair synced cleanly behind torso & head
       ctx.save();
       ctx.translate(
-        HAIR_BACK_PIVOT_X + pose.hairLagX + pose.bodyOffsetX * 0.86,
-        HAIR_BACK_PIVOT_Y + pose.bodyOffsetY * 0.86 + pose.headBreathY * 0.72,
+        NECK_PIVOT_X + pose.yaw * (trackingNow ? 4.2 : 2.5) + pose.bodyOffsetX + pose.hairLagX * 0.5,
+        NECK_PIVOT_Y +
+          pose.pitch * (trackingNow ? 5.5 : 3.0) +
+          pose.bodyOffsetY +
+          pose.headBreathY,
       );
-      ctx.rotate((pose.hairLagDeg * Math.PI) / 180);
-      ctx.drawImage(assets.hairBack, -HAIR_BACK_PIVOT_X, -HAIR_BACK_PIVOT_Y);
+      ctx.rotate(((pose.rollDeg + pose.hairLagDeg * 0.45) * Math.PI) / 180);
+      ctx.scale(scaleX25d, scaleY25d);
+      ctx.drawImage(assets.hairBack, -NECK_PIVOT_X, -NECK_PIVOT_Y);
       ctx.restore();
 
-      // Layer 1: Body + Headphones + Extended Neck (asymmetric human breathing + gentle shoulder sway)
+      // Layer 1: Body + Crisp Headphones + Smooth Extended Neck (shared bodyOffsetX/Y)
       ctx.save();
       ctx.translate(
-        BODY_PIVOT_X + pose.yaw * (trackingNow ? 5.5 : 2.0) + pose.bodyOffsetX,
+        BODY_PIVOT_X + pose.yaw * (trackingNow ? 2.5 : 1.5) + pose.bodyOffsetX,
         BODY_PIVOT_Y + pose.bodyOffsetY + pose.breathY,
       );
       ctx.rotate((pose.bodyRollDeg * Math.PI) / 180);
@@ -578,20 +753,11 @@ export function Yuna2DAvatar({
       ctx.drawImage(assets.bodyNeck, -BODY_PIVOT_X, -BODY_PIVOT_Y);
       ctx.restore();
 
-      // Layer 2: Head Assembly pivoting cleanly on Neck Joint with phase-lagged breath float & 2.5D foreshortening
+      // Layer 2: Head Assembly pivoting cleanly on Neck Joint (zero asymmetric eye skew)
       ctx.save();
-      ctx.translate(
-        NECK_PIVOT_X + pose.yaw * (trackingNow ? 11.5 : 6.2) + pose.bodyOffsetX * 1.05,
-        NECK_PIVOT_Y +
-          pose.pitch * (trackingNow ? 11.0 : 5.0) +
-          pose.bodyOffsetY * 1.05 +
-          pose.headBreathY,
-      );
+      ctx.translate(headTx, headTy);
       ctx.rotate((pose.rollDeg * Math.PI) / 180);
-      const scaleX25d = 1 - Math.abs(pose.yaw) * (trackingNow ? 0.068 : 0.026);
-      const scaleY25d = 1 - Math.max(0, pose.pitch) * (trackingNow ? 0.042 : 0.016);
-      const skewY25d = trackingNow ? pose.yaw * 0.024 : 0;
-      ctx.transform(scaleX25d, skewY25d, 0, scaleY25d, 0, 0);
+      ctx.scale(scaleX25d, scaleY25d);
       ctx.drawImage(
         headCanvas,
         HEAD_RECT.x,

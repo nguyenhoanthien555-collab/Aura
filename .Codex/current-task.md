@@ -1,4 +1,22 @@
-# Current Task — Responsive 60 FPS 2.5D/3D Head Tracking & Continuous Mouth Morphing — COMPLETE & VERIFIED (2026-12-13 17:04)
+# Current Task — Full-Frame 2.5D Rig Reconstruction, Live2D Anime Mouth & Centered 3D Framing — COMPLETE & VERIFIED (2026-12-14 08:36)
+
+- **Visual Defects Caught by Full-Frame Audit**:
+  - **2.5D hair/headphone/neck seams**: Legacy `hair_back.png` left a giant U-hole and exposed transparent gaps at `±12°` tilt; `body_neck.png` lost cool-grey metallic headphone bevel highlights `(67, 70, 87)` to `is_purple` and carried slight neck stripes/notches; `head_clean.png` inherited 1px jaw whiskers, comb slashes, and dark headphone-rim slivers.
+  - **Blurry mouth crossfade & eye-mask/blink artifacts**: Crossfading `mouth_mid.png`/`mouth_open.png` produced double-outline blur; grayscale L-mode `eye_mask_left/right.png` (`alpha=255` everywhere) bypassed `destination-in` clipping; partial-blink skin overlay and iris scaling produced double-eyelash/crescent artifacts.
+  - **Off-center 3D VRM portrait framing**: Cumulative yaw + `leanX` pushed Yuna's face toward the viewport edge in `720×1080` portrait mode.
+- **Fixes Implemented**:
+  - **Pristine 3-Layer 2.5D Rig ([body_neck.png](../web-studio/public/avatar-2d/rig/body_neck.png), [hair_back.png](../web-studio/public/avatar-2d/rig/hair_back.png), [head_clean.png](../web-studio/public/avatar-2d/rig/head_clean.png))**: Rebuilt from `idle.png` with protected cool-grey headphone bevels + interior hole close + Gaussian-smoothed barcode-free extended neck (`x=338..425`), harmonically inpainted mouthless `head_clean.png` (whisker/comb/rim clean), and a continuous anime-outlined bob-hair `hair_back.png` curtain (`y_bot=562+4*t²`, face-zone excluded, `0` interior holes at `±12°` tilt).
+  - **Continuous 60 FPS Live2D Bezier Mouth, Crisp 2-State Blink & Synced Rig ([Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx), [rig25d.ts](../web-studio/src/utils/rig25d.ts), [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts))**: Replaced PNG oval mouth blend with C0-continuous `drawAnimeMouth()`, added `createAlphaMaskCanvas()` for true RGBA iris clipping, switched to crisp 2-state anime blink (`smoothBlink >= 0.45`), synchronized `1.0×` `bodyOffsetX/Y`, coupled `hair_back` lag (`0.5× X`, `0.45× deg`), removed asymmetric `skewY25d`, and tightened anatomical bounds (`rollDeg ±12.5°`, `bodyRollDeg ±5.2°`, `hairLagX ±4.5px`, `hairLagDeg ±3.0°`, `bodyOffsetX ±36px`, `bodyOffsetY ±18px`).
+  - **Centered 3D VRM Framing ([vrmLookDev.ts](../web-studio/src/utils/vrmLookDev.ts))**: Balanced `applyTrackedVrmPose` (`leanX * 0.042`, `leanY * 0.025`, toned head/neck/chest/spine gains) so Yuna stays centered inside the `720×1080` portrait stage.
+- **Verified**:
+  - `rebuild_rig_layers.py`: `Tilt L (-12deg)` interior holes `0`, `Tilt R (+12deg)` interior holes `0`.
+  - `pnpm --dir D:\YUNA\web-studio test -- --run`: `35/35` passed; `pnpm --dir D:\YUNA\web-studio run build`: clean (`tsc -b && vite build`, `4.61s`).
+  - **Chrome CDP Full-Frame Audit**: `draw_to_raf_ratio = 1.0` (`58 draws / 58 rAF` in `1.0s`), `overflow_x = false`, `stage_fps_value = "60"`, smooth continuous mouth diffs (`[2.594, 5.117, 8.101, 8.403, 2.717, 11.328, 9.835]`), `stage_3d.trackingActive = "true"` (`47.42%` `a=0`), `right_zero_alpha_pct = 41.48%`, `left_zero_alpha_pct = 42.42%`, `0` console errors / exceptions ([stage_tracking_2d.png](../web-studio/screenshots/stage_tracking_2d.png), [stage_tracking_2d_right.png](../web-studio/screenshots/stage_tracking_2d_right.png), [stage_tracking_2d_left.png](../web-studio/screenshots/stage_tracking_2d_left.png), [stage_tracking_3d.png](../web-studio/screenshots/stage_tracking_3d.png), [studio_camera_tracking.png](../web-studio/screenshots/studio_camera_tracking.png)).
+  - **Real Hardware Webcam Check**: Auto-selected `Integrated Camera (30c9:0042)` (`640×480`, `mean=117.16`, `maxLum=221`, `hasBlackWarning=false`, `hasErrorBanner=false`, `trackingLive=true`). Note: `faceLocked=false` only because no user sat in front of the camera during the automated run.
+
+---
+
+# Previous Task — Responsive 60 FPS 2.5D/3D Head Tracking & Continuous Mouth Morphing — COMPLETE & VERIFIED (2026-12-13 17:04)
 
 - **Diagnosed Root Causes**:
   - **Stiff head/body motion**: [faceTracking.ts](../web-studio/src/utils/faceTracking.ts) normalized normal webcam turns over wide radian divisors (`0.65 / 0.50 / 0.52`), lacked initial auto-recentering for below-eye laptop webcams (`pitch ~ -0.30`, `y ~ +0.72`), and [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx) / [rig25d.ts](../web-studio/src/utils/rig25d.ts) constrained tracking to tiny displacements (`6.2px` yaw, `5.0px` pitch, `6.8°` roll, ignored `head.y`).

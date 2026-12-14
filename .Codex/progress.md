@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-14 08:36 — Full-Frame 2.5D Rig Reconstruction, Continuous Live2D Anime Mouth & Centered 3D Framing
+
+- **2.5D Rig Layer Reconstruction (`web-studio/public/avatar-2d/rig/`)**:
+  - Rebuilt [body_neck.png](../web-studio/public/avatar-2d/rig/body_neck.png) from [idle.png](../web-studio/public/avatar-2d/idle.png) preserving cool-grey metallic headphone bevels (`|r-g|<=12, b-r<=28`), closing 1–6px interior holes, smoothing extended neck skin (`x=338..425`) without vertical stripes or V-scar, and stripping stray outer bristles.
+  - Rebuilt [head_clean.png](../web-studio/public/avatar-2d/rig/head_clean.png) removing disconnected scraps, 1px jaw whiskers (`x=335..339, 424..428`), comb slashes, and clinging dark headphone-rim pixels, with harmonically inpainted mouthless porcelain skin (`x=355..409, y=467..487`).
+  - Rebuilt [hair_back.png](../web-studio/public/avatar-2d/rig/hair_back.png) excluding the face/eye zone and replacing fragmented back hair with a continuous anime-inked bob-hair curtain (`x=268..496`, `y_bot=562+4*t²`, subtle vertical strand shading, dark-violet hem outline), yielding **`0` interior holes** at both `-12°` and `+12°` tilt.
+- **Continuous 60 FPS Live2D Mouth, Crisp 2-State Blink & Centered 3D Framing (`web-studio/src/`)**:
+  - Updated [Yuna2DAvatar.tsx](../web-studio/src/components/Yuna2DAvatar.tsx): replaced `mouth_mid.png`/`mouth_open.png` alpha crossfade with C0-continuous Bezier `drawAnimeMouth()`, added `createAlphaMaskCanvas()` for grayscale L-mode eye masks, restored crisp 2-state anime blink (`smoothBlink >= 0.45`, zero crescent/double-eyelash/speckle), synchronized `1.0×` `bodyOffsetX/Y`, coupled `hair_back` lag (`0.5× X`, `0.45× deg`), and removed asymmetric `skewY25d`.
+  - Tightened anatomical tracking limits in [rig25d.ts](../web-studio/src/utils/rig25d.ts) + [rig25d.test.ts](../web-studio/src/utils/rig25d.test.ts) (`rollDeg ±12.5°`, `bodyRollDeg ±5.2°`, `hairLagX ±4.5px`, `hairLagDeg ±3.0°`, `bodyOffsetX ±36px`, `bodyOffsetY ±18px`).
+  - Balanced portrait centering in [vrmLookDev.ts](../web-studio/src/utils/vrmLookDev.ts) (`applyTrackedVrmPose` `leanX * 0.042`, `leanY * 0.025`, calibrated head/neck/chest/spine gains).
+- **Verified**: `35/35` Vitest + clean `tsc -b && vite build` (`4.61s`), real-hardware `Integrated Camera (30c9:0042)` (`640×480`, `mean=117.16`, `maxLum=221`, `hasBlackWarning=false`, `trackingLive=true`), and Chrome CDP full-frame audit (`58 draws / 58 rAF`, `draw_to_raf_ratio=1.0`, smooth mouth diffs `2.594 / 5.117 / 8.101 / 8.403 / 2.717 / 11.328 / 9.835`, `stage_3d.trackingActive=true`, `0` console/page errors; [stage_tracking_2d.png](../web-studio/screenshots/stage_tracking_2d.png), [stage_tracking_2d_right.png](../web-studio/screenshots/stage_tracking_2d_right.png), [stage_tracking_2d_left.png](../web-studio/screenshots/stage_tracking_2d_left.png), [stage_tracking_3d.png](../web-studio/screenshots/stage_tracking_3d.png), [studio_camera_tracking.png](../web-studio/screenshots/studio_camera_tracking.png)).
+
 ## 2026-12-13 17:04 — Responsive 60 FPS 2.5D/3D Head Tracking & Continuous Mouth Morphing
 
 - **Head Responsiveness, Auto-Recenter & 60 Hz Capture (`web-studio/`)**:
