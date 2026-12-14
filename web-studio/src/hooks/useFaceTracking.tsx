@@ -12,12 +12,14 @@ import type {
   FaceTrackingFrame,
   TrackingCalibration,
   TrackingSettings,
+  TrackingTelemetry,
 } from '../types/yuna';
 import {
+  type CalibrationSample,
   DEFAULT_TRACKING_CALIBRATION,
   DEFAULT_TRACKING_SETTINGS,
-  type RawHeadPose,
   TrackingFilterBank,
+  computeMedianCalibration,
   createInactiveTrackingFrame,
   isVirtualCameraLabel,
   mapBlendshapesToFrame,
@@ -184,6 +186,7 @@ export function useFaceTrackingReceiver(
 export interface FaceTrackingControllerValue {
   running: boolean;
   loadingModel: boolean;
+  calibrating: boolean;
   faceDetected: boolean;
   fps: number;
   error: string | null;
@@ -198,6 +201,7 @@ export interface FaceTrackingControllerValue {
   settings: TrackingSettings;
   updateSettings: (patch: Partial<TrackingSettings>) => void;
   livePose: FaceTrackingFrame | null;
+  liveTelemetry: TrackingTelemetry | null;
   start: (overrideDeviceId?: string) => Promise<void>;
   stop: () => void;
   recenter: () => void;
@@ -240,6 +244,7 @@ export function FaceTrackingProvider({
 }) {
   const [running, setRunning] = useState(false);
   const [loadingModel, setLoadingModel] = useState(false);
+  const [calibrating, setCalibrating] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
   const [fps, setFps] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -250,6 +255,7 @@ export function FaceTrackingProvider({
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [settings, setSettings] = useState<TrackingSettings>(() => loadSavedSettings());
   const [livePose, setLivePose] = useState<FaceTrackingFrame | null>(null);
+  const [liveTelemetry, setLiveTelemetry] = useState<TrackingTelemetry | null>(null);
 
   const captureVideoRef = useRef<HTMLVideoElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -265,9 +271,15 @@ export function FaceTrackingProvider({
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const calibrationRef = useRef<TrackingCalibration>({ ...DEFAULT_TRACKING_CALIBRATION });
-  const autoCalibCountRef = useRef(0);
-  const autoCalibAccumRef = useRef<RawHeadPose>({ yaw: 0, pitch: 0, roll: 0, x: 0, y: 0 });
-  const lastRawPoseRef = useRef<RawHeadPose | null>(null);
+  const calibSamplesRef = useRef<CalibrationSample[]>([]);
+  const calibTargetRef = useRef<number>(10);
+  const calibActiveRef = useRef<boolean>(false);
+  const calibReadyAtRef = useRef<number>(0);
+  const lastSampleRef = useRef<CalibrationSample | null>(null);
+  const lastValidFrameRef = useRef<FaceTrackingFrame | null>(null);
+  const lastValidTelemetryRef = useRef<TrackingTelemetry | null>(null);
+  const lastFaceSeenMsRef = useRef<number>(0);
+  const decayDoneRef = useRef<boolean>(true);
   const filterBankRef = useRef(new TrackingFilterBank(settings.smoothing));
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -462,9 +474,11 @@ export function FaceTrackingProvider({
     runningRef.current = false;
     setRunning(false);
     setLoadingModel(false);
+    setCalibrating(false);
     setFaceDetected(false);
     setFps(0);
     setLivePose(null);
+    setLiveTelemetry(null);
     setActiveCameraLabel('');
     setActiveResolution('');
     setBlackFrameWarning(null);
@@ -527,9 +541,14 @@ export function FaceTrackingProvider({
     }
     stopMicAssist();
     filterBankRef.current.reset();
-    lastRawPoseRef.current = null;
-    autoCalibCountRef.current = 0;
-    autoCalibAccumRef.current = { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0 };
+    lastSampleRef.current = null;
+    lastValidFrameRef.current = null;
+    lastValidTelemetryRef.current = null;
+    lastFaceSeenMsRef.current = 0;
+    decayDoneRef.current = true;
+    calibSamplesRef.current = [];
+    calibActiveRef.current = false;
+    calibReadyAtRef.current = 0;
     calibrationRef.current = { ...DEFAULT_TRACKING_CALIBRATION };
   }, [broadcastFrame, stopMicAssist]);
 
@@ -624,14 +643,19 @@ export function FaceTrackingProvider({
     const blendshapes = result.faceBlendshapes?.[0]?.categories;
     const matrix = result.facialTransformationMatrixes?.[0]?.data;
 
-    // Draw optional lavender landmark overlay on Studio preview canvas.
+    // Draw pixel-exact lavender landmark overlay + aqua iris dots on Studio preview canvas.
     const overlay = overlayCanvasRef.current;
     const mp = mpModuleRef.current;
     if (overlay) {
+      if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+        overlay.width = video.videoWidth;
+        overlay.height = video.videoHeight;
+      }
       const ctx = overlay.getContext('2d');
       if (ctx) {
         const w = overlay.width;
         const h = overlay.height;
+        const lwScale = Math.max(1, w / 320);
         ctx.clearRect(0, 0, w, h);
         if (settingsRef.current.showMesh && landmarks && mp) {
           ctx.save();
@@ -646,7 +670,7 @@ export function FaceTrackingProvider({
             w,
             h,
             'rgba(183, 158, 235, 0.55)',
-            1.4,
+            1.4 * lwScale,
           );
           drawConnections(
             ctx,
@@ -655,7 +679,7 @@ export function FaceTrackingProvider({
             w,
             h,
             'rgba(122, 208, 167, 0.85)',
-            1.5,
+            1.5 * lwScale,
           );
           drawConnections(
             ctx,
@@ -664,7 +688,7 @@ export function FaceTrackingProvider({
             w,
             h,
             'rgba(122, 208, 167, 0.85)',
-            1.5,
+            1.5 * lwScale,
           );
           drawConnections(
             ctx,
@@ -673,14 +697,96 @@ export function FaceTrackingProvider({
             w,
             h,
             'rgba(217, 155, 190, 0.88)',
-            1.6,
+            1.6 * lwScale,
           );
+          if (landmarks.length >= 478) {
+            ctx.fillStyle = 'rgba(139, 233, 222, 0.95)';
+            const rDot = 2.4 * lwScale;
+            for (const idx of [468, 473]) {
+              const p = landmarks[idx];
+              if (!p) continue;
+              ctx.beginPath();
+              ctx.arc(p.x * w, p.y * h, rDot, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
           ctx.restore();
         }
       }
     }
 
     if (!landmarks || !blendshapes) {
+      const lastValid = lastValidFrameRef.current;
+      const lastTel = lastValidTelemetryRef.current;
+      if (lastValid && !decayDoneRef.current) {
+        const absentMs = now - lastFaceSeenMsRef.current;
+        if (absentMs <= 180) {
+          broadcastFrame({ ...lastValid, ts: Date.now() });
+        } else if (absentMs <= 580) {
+          const k = Math.max(0, Math.min(1, 1 - (absentMs - 180) / 400));
+          const decayed: FaceTrackingFrame = {
+            active: true,
+            ts: Date.now(),
+            source: lastValid.source,
+            head: {
+              yaw: lastValid.head.yaw * k,
+              pitch: lastValid.head.pitch * k,
+              roll: lastValid.head.roll * k,
+              x: lastValid.head.x * k,
+              y: lastValid.head.y * k,
+            },
+            eyes: {
+              blinkLeft: lastValid.eyes.blinkLeft * k,
+              blinkRight: lastValid.eyes.blinkRight * k,
+              gazeX: lastValid.eyes.gazeX * k,
+              gazeY: lastValid.eyes.gazeY * k,
+            },
+            mouth: {
+              open: lastValid.mouth.open * k,
+              aa: lastValid.mouth.aa * k,
+              ih: lastValid.mouth.ih * k,
+              ou: lastValid.mouth.ou * k,
+              ee: lastValid.mouth.ee * k,
+              oh: lastValid.mouth.oh * k,
+            },
+            expressions: {
+              smile: lastValid.expressions.smile * k,
+              browUp: lastValid.expressions.browUp * k,
+              browDown: lastValid.expressions.browDown * k,
+              frown: lastValid.expressions.frown * k,
+            },
+          };
+          broadcastFrame(decayed);
+          if (now - lastUiSyncRef.current >= 100) {
+            lastUiSyncRef.current = now;
+            setFaceDetected(false);
+            setFps(samples.length);
+            setLivePose(decayed);
+            if (lastTel) {
+              setLiveTelemetry({
+                yawDeg: lastTel.yawDeg * k,
+                pitchDeg: lastTel.pitchDeg * k,
+                rollDeg: lastTel.rollDeg * k,
+                calibrating: calibActiveRef.current,
+              });
+            }
+          }
+        } else {
+          decayDoneRef.current = true;
+          const inactive = createInactiveTrackingFrame('webcam_mediapipe');
+          broadcastFrame(inactive);
+          filterBankRef.current.reset();
+          if (now - lastUiSyncRef.current >= 100) {
+            lastUiSyncRef.current = now;
+            setFaceDetected(false);
+            setFps(samples.length);
+            setLivePose(inactive);
+            setLiveTelemetry({ yawDeg: 0, pitchDeg: 0, rollDeg: 0, calibrating: calibActiveRef.current });
+          }
+        }
+        return;
+      }
+
       if (now - lastUiSyncRef.current >= 120) {
         lastUiSyncRef.current = now;
         setFaceDetected(false);
@@ -689,39 +795,38 @@ export function FaceTrackingProvider({
       return;
     }
 
+    lastFaceSeenMsRef.current = now;
+    decayDoneRef.current = false;
+
     const micRms = readMicRms();
-    const { frame, rawPose } = mapBlendshapesToFrame(
-      { categories: blendshapes, matrixData: matrix },
+    const { frame, sample, telemetry } = mapBlendshapesToFrame(
+      { categories: blendshapes, matrixData: matrix, landmarks },
       calibrationRef.current,
       settingsRef.current,
       filterBankRef.current,
-      Date.now(),
+      now,
       micRms,
+      Date.now(),
     );
-    lastRawPoseRef.current = rawPose;
+    lastSampleRef.current = sample;
 
-    if (autoCalibCountRef.current < 6) {
-      autoCalibAccumRef.current = {
-        yaw: autoCalibAccumRef.current.yaw + rawPose.yaw,
-        pitch: autoCalibAccumRef.current.pitch + rawPose.pitch,
-        roll: autoCalibAccumRef.current.roll + rawPose.roll,
-        x: autoCalibAccumRef.current.x + rawPose.x,
-        y: autoCalibAccumRef.current.y + rawPose.y,
-      };
-      autoCalibCountRef.current += 1;
-      if (autoCalibCountRef.current === 6) {
-        const inv = 1 / 6;
-        calibrationRef.current = {
-          yaw: autoCalibAccumRef.current.yaw * inv,
-          pitch: autoCalibAccumRef.current.pitch * inv,
-          roll: autoCalibAccumRef.current.roll * inv,
-          x: autoCalibAccumRef.current.x * inv,
-          y: autoCalibAccumRef.current.y * inv,
-        };
+    if (calibActiveRef.current && now >= calibReadyAtRef.current) {
+      calibSamplesRef.current.push(sample);
+      if (calibSamplesRef.current.length >= calibTargetRef.current) {
+        calibrationRef.current = computeMedianCalibration(calibSamplesRef.current);
+        calibSamplesRef.current = [];
+        calibActiveRef.current = false;
         filterBankRef.current.reset();
+        setCalibrating(false);
       }
     }
 
+    const nextTelemetry: TrackingTelemetry = {
+      ...telemetry,
+      calibrating: calibActiveRef.current,
+    };
+    lastValidFrameRef.current = frame;
+    lastValidTelemetryRef.current = nextTelemetry;
     broadcastFrame(frame);
 
     if (now - lastUiSyncRef.current >= 100) {
@@ -729,6 +834,7 @@ export function FaceTrackingProvider({
       setFaceDetected(true);
       setFps(samples.length);
       setLivePose(frame);
+      setLiveTelemetry(nextTelemetry);
     }
   }, [broadcastFrame, readMicRms]);
 
@@ -846,8 +952,14 @@ export function FaceTrackingProvider({
       setBlackFrameWarning(null);
       darkSinceMsRef.current = null;
       lastProbeMsRef.current = 0;
-      autoCalibCountRef.current = 0;
-      autoCalibAccumRef.current = { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0 };
+      calibSamplesRef.current = [];
+      calibTargetRef.current = 10;
+      calibActiveRef.current = true;
+      calibReadyAtRef.current = 0;
+      lastValidFrameRef.current = null;
+      lastValidTelemetryRef.current = null;
+      lastFaceSeenMsRef.current = 0;
+      decayDoneRef.current = true;
       calibrationRef.current = { ...DEFAULT_TRACKING_CALIBRATION };
 
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -924,6 +1036,9 @@ export function FaceTrackingProvider({
         };
 
         runningRef.current = true;
+        calibReadyAtRef.current = performance.now() + 500;
+        calibActiveRef.current = true;
+        setCalibrating(true);
         setRunning(true);
         setLoadingModel(false);
         openPubWs();
@@ -981,11 +1096,15 @@ export function FaceTrackingProvider({
   );
 
   const recenter = useCallback(() => {
-    autoCalibCountRef.current = 6;
-    if (lastRawPoseRef.current) {
-      calibrationRef.current = { ...lastRawPoseRef.current };
+    if (lastSampleRef.current) {
+      calibrationRef.current = computeMedianCalibration([lastSampleRef.current]);
       filterBankRef.current.reset();
     }
+    calibSamplesRef.current = [];
+    calibTargetRef.current = 6;
+    calibReadyAtRef.current = performance.now();
+    calibActiveRef.current = true;
+    setCalibrating(true);
   }, []);
 
   const attachPreviewElements = useCallback(
@@ -1015,6 +1134,7 @@ export function FaceTrackingProvider({
       value={{
         running,
         loadingModel,
+        calibrating,
         faceDetected,
         fps,
         error,
@@ -1029,6 +1149,7 @@ export function FaceTrackingProvider({
         settings,
         updateSettings,
         livePose,
+        liveTelemetry,
         start,
         stop,
         recenter,

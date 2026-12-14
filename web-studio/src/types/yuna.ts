@@ -872,5 +872,20 @@ export interface TrackingCalibration {
   roll: number;
   x: number;
   y: number;
+  blinkLeft?: number;
+  blinkRight?: number;
+  jawOpen?: number;
+  smile?: number;
+  gazeX?: number;
+  gazeY?: number;
+  earLeft?: number;
+  earRight?: number;
+}
+
+export interface TrackingTelemetry {
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  calibrating: boolean;
 }
 

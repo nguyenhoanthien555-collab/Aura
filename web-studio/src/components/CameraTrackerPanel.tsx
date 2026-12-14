@@ -22,6 +22,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
   const {
     running,
     loadingModel,
+    calibrating,
     faceDetected,
     fps,
     error,
@@ -35,6 +36,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
     settings,
     updateSettings,
     livePose,
+    liveTelemetry,
     start,
     stop,
     recenter,
@@ -42,8 +44,30 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
   } = useFaceTrackingController();
 
   const [serverStatus, setServerStatus] = useState<TrackingStatusResponse | null>(null);
+  const [recenteredFlash, setRecenteredFlash] = useState(false);
+  const recenterTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (recenterTimerRef.current !== null) {
+        window.clearTimeout(recenterTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleRecenter = () => {
+    recenter();
+    setRecenteredFlash(true);
+    if (recenterTimerRef.current !== null) {
+      window.clearTimeout(recenterTimerRef.current);
+    }
+    recenterTimerRef.current = window.setTimeout(() => {
+      setRecenteredFlash(false);
+      recenterTimerRef.current = null;
+    }, 2000);
+  };
 
   useEffect(() => {
     attachPreviewElements(videoRef.current, canvasRef.current);
@@ -97,8 +121,12 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
                   : 'STANDBY'}
           </span>
           {running && (
-            <span className={`tag ${faceDetected ? 'violet' : 'amber'}`}>
-              {faceDetected ? 'FACE LOCKED' : 'TÌM KHUÔN MẶT'}
+            <span className={`tag ${calibrating ? 'sky' : faceDetected ? 'violet' : 'amber'}`}>
+              {calibrating
+                ? 'ĐANG CĂN CHUẨN...'
+                : faceDetected
+                  ? 'FACE LOCKED'
+                  : 'TÌM KHUÔN MẶT'}
             </span>
           )}
           <span
@@ -137,12 +165,12 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
             <button
               type="button"
               className="icon-btn"
-              onClick={recenter}
+              onClick={handleRecenter}
               disabled={!running}
-              title="Đặt tư thế đầu hiện tại làm vị trí chính diện (Recenter)"
+              title="Đặt tư thế đầu và biểu cảm nghỉ hiện tại làm vị trí chuẩn (Recenter)"
             >
               <Crosshair size={13} />
-              Căn Giữa
+              {recenteredFlash ? 'Đã căn giữa' : 'Căn Giữa'}
             </button>
 
             <div className="camera-device-select-wrap">
@@ -273,15 +301,15 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
             <div className="camera-telemetry-grid" aria-label="Thông số tracking trực tiếp">
               <div className="camera-telemetry-cell">
                 <span className="flag-label">Yaw</span>
-                <span className="mono">{Math.round((livePose?.head.yaw ?? 0) * 38)}°</span>
+                <span className="mono">{Math.round(liveTelemetry?.yawDeg ?? 0)}°</span>
               </div>
               <div className="camera-telemetry-cell">
                 <span className="flag-label">Pitch</span>
-                <span className="mono">{Math.round((livePose?.head.pitch ?? 0) * 28)}°</span>
+                <span className="mono">{Math.round(liveTelemetry?.pitchDeg ?? 0)}°</span>
               </div>
               <div className="camera-telemetry-cell">
                 <span className="flag-label">Roll</span>
-                <span className="mono">{Math.round((livePose?.head.roll ?? 0) * 30)}°</span>
+                <span className="mono">{Math.round(liveTelemetry?.rollDeg ?? 0)}°</span>
               </div>
               <div className="camera-telemetry-cell">
                 <span className="flag-label">Blink L/R</span>

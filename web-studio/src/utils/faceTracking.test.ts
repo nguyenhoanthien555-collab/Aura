@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type CalibrationSample,
   DEFAULT_TRACKING_CALIBRATION,
   DEFAULT_TRACKING_SETTINGS,
+  type FaceLandmarkPoint,
   OneEuroFilter,
   TrackingFilterBank,
+  computeMedianCalibration,
   createInactiveTrackingFrame,
   extractHeadPoseFromMatrix,
   isVirtualCameraLabel,
@@ -11,6 +14,58 @@ import {
   pickPreferredCamera,
   sanitizeTrackingFrame,
 } from './faceTracking';
+
+function makeSyntheticLandmarks(opts?: {
+  lipGap?: number;
+  earRight?: number;
+  earLeft?: number;
+  rightIrisOffsetX?: number;
+  leftIrisOffsetX?: number;
+  centerX?: number;
+  centerY?: number;
+}): FaceLandmarkPoint[] {
+  const lm: FaceLandmarkPoint[] = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+  const cx = opts?.centerX ?? 0.5;
+  const cy = opts?.centerY ?? 0.5;
+  const iod = 0.2;
+  const eyeW = 0.06;
+  const earR = opts?.earRight ?? 0.26;
+  const earL = opts?.earLeft ?? 0.26;
+
+  // Nose bridge & tip
+  lm[168] = { x: cx, y: cy - 0.02 };
+  lm[1] = { x: cx, y: cy + 0.02 };
+
+  // Subject's right eye (#33 outer, #133 inner) on viewer's left
+  const rMidX = cx - iod * 0.5;
+  const rMidY = cy - 0.02;
+  lm[33] = { x: rMidX - eyeW * 0.5, y: rMidY };
+  lm[133] = { x: rMidX + eyeW * 0.5, y: rMidY };
+  lm[159] = { x: rMidX - 0.008, y: rMidY - eyeW * earR * 0.5 };
+  lm[145] = { x: rMidX - 0.008, y: rMidY + eyeW * earR * 0.5 };
+  lm[158] = { x: rMidX + 0.008, y: rMidY - eyeW * earR * 0.5 };
+  lm[153] = { x: rMidX + 0.008, y: rMidY + eyeW * earR * 0.5 };
+  // Subject's left eye (#362 inner, #263 outer) on viewer's right
+  const lMidX = cx + iod * 0.5;
+  const lMidY = cy - 0.02;
+  lm[362] = { x: lMidX - eyeW * 0.5, y: lMidY };
+  lm[263] = { x: lMidX + eyeW * 0.5, y: lMidY };
+  lm[386] = { x: lMidX - 0.008, y: lMidY - eyeW * earL * 0.5 };
+  lm[374] = { x: lMidX - 0.008, y: lMidY + eyeW * earL * 0.5 };
+  lm[385] = { x: lMidX + 0.008, y: lMidY - eyeW * earL * 0.5 };
+  lm[380] = { x: lMidX + 0.008, y: lMidY + eyeW * earL * 0.5 };
+
+  // Iris centers (#468 & #473)
+  lm[468] = { x: rMidX + (opts?.rightIrisOffsetX ?? 0), y: rMidY };
+  lm[473] = { x: lMidX + (opts?.leftIrisOffsetX ?? 0), y: lMidY };
+
+  // Inner lips (#13 upper, #14 lower)
+  const gapPx = (opts?.lipGap ?? 0.0) * iod;
+  lm[13] = { x: cx, y: cy + 0.08 };
+  lm[14] = { x: cx, y: cy + 0.08 + gapPx };
+
+  return lm;
+}
 
 function buildRotationMatrixRowMajor(yaw: number, pitch: number, roll: number, tx = 0, ty = 0, tz = -50): number[] {
   const cy = Math.cos(yaw);
@@ -65,14 +120,14 @@ describe('faceTracking utilities', () => {
     expect(parsedRow.yaw).toBeCloseTo(yaw, 4);
     expect(parsedRow.pitch).toBeCloseTo(pitch, 4);
     expect(parsedRow.roll).toBeCloseTo(roll, 4);
-    expect(parsedRow.x).toBeCloseTo(0.5, 4);
-    expect(parsedRow.y).toBeCloseTo(0.5, 4);
+    expect(parsedRow.x).toBeCloseTo(9 / (55 * 0.36), 4);
+    expect(parsedRow.y).toBeCloseTo(7 / (55 * 0.28), 4);
 
     expect(parsedCol.yaw).toBeCloseTo(yaw, 4);
     expect(parsedCol.pitch).toBeCloseTo(pitch, 4);
     expect(parsedCol.roll).toBeCloseTo(roll, 4);
-    expect(parsedCol.x).toBeCloseTo(0.5, 4);
-    expect(parsedCol.y).toBeCloseTo(0.5, 4);
+    expect(parsedCol.x).toBeCloseTo(9 / (55 * 0.36), 4);
+    expect(parsedCol.y).toBeCloseTo(7 / (55 * 0.28), 4);
   });
 
   it('applies mirror symmetry and swaps blinkLeft/blinkRight when mirrored', () => {
@@ -223,5 +278,120 @@ describe('faceTracking utilities', () => {
     expect(Math.abs(frame.head.yaw)).toBeGreaterThanOrEqual(0.5);
     expect(Math.abs(frame.head.pitch)).toBeGreaterThanOrEqual(0.5);
     expect(Math.abs(frame.head.roll)).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('orthonormalizes scaled matrices, fixes mirror roll sign, and reports true physical degrees', () => {
+    const unit = buildRotationMatrixRowMajor(0.35, -0.12, 0.22, 0, 0, -50);
+    const scaled = unit.map((v, idx) => (idx < 12 && idx % 4 !== 3 ? v * 2.5 : v));
+    const parsedUnit = extractHeadPoseFromMatrix(unit);
+    const parsedScaled = extractHeadPoseFromMatrix(scaled);
+    expect(parsedScaled.yaw).toBeCloseTo(parsedUnit.yaw, 4);
+    expect(parsedScaled.pitch).toBeCloseTo(parsedUnit.pitch, 4);
+    expect(parsedScaled.roll).toBeCloseTo(parsedUnit.roll, 4);
+
+    // High headSensitivity clips normalized yaw while telemetry retains exact physical degrees.
+    const resMirror = mapBlendshapesToFrame(
+      { categories: [], matrixData: scaled },
+      DEFAULT_TRACKING_CALIBRATION,
+      { ...DEFAULT_TRACKING_SETTINGS, mirror: true, headSensitivity: 2.4 },
+      new TrackingFilterBank(0.4),
+      1000,
+    );
+    const resDirect = mapBlendshapesToFrame(
+      { categories: [], matrixData: scaled },
+      DEFAULT_TRACKING_CALIBRATION,
+      { ...DEFAULT_TRACKING_SETTINGS, mirror: false, headSensitivity: 2.4 },
+      new TrackingFilterBank(0.4),
+      1000,
+    );
+    expect(resMirror.frame.head.yaw).toBe(-1);
+    expect(resMirror.telemetry.yawDeg).toBeCloseTo(-0.35 * (180 / Math.PI), 1);
+    expect(resMirror.frame.head.roll).toBeGreaterThan(0);
+    expect(resDirect.frame.head.roll).toBeLessThan(0);
+    expect(resMirror.telemetry.rollDeg).toBeCloseTo(0.22 * (180 / Math.PI), 1);
+    expect(resDirect.telemetry.rollDeg).toBeCloseTo(-0.22 * (180 / Math.PI), 1);
+  });
+
+  it('fuses inner-lip gap, eyeLookDown blink compensation, EAR, and iris gaze landmarks', () => {
+    const shutLm = makeSyntheticLandmarks({ lipGap: 0.005, earRight: 0.26, earLeft: 0.26 });
+    const shutRes = mapBlendshapesToFrame(
+      {
+        categories: [
+          { categoryName: 'jawOpen', score: 0.26 },
+          { categoryName: 'mouthClose', score: 0.14 },
+          { categoryName: 'eyeBlinkLeft', score: 0.22 },
+          { categoryName: 'eyeLookDownLeft', score: 0.7 },
+          { categoryName: 'eyeBlinkRight', score: 0.05 },
+        ],
+        landmarks: shutLm,
+      },
+      DEFAULT_TRACKING_CALIBRATION,
+      { ...DEFAULT_TRACKING_SETTINGS, mirror: false },
+      new TrackingFilterBank(0.4),
+      1000,
+    );
+    expect(shutRes.frame.mouth.open).toBe(0);
+    expect(shutRes.frame.eyes.blinkLeft).toBe(0);
+    expect(shutRes.frame.eyes.blinkRight).toBe(0);
+
+    // Iris moved right in raw frame (#468/#473), subject left eye winking closed so ignored.
+    const gazeLm = makeSyntheticLandmarks({
+      lipGap: 0.20,
+      earRight: 0.26,
+      earLeft: 0.09,
+      rightIrisOffsetX: 0.012,
+      leftIrisOffsetX: -0.02,
+    });
+    const gazeRes = mapBlendshapesToFrame(
+      {
+        categories: [
+          { categoryName: 'jawOpen', score: 0.45 },
+          { categoryName: 'eyeBlinkLeft', score: 0.9 },
+          { categoryName: 'eyeBlinkRight', score: 0.0 },
+        ],
+        landmarks: gazeLm,
+      },
+      DEFAULT_TRACKING_CALIBRATION,
+      { ...DEFAULT_TRACKING_SETTINGS, mirror: false },
+      new TrackingFilterBank(0.4),
+      1000,
+    );
+    expect(gazeRes.frame.mouth.open).toBeGreaterThan(0.5);
+    expect(gazeRes.frame.eyes.gazeX).toBeGreaterThan(0.35);
+    expect(gazeRes.frame.eyes.blinkLeft).toBeGreaterThan(0.75);
+  });
+
+  it('computes outlier-resistant trimmed median calibration for pose and neutral baselines', () => {
+    const baseSample: CalibrationSample = {
+      yaw: 0.08,
+      pitch: -0.22,
+      roll: 0.03,
+      x: 0.04,
+      y: -0.06,
+      blinkLeft: 0.07,
+      blinkRight: 0.06,
+      jawOpen: 0.05,
+      smile: 0.1,
+      gazeX: 0.02,
+      gazeY: -0.03,
+      earLeft: 0.27,
+      earRight: 0.26,
+    };
+    const samples: CalibrationSample[] = [
+      baseSample,
+      { ...baseSample, yaw: 0.09, pitch: -0.21 },
+      { ...baseSample, yaw: 0.07, pitch: -0.23 },
+      { ...baseSample, yaw: 0.08, pitch: -0.22 },
+      { ...baseSample, yaw: 0.08, pitch: -0.22 },
+      { ...baseSample, yaw: 0.09, pitch: -0.22 },
+      // Single outlier blink & head twitch
+      { ...baseSample, yaw: 0.85, pitch: 0.5, blinkLeft: 0.95, jawOpen: 0.8 },
+    ];
+    const cal = computeMedianCalibration(samples);
+    expect(cal.yaw).toBeCloseTo(0.08, 2);
+    expect(cal.pitch).toBeCloseTo(-0.22, 2);
+    expect(cal.blinkLeft).toBeCloseTo(0.07, 2);
+    expect(cal.jawOpen).toBeCloseTo(0.05, 2);
+    expect(cal.earLeft).toBeCloseTo(0.27, 2);
   });
 });

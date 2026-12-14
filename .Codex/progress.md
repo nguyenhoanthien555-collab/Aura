@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-14 09:26 — Multi-Signal Landmark+Blendshape Face Tracker Precision & Real-Degree Telemetry
+
+- **Tracker Math, Multi-Signal Fusion & Calibration (`web-studio/src/`)**:
+  - Extended [yuna.ts](../web-studio/src/types/yuna.ts) with optional resting neutral baselines on `TrackingCalibration` and `TrackingTelemetry`.
+  - Upgraded [faceTracking.ts](../web-studio/src/utils/faceTracking.ts) + [faceTracking.test.ts](../web-studio/src/utils/faceTracking.test.ts) (`10` tests): orthonormalized rotation columns, depth-invariant `#168/#1/#33/#263` face translation (+ `tz`-scaled fallback), corrected `rollSign = mirror ? 1 : -1`, raw-radian `OneEuroFilter` before sensitivity scaling, true physical `yawDeg/pitchDeg/rollDeg` telemetry, `mouthClose` + `#13/#14` inner-lip closed-mouth clamping (`< 0.018 -> 0`), `eyeLookDown` blink compensation + EAR fusion + `< 0.08 -> 0` deadzone, `#468/#473` iris gaze fusion (ignoring closed winking eyes), baseline-subtracted smile with deadzone, and outlier-resistant `computeMedianCalibration`.
+  - Upgraded [useFaceTracking.tsx](../web-studio/src/hooks/useFaceTracking.tsx) & [CameraTrackerPanel.tsx](../web-studio/src/components/CameraTrackerPanel.tsx): monotonic `performance.now()` filter clock, `500ms`-settled 10-frame median auto-calibration, instant + 6-frame median manual **`Căn Giữa`** (`Đã căn giữa`), **`ĐANG CĂN CHUẨN...`** badge, true degree HUD, `overlay.width/height` synced 1:1 to `video.videoWidth/Height` with aqua iris dots, and `180ms` hold + `400ms` neutral decay on face loss.
+- **Verified**: `38/38` Vitest + clean `tsc -b && vite build` (`431ms`), Chrome CDP audit (`55/55` draws/rAF, `draw_to_raf_ratio=1.0`, `stage_3d.trackingActive=true`, `0` console/page errors; [studio_camera_tracking.png](../web-studio/screenshots/studio_camera_tracking.png), [stage_tracking_2d.png](../web-studio/screenshots/stage_tracking_2d.png)), and real-hardware `Integrated Camera (30c9:0042)` (`640×480`, `mean=111.66`, `maxLum=245`, `hasBlackWarning=false`, `trackingLive=true`).
+
 ## 2026-12-14 08:36 — Full-Frame 2.5D Rig Reconstruction, Continuous Live2D Anime Mouth & Centered 3D Framing
 
 - **2.5D Rig Layer Reconstruction (`web-studio/public/avatar-2d/rig/`)**:

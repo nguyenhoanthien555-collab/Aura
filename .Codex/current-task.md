@@ -1,4 +1,21 @@
-# Current Task — Full-Frame 2.5D Rig Reconstruction, Live2D Anime Mouth & Centered 3D Framing — COMPLETE & VERIFIED (2026-12-14 08:36)
+# Current Task — Multi-Signal Landmark+Blendshape Face Tracker Precision & Real-Degree Telemetry — COMPLETE & VERIFIED (2026-12-14 09:26)
+
+- **Diagnosed Accuracy Issues**:
+  - `extractHeadPoseFromMatrix` did not orthonormalize MediaPipe 4×4 rotation columns or account for camera distance `tz`; `roll` sign was inverted in both mirror and direct modes; `OneEuroFilter` ran on normalized clipped values with wall-clock `Date.now()`; Studio HUD multiplied clipped `[-1, 1]` values by hardcoded `* 38 / * 28 / * 30` instead of reporting true physical angles.
+  - Mouth/blink/gaze relied on raw blendshapes only (`jawOpen` phantom drift when lips were shut, `eyeLookDown` leakage into `eyeBlink`, no iris landmark fusion, uncalibrated resting smile/blink/jaw offsets, `320×180` stretched mesh overlay on `640×480` camera, immediate mid-pose freeze on face loss).
+- **Fixes Implemented**:
+  - **Types ([yuna.ts](../web-studio/src/types/yuna.ts))**: Extended `TrackingCalibration` with optional neutral baselines (`blinkLeft/Right`, `jawOpen`, `smile`, `gazeX/Y`, `earLeft/Right`) and added `TrackingTelemetry`.
+  - **Pose Math, Landmark Fusion & Median Calibration ([faceTracking.ts](../web-studio/src/utils/faceTracking.ts), [faceTracking.test.ts](../web-studio/src/utils/faceTracking.test.ts))**: Added column orthonormalization, depth-invariant `#168/#1/#33/#263` face center (+ `tz`-scaled fallback), corrected `rollSign = mirror ? 1 : -1`, raw-radian filtering before `headSensitivity`, true `yawDeg/pitchDeg/rollDeg` telemetry, `mouthClose` + `#13/#14` inner-lip gap zeroing (`< 0.018 -> 0`), `eyeLookDown` blink compensation + geometric EAR (`33,133,159,145,158,153` / `362,263,386,374,385,380`) + deadzone (`< 0.08 -> 0`), `#468/#473` iris gaze fusion (ignoring winking closed eyes), baseline-subtracted smile with deadzone, and outlier-resistant `computeMedianCalibration`.
+  - **Runtime & UI ([useFaceTracking.tsx](../web-studio/src/hooks/useFaceTracking.tsx), [CameraTrackerPanel.tsx](../web-studio/src/components/CameraTrackerPanel.tsx))**: Monotonic `performance.now()` filter timestamps (`frame.ts = Date.now()`), `500ms` settle + 10-frame median auto-calibration, instant + 6-frame median manual **`Căn Giữa`** (`Đã căn giữa` flash), **`ĐANG CĂN CHUẨN...`** badge, true degree HUD, `overlay.width/height` synced 1:1 to `video.videoWidth/Height` with aqua iris dots, and `180ms` hold + `400ms` graceful neutral decay on face loss.
+- **Verified**:
+  - `pnpm --dir D:\YUNA\web-studio test -- --run`: `38/38` passed (`faceTracking.test.ts` 10, `rig25d.test.ts` 7, `lipSync.test.ts` 5, `client.test.ts` 16).
+  - `pnpm --dir D:\YUNA\web-studio run build`: clean (`tsc -b && vite build`, `431ms`, live-served immediately by running `yuna-transport.exe` on `:8012`).
+  - **Chrome CDP Audit**: `draw_to_raf_ratio = 1.0` (`55 draws / 55 rAF`), `overflow_x = false`, `stage_fps_value = "60"`, smooth mouth diffs (`[4.085, 6.851, 8.236, 7.352, 10.774, 10.413, 8.943]`), `stage_3d.trackingActive = "true"` (`47.42%` `a=0`), `0` console errors / exceptions ([studio_camera_tracking.png](../web-studio/screenshots/studio_camera_tracking.png), [stage_tracking_2d.png](../web-studio/screenshots/stage_tracking_2d.png)).
+  - **Real Hardware Webcam Check**: Auto-selected `Integrated Camera (30c9:0042)` (`640×480`, `mean=111.66`, `maxLum=245`, `hasBlackWarning=false`, `hasErrorBanner=false`, `trackingLive=true`; `faceLocked=false` only because no user sat in front of the camera during automated check).
+
+---
+
+# Previous Task — Full-Frame 2.5D Rig Reconstruction, Live2D Anime Mouth & Centered 3D Framing — COMPLETE & VERIFIED (2026-12-14 08:36)
 
 - **Visual Defects Caught by Full-Frame Audit**:
   - **2.5D hair/headphone/neck seams**: Legacy `hair_back.png` left a giant U-hole and exposed transparent gaps at `±12°` tilt; `body_neck.png` lost cool-grey metallic headphone bevel highlights `(67, 70, 87)` to `is_purple` and carried slight neck stripes/notches; `head_clean.png` inherited 1px jaw whiskers, comb slashes, and dark headphone-rim slivers.
