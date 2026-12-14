@@ -1,5 +1,9 @@
 # Architectural decisions
 
+## 2026-12-14 23:09 — Operator UI boundaries
+
+Use two primary views and native dialogs for access, autonomy and conversation. Retain the stream draft while switching views but unmount the hidden preview and its shortcut listeners. Keep face tracking in the shared provider. Read the stage status from the existing live-status response. Restrict preview scenery to the operator view so it cannot change OBS output. Removing diagnostic or memory screens from navigation does not change the underlying services.
+
 ## 2026-12-14 22:51 — osu! takeover and clock selection
 
 Prefer the tosu audio timestamp only during gameplay. For automatic takeover without a clock, require a freshly observed transition from idle to a playable window title and reuse the 1,450 ms lead-in estimate. The window title alone cannot locate a player mid-song. A positive Audio Offset delays input on both clocks. Plan slider arc lengths once per live segment, then dispatch cursor and key events through the same actuator interface for real playback and deterministic tests. Report unavailable game scores separately in Studio.

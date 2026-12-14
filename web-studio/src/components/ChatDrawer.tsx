@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send, X } from 'lucide-react';
 import { yunaApi } from '../api/client';
 
@@ -6,7 +6,6 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'yuna';
   text: string;
-  meta?: string;
 }
 
 interface ChatDrawerProps {
@@ -20,15 +19,22 @@ export function ChatDrawer({ open, token, onClose }: ChatDrawerProps) {
     {
       id: 'welcome',
       role: 'yuna',
-      text: 'Tớ đang ở trong Studio Observatory đây. Cậu muốn thử hỏi gì hoặc kiểm tra phản hồi runtime không?',
-      meta: 'yuna-studio · ready',
+      text: 'Chào anh, hôm nay mình chơi bài gì nhỉ?',
     },
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!open) return null;
+  const log = useRef<HTMLDivElement>(null);
+  const drawer = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (open) drawer.current?.showModal();
+    else drawer.current?.close();
+  }, [open]);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [messages, open]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,7 +59,6 @@ export function ChatDrawer({ open, token, onClose }: ChatDrawerProps) {
           id: resp.message_id || `y-${Date.now()}`,
           role: 'yuna',
           text: resp.reply,
-          meta: `${resp.provider_id} · ${resp.model_id} · ${(resp.metadata?.elapsed_seconds ?? 0).toFixed(2)}s`,
         },
       ]);
     } catch (err) {
@@ -64,30 +69,24 @@ export function ChatDrawer({ open, token, onClose }: ChatDrawerProps) {
   };
 
   return (
-    <div className="drawer-backdrop" onClick={onClose} role="dialog" aria-label="Yuna Chat Drawer">
+    <dialog ref={drawer} className="chat-sheet" onCancel={onClose} onClick={onClose} aria-label="Trò chuyện với Yuna">
       <aside className="chat-drawer" onClick={(e) => e.stopPropagation()}>
         <div className="panel-header">
           <div className="panel-title-group">
-            <span className="kicker">POST /api/chat</span>
             <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <MessageSquare size={16} color="#B79EEB" />
-              Yuna Live Chat
+              Trò chuyện với Yuna
             </h2>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close chat drawer">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng trò chuyện">
             <X size={16} />
           </button>
         </div>
 
-        <div className="chat-messages">
+        <div className="chat-messages" ref={log} role="log">
           {messages.map((msg) => (
             <div key={msg.id} className={`chat-bubble ${msg.role}`}>
               <div>{msg.text}</div>
-              {msg.meta && (
-                <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 6 }}>
-                  {msg.meta}
-                </div>
-              )}
             </div>
           ))}
           {error && <div className="alert-inline">{error}</div>}
@@ -97,17 +96,17 @@ export function ChatDrawer({ open, token, onClose }: ChatDrawerProps) {
           <input
             type="text"
             className="field-input"
-            placeholder="Nhắn với Yuna..."
+            aria-label="Tin nhắn" placeholder="Nhắn với Yuna…"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             disabled={sending}
           />
           <button type="submit" className="btn-primary" disabled={sending || !input.trim()}>
             <Send size={14} />
-            {sending ? '...' : 'Send'}
+            {sending ? '...' : 'Gửi'}
           </button>
         </form>
       </aside>
-    </div>
+    </dialog>
   );
 }

@@ -8,7 +8,6 @@ import {
   FolderSearch,
   HeartPulse,
   ListMusic,
-  MessageCircle,
   Music2,
   Play,
   Plus,
@@ -155,12 +154,6 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
   const [scanOpen, setScanOpen] = useState(false);
   const [scanDir, setScanDir] = useState('');
 
-  const [chatUser, setChatUser] = useState('minh_tiktok');
-  const [chatMessage, setChatMessage] = useState('!req sakura');
-
-  const [faultMode, setFaultMode] = useState<
-    'none' | 'unfocus' | 'kill_switch' | 'stale_frame' | 'emergency_stop'
-  >('none');
   const [report, setReport] = useState<OsuSimulationReport | null>(null);
   const [preflight, setPreflight] = useState<OsuPreflightReport | null>(null);
   const [calib, setCalib] = useState<OsuCalibrationConfig>({
@@ -286,6 +279,10 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     auto_play_enabled: overrides?.auto_play_enabled ?? autoPlayEnabled,
   });
 
+  const liveWarning = selectedMode !== 'live' ? '' :
+    preflight?.guest_offline_verified === false ? 'Đăng xuất osu! và dùng chế độ khách trước khi chơi trực tiếp.' :
+    !guestConfirmed ? 'Xác nhận chế độ khách để bật điều khiển chuột và phím.' : '';
+
   const handleActivate = async () => {
     setBusy(true);
     setNotice(null);
@@ -296,8 +293,8 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         ok: true,
         text:
           selectedMode === 'headless'
-            ? 'Đã kích hoạt Chế độ Chơi Game (Headless Test · An toàn 0 Input OS).'
-            : 'Đã kích hoạt Chế độ Live Play (Guest/Offline Confirmed).',
+            ? 'Đã bật mô phỏng. Yuna sẽ không điều khiển chuột hoặc phím.'
+            : 'Đã bật chơi trực tiếp ở chế độ khách.',
       });
       await refreshAll();
     } catch (err) {
@@ -384,9 +381,9 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         ok: true,
         text: checked
           ? selectedMode === 'live'
-            ? 'Đã bật Auto-Play Live theo Mood — Yuna sẽ tự nạp thư viện, focus osu!lazer và bắt đầu chơi!'
-            : 'Đã bật Auto-Play theo Mood (tự nối bài trong hàng chờ hoặc tự chọn bài phù hợp).'
-          : 'Đã tắt Auto-Play tự động.',
+            ? 'Đã bật tự chuyển bài trong osu!lazer.'
+            : 'Đã bật Tự chuyển bài (tự nối bài trong hàng chờ hoặc tự chọn bài phù hợp).'
+          : 'Đã tắt tự chuyển bài.',
       });
     } catch (err) {
       setAutoPlayEnabled(!checked);
@@ -522,7 +519,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         res.in_game_import.status === 'imported_in_game'
           ? 'Đã nạp vào osu!lazer'
           : res.in_game_import.status === 'headless_dry_run'
-            ? 'Headless Dry-Run (không mở osu!.exe)'
+            ? 'Mô phỏng, chưa mở osu!lazer'
             : res.in_game_import.status;
       setNotice({
         ok: true,
@@ -548,7 +545,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
         ok: true,
         text:
           res.in_game_import.status === 'headless_dry_run'
-            ? `Headless Dry-Run: link ${res.in_game_import.deep_link ?? ''} sẵn sàng mở trong osu!lazer (Live Mode).`
+            ? `Mô phỏng · liên kết ${res.in_game_import.deep_link ?? ''} sẵn sàng mở trong osu!lazer.`
             : `Đã mở trang tải ${res.in_game_import.deep_link ?? ''} trong osu!lazer.`,
       });
     } catch (err) {
@@ -694,46 +691,6 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     }
   };
 
-  const handleSimulateViewerChat = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatMessage.trim()) return;
-    setBusy(true);
-    setNotice(null);
-    const reqUser = chatUser.trim() || 'viewer';
-    const rawMsg = chatMessage.trim();
-    try {
-      const res = await yunaApi.ingestStreamChat(reqUser, rawMsg, token);
-      if (res.song_request_declined && res.song_filter_decision) {
-        const cleanedQuery = rawMsg.replace(/^!(req|request|play|bai)\s+/i, '').trim() || rawMsg;
-        setDeclinedOffer({
-          requester: reqUser,
-          query: cleanedQuery,
-          decision: res.song_filter_decision,
-        });
-        setNotice({ ok: false, text: res.song_filter_decision.explanation_vi });
-      } else if (res.song_request) {
-        setDeclinedOffer(null);
-        setNotice({
-          ok: true,
-          text:
-            res.song_filter_decision?.verdict === 'needs_review'
-              ? `@${res.song_request.requester}: ${res.song_filter_decision.explanation_vi}`
-              : `Đã nhận yêu cầu từ @${res.song_request.requester}: "${res.song_request.matched?.title ?? res.song_request.raw_query}"`,
-        });
-      } else {
-        setNotice({
-          ok: false,
-          text: 'Bình luận không khớp cú pháp yêu cầu (!req, !play, chơi bài...).',
-        });
-      }
-      await refreshAll();
-    } catch (err) {
-      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Lỗi nhận chat viewer.' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleApproveQueue = async (id: string) => {
     setBusy(true);
     setNotice(null);
@@ -786,11 +743,10 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
     songId?: string;
     requestId?: string;
     nextInQueue?: boolean;
-    modeOverride?: OsuPlayMode;
   }) => {
     setBusy(true);
     setNotice(null);
-    const effectiveMode = opts.modeOverride ?? selectedMode;
+    const effectiveMode = selectedMode;
     try {
       const res = await yunaApi.playOsuSong(
         {
@@ -805,8 +761,6 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           background: effectiveMode === 'live',
           mood: mindState?.mood,
           social_energy: mindState?.affect.drives.social_energy,
-          inject_fault: effectiveMode === 'headless' ? faultMode : 'none',
-          fault_at_ms: 2000,
         },
         token,
       );
@@ -862,24 +816,23 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
       <section className="panel" aria-label="Kích hoạt chơi game osu!">
         <div className="panel-header">
           <div className="panel-title-group">
-            <span className="kicker">CHUẨN BỊ &amp; KÍCH HOẠT GAME · RUST DETERMINISTIC</span>
             <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Music2 size={18} color="#9CE2C1" />
-              Kích Hoạt Chơi Game osu! &amp; Tự Tìm Bài
+              Chế độ chơi
             </h2>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span className={`tag ${status?.osu_install_detected ? 'mint' : 'amber'}`}>
-              {status?.osu_install_detected ? 'osu!lazer Ready' : 'Chưa thấy osu!'}
+              {status?.osu_install_detected ? 'Đã cài osu!lazer' : 'Chưa thấy osu!'}
             </span>
             <span className="tag violet">{status?.library_count ?? 0} bài trong thư viện</span>
             <span className={`tag ${status?.game_mode_active ? 'mint' : ''}`}>
               <ShieldCheck size={11} />
               {status?.game_mode_active
                 ? status.play_mode === 'live'
-                  ? 'LIVE ACTIVE'
-                  : 'HEADLESS ACTIVE'
-                : 'CHƯA KÍCH HOẠT'}
+                  ? 'Đang chơi trực tiếp'
+                  : 'Đang mô phỏng'
+                : 'Chưa bật'}
             </span>
           </div>
         </div>
@@ -889,23 +842,25 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
             <div className="osu-mode-toggle" role="group" aria-label="Chế độ chơi osu!">
               <button
                 type="button"
+                aria-pressed={selectedMode === 'headless'}
                 className={`osu-mode-pill ${selectedMode === 'headless' ? 'active' : ''}`}
                 onClick={() => {
                   setSelectedMode('headless');
                   void refreshAll(searchQuery, includeOnline, false, 'headless');
                 }}
               >
-                Test Headless (An toàn · 0 Input OS)
+                Mô phỏng
               </button>
               <button
                 type="button"
+                aria-pressed={selectedMode === 'live'}
                 className={`osu-mode-pill ${selectedMode === 'live' ? 'active' : ''}`}
                 onClick={() => {
                   setSelectedMode('live');
                   void refreshAll(searchQuery, includeOnline, false, 'live');
                 }}
               >
-                Chơi Thật (osu!lazer Guest/Offline)
+                Trực tiếp · Guest/Offline
               </button>
             </div>
 
@@ -927,17 +882,18 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 disabled={busy}
               >
                 <FolderSearch size={14} />
-                Quét Thư Mục Songs
+                Quét thư viện
               </button>
               <button
                 type="button"
                 className="btn-primary"
                 onClick={() => void handleActivate()}
-                disabled={busy}
+                disabled={busy || Boolean(liveWarning)}
               >
                 <Play size={14} />
-                {status?.game_mode_active ? 'Cập Nhật Chế Độ' : 'Kích Hoạt Chế Độ Chơi Game'}
+                {status?.game_mode_active ? 'Cập nhật chế độ' : 'Bật chế độ chơi'}
               </button>
+              {(status?.game_mode_active || status?.live_playing || autoPlayEnabled) && <>
               <button
                 type="button"
                 className="btn-secondary"
@@ -948,10 +904,10 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 }}
                 onClick={() => void handleSoftStopForOutro()}
                 disabled={busy}
-                title="Dừng game mềm (F9) để Yuna nghỉ chơi, trò chuyện và chào tạm biệt viewers — KHÔNG tắt AGY hay TTS"
+                title="Yuna nghỉ chơi và chào khán giả, vẫn giữ giọng nói và trò chuyện"
               >
                 <Coffee size={13} />
-                F9 · Nghỉ Game &amp; Chào Viewers
+                Nghỉ game · F9
               </button>
               <button
                 type="button"
@@ -960,12 +916,15 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 disabled={busy}
               >
                 <Square size={12} />
-                Dừng &amp; Ngắt Phím (Ctrl+Shift+Y)
+                Dừng và nhả phím
               </button>
+              </>}
             </div>
           </div>
 
-          {/* Skill Tier, Humanize & Auto-Play Controls */}
+          {liveWarning && <div className="notice-line" role="status">{liveWarning}</div>}
+          <details className="tune play-options">
+            <summary>Độ khó và cách chơi · {SKILL_TIER_PRESETS.find((t) => t.id === skillTier)?.label}</summary>
           <div
             style={{
               display: 'flex',
@@ -1019,7 +978,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   checked={humanizeEnabled}
                   onChange={(e) => void handleToggleHumanize(e.target.checked)}
                 />
-                <span>Chơi như người thật (Pass/Suýt Fail/Fail)</span>
+                <span>Thao tác tự nhiên</span>
               </label>
               <label
                 className="stage-checkbox-pill"
@@ -1028,14 +987,15 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 <input
                   type="checkbox"
                   checked={autoPlayEnabled}
+                  disabled={!autoPlayEnabled && Boolean(liveWarning)}
                   onChange={(e) => void handleToggleAutoPlay(e.target.checked)}
                 />
-                <span>Auto-Play theo Mood</span>
+                <span>Tự chuyển bài</span>
               </label>
               {status?.live_playing && <span className="tag sakura">ĐANG CHƠI LIVE</span>}
             </div>
           </div>
-
+          </details>
           {scanOpen && (
             <form onSubmit={handleScanLibrary} style={{ display: 'flex', gap: 8 }}>
               <input
@@ -1059,10 +1019,10 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               role="status"
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <strong>F9 Nghỉ Game Mềm · Yuna Outro:</strong>
+                <strong>Yuna đã nghỉ game</strong>
                 <span className="tag mint">
                   {outroNotice.ttsAndAgyAlive
-                    ? 'AGY Brain + TTS vẫn đang sống · Chat Viewers bình thường'
+                    ? 'Yuna vẫn trò chuyện với khán giả'
                     : 'Đã dừng game an toàn'}
                 </span>
               </div>
@@ -1076,7 +1036,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               {status.loaded_beatmap
                 ? `${status.loaded_beatmap.artist} - ${status.loaded_beatmap.title} [${status.loaded_beatmap.version}]`
                 : 'Đang nạp bài...'}
-              {' · '}Bấm <strong>F9</strong> bất kỳ lúc nào để nghỉ game mềm &amp; chào viewers.
+              {' · '}Bấm <strong>F9</strong> để nghỉ game và chào khán giả.
             </div>
           )}
 
@@ -1092,16 +1052,13 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
 
       {/* Main 2-Column Workspace */}
       <div className="osu-deck-layout">
-        {/* Left: Song Search + Viewer Request Queue */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {/* Song Search & Auto-Pick */}
+
           <section className="panel" aria-label="Tìm bài hát và Yuna tự chọn">
             <div className="panel-header">
               <div className="panel-title-group">
-                <span className="kicker">TÌM KIẾM THƯ VIỆN &amp; MIRROR ONLINE</span>
                 <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Search size={16} color="#B79EEB" />
-                  Tìm Bài Hát &amp; Yuna Tự Chọn
+                  Thư viện bài hát
                 </h2>
               </div>
               <button
@@ -1112,7 +1069,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 disabled={busy}
               >
                 <Sparkles size={14} />
-                Yuna Tự Chọn Bài
+                Yuna tự chọn
               </button>
             </div>
 
@@ -1122,7 +1079,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   type="text"
                   className="field-input"
                   style={{ flex: '1 1 220px' }}
-                  placeholder="Tìm bài theo tên, nghệ sĩ, độ khó (vd: sakura, midnight, jump)..."
+                  placeholder="Tên bài, nghệ sĩ hoặc độ khó…"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   aria-label="Tìm kiếm bài hát osu!"
@@ -1133,7 +1090,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                     checked={includeOnline}
                     onChange={(e) => setIncludeOnline(e.target.checked)}
                   />
-                  <span>Tìm Online</span>
+                  <span>Tìm online</span>
                 </label>
                 <button type="submit" className="btn-secondary" disabled={busy}>
                   <Search size={13} />
@@ -1145,7 +1102,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 {searchResults.length === 0 ? (
                   <div className="empty-state">
                     Không tìm thấy bài phù hợp trong thư viện cục bộ. Thử từ khóa khác hoặc bật{' '}
-                    <strong>Tìm Online</strong>.
+                    <strong>Tìm online</strong>.
                   </div>
                 ) : (
                   searchResults.map((song) => {
@@ -1166,13 +1123,10 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                             )}
                             <span className={`tag ${src.tone}`}>{src.text}</span>
                           </div>
-                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                            CS {song.cs} · AR {song.ar} · OD {song.od} ·{' '}
-                            {(song.duration_ms / 1000).toFixed(1)}s
-                            {song.total_objects > 0
-                              ? ` · ${song.circles}C/${song.sliders}S/${song.spinners}Sp`
-                              : ''}
+                          <div className="song-duration">
+                            {formatDurationMmSs(song.duration_ms)} · {song.total_objects} nốt
                           </div>
+
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                           {song.source === 'online_mirror' ? (
@@ -1215,18 +1169,18 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                                 disabled={busy}
                               >
                                 <Plus size={13} />
-                                Hàng Đợi
+                                Thêm
                               </button>
                               <button
                                 type="button"
                                 className="btn-primary"
                                 style={{ padding: '6px 11px', fontSize: 12 }}
                                 onClick={() => void handlePlay({ songId: song.id })}
-                                disabled={busy}
+                                disabled={busy || Boolean(liveWarning)}
                                 title={
                                   selectedMode === 'live'
-                                    ? 'Chơi bài này trực tiếp trên osu!lazer (Live Mode)'
-                                    : 'Chạy bài này ở chế độ Headless'
+                                    ? 'Chơi bài này trực tiếp trên osu!lazer'
+                                    : 'Mô phỏng bài này'
                                 }
                               >
                                 <Play size={12} />
@@ -1243,14 +1197,13 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
             </div>
           </section>
 
-          {/* Viewer Request Queue */}
+        <div className="queue-stack">
           <section className="panel" aria-label="Hàng đợi yêu cầu của Viewers">
             <div className="panel-header">
               <div className="panel-title-group">
-                <span className="kicker">TIKTOK CHAT AUTO-CAPTURE · !REQ / !PLAY / CHƠI BÀI</span>
                 <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <ListMusic size={16} color="#D99BBE" />
-                  Hàng Đợi Yêu Cầu Viewers ({status?.queue_pending ?? 0} đang chờ)
+                  Hàng đợi ({status?.queue_pending ?? 0} đang chờ)
                 </h2>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1278,16 +1231,17 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   className="btn-primary"
                   style={{ padding: '7px 13px', fontSize: 12.5 }}
                   onClick={() => void handlePlay({ nextInQueue: true })}
-                  disabled={busy}
+                  disabled={busy || Boolean(liveWarning)}
                 >
                   <Play size={13} />
-                  Chơi Bài Tiếp Theo
+                  Chơi bài tiếp
                 </button>
               </div>
             </div>
 
             <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {/* Real TikTok Live Chat Bridge Bar */}
+              <details className="tune queue-prefs">
+                <summary>Chat TikTok và bộ lọc bài</summary>
               <form
                 onSubmit={handleConnectTikTok}
                 style={{
@@ -1306,7 +1260,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <Radio size={14} color={tiktokBridge?.running ? '#9CE2C1' : '#D99BBE'} />
                   <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
-                    Kết Nối Chat TikTok Live Thật
+                    Chat TikTok
                   </strong>
                   <span
                     className={`tag ${
@@ -1323,7 +1277,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                         LIVE · @{tiktokBridge.username}
                       </>
                     ) : tiktokBridge && !tiktokBridge.script_available ? (
-                      'Chưa thấy bridge script'
+                      'Chưa có kết nối TikTok'
                     ) : (
                       <>
                         <WifiOff size={10} />
@@ -1434,7 +1388,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   </span>
                 </div>
               </div>
-
+              </details>
               {declinedOffer && (
                 <div
                   className="alert-inline"
@@ -1460,47 +1414,10 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 </div>
               )}
 
-              <form
-                onSubmit={handleSimulateViewerChat}
-                style={{
-                  display: 'flex',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                  padding: 10,
-                  borderRadius: 10,
-                  border: '1px solid var(--border-hairline)',
-                  background: 'var(--bg-sunken)',
-                }}
-              >
-                <input
-                  type="text"
-                  className="field-input mono"
-                  style={{ width: 150 }}
-                  value={chatUser}
-                  onChange={(e) => setChatUser(e.target.value)}
-                  placeholder="@viewer"
-                  aria-label="Tên viewer gửi request"
-                />
-                <input
-                  type="text"
-                  className="field-input"
-                  style={{ flex: '1 1 200px' }}
-                  value={chatMessage}
-                  onChange={(e) => setChatMessage(e.target.value)}
-                  placeholder="Tin nhắn chat (vd: !req sakura, chơi bài midnight đi)"
-                  aria-label="Nội dung bình luận viewer"
-                />
-                <button type="submit" className="btn-secondary" disabled={busy}>
-                  <MessageCircle size={13} />
-                  Gửi Request
-                </button>
-              </form>
-
               <div className="song-list">
                 {queueItems.length === 0 ? (
                   <div className="empty-state">
-                    Hàng đợi đang trống. Viewers chỉ cần gõ <code>!req sakura</code> hoặc bấm{' '}
-                    <strong>Yuna Tự Chọn Bài</strong> ở trên.
+                    Hàng đợi đang trống. Chọn <strong>Thêm</strong> trong thư viện hoặc nhận yêu cầu từ chat bằng <code>!req tên bài</code>.
                   </div>
                 ) : (
                   queueItems.map((item, idx) => {
@@ -1584,7 +1501,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                                 className="btn-primary"
                                 style={{ padding: '5px 10px', fontSize: 11.5 }}
                                 onClick={() => void handlePlay({ requestId: item.id })}
-                                disabled={busy || !item.matched || item.matched.source === 'online_mirror'}
+                                disabled={busy || Boolean(liveWarning) || !item.matched || item.matched.source === 'online_mirror'}
                               >
                                 <Play size={11} />
                                 Chơi
@@ -1615,14 +1532,11 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               </div>
             </div>
           </section>
-        </div>
 
-        {/* Right: Active Beatmap Telemetry & Yuna Cloud Brain Commentary */}
-        <section className="panel" aria-label="Kết quả chơi và tóm tắt gửi Yuna Brain">
+        <section className="panel" aria-label="Kết quả gần nhất">
           <div className="panel-header">
             <div className="panel-title-group">
-              <span className="kicker">GAMEPLAY TELEMETRY &amp; GUARD AUDIT</span>
-              <h2 className="panel-title">Kết Quả &amp; Phản Ứng Yuna</h2>
+              <h2 className="panel-title">Kết quả gần nhất</h2>
             </div>
             <button type="button" className="icon-btn" onClick={() => void refreshAll()}>
               <RefreshCw size={12} />
@@ -1631,39 +1545,6 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
           </div>
 
           <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <select
-                className="field-select"
-                style={{ flex: '1 1 180px' }}
-                aria-label="Kịch bản kiểm tra lỗi an toàn"
-                value={faultMode}
-                onChange={(e) =>
-                  setFaultMode(
-                    e.target.value as
-                      | 'none'
-                      | 'unfocus'
-                      | 'kill_switch'
-                      | 'stale_frame'
-                      | 'emergency_stop',
-                  )
-                }
-              >
-                <option value="none">Headless: Clean Full Run</option>
-                <option value="unfocus">Fault Test: Mất focus cửa sổ</option>
-                <option value="kill_switch">Fault Test: Bật Kill-Switch</option>
-                <option value="stale_frame">Fault Test: Frame trễ (&gt;30ms)</option>
-                <option value="emergency_stop">Fault Test: Phím khẩn F9/Esc</option>
-              </select>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => void handlePlay({ nextInQueue: true, modeOverride: 'headless' })}
-                disabled={busy}
-              >
-                <Play size={13} />
-                Chạy Test Headless
-              </button>
-            </div>
 
             {report ? (
               <>
@@ -1730,20 +1611,20 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   {hasScore(report) ? (
                     <>
                       <div className="kv-cell">
-                        <span className="flag-label">Accuracy / Trạng thái</span>
+                        <span className="flag-label">Độ chính xác</span>
                         <span className="flag-val">
                           {report.accuracy_pct.toFixed(1)}% ·{' '}
                           {outcomeBadge(report.outcome, report.completed).text}
                         </span>
                       </div>
                       <div className="kv-cell">
-                        <span className="flag-label">Max Combo / Score</span>
+                        <span className="flag-label">Combo cao nhất / Điểm</span>
                         <span className="flag-val">
                           {report.max_combo}x · {report.score.toLocaleString()}
                         </span>
                       </div>
                       <div className="kv-cell">
-                        <span className="flag-label">Judgements (300/100/50/X)</span>
+                        <span className="flag-label">300 / 100 / 50 / Trượt</span>
                         <span className="flag-val">
                           {report.hits_300} / {report.hits_100} / {report.hits_50} / {report.misses}
                         </span>
@@ -1752,86 +1633,32 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                   ) : (
                     <div className="kv-cell">Không có dữ liệu điểm từ tosu.</div>
                   )}
-                  <div className="kv-cell">
-                    <span className="flag-label">Cursor / Phím Z-X</span>
-                    <span className="flag-val">
-                      {report.cursor_moves} moves · {report.key_presses}/{report.key_releases} keys
-                    </span>
-                  </div>
+
                 </div>
 
                 <div className="thought-tags">
                   <span className={`tag ${report.safety_audit.zero_real_os_input ? 'mint' : 'amber'}`}>
                     {report.safety_audit.zero_real_os_input ? 'Mô phỏng' : 'Điều khiển trực tiếp'}
                   </span>
-                  <span className={`tag ${report.safety_audit.cursor_within_viewport ? 'mint' : 'amber'}`}>
-                    Viewport Clamped: {report.safety_audit.cursor_within_viewport ? 'OK' : 'FAIL'}
-                  </span>
-                  <span className={`tag ${report.safety_audit.keys_released_on_exit ? 'mint' : 'amber'}`}>
-                    Keys Released: {report.safety_audit.keys_released_on_exit ? 'OK' : 'FAIL'}
-                  </span>
+                  {!report.safety_audit.cursor_within_viewport && <span role="alert">Con trỏ ra ngoài vùng chơi.</span>}
+                  {!report.safety_audit.keys_released_on_exit && <span role="alert">Kiểm tra phím Z và X chưa nhả.</span>}
+
                 </div>
               </>
             ) : (
               <div className="empty-state">
-                Chưa có lượt chạy nào trong phiên này. Bấm <strong>Chơi Bài Tiếp Theo</strong> hoặc{' '}
-                <strong>Chạy Test Headless</strong>.
+                Chọn bài trong thư viện để xem kết quả sau khi chơi.
+
               </div>
             )}
 
-            <div>
-              <div className="gauge-group-title">
-                Sự kiện tóm tắt &rarr; Não Yuna ({status?.recent_brain_events.length ?? 0})
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
-                {(status?.recent_brain_events ?? []).length === 0 ? (
-                  <div className="empty-state">Các sự kiện MapStarted / Combo / MapFinished sẽ hiện ở đây.</div>
-                ) : (
-                  [...(status?.recent_brain_events ?? [])].reverse().map((prompt, idx) => (
-                    <div
-                      key={`${idx}-${prompt.slice(0, 20)}`}
-                      className="mono"
-                      style={{
-                        fontSize: 11.5,
-                        padding: '7px 10px',
-                        borderRadius: 8,
-                        background: 'var(--bg-sunken)',
-                        border: '1px solid var(--border-hairline)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      {prompt}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
           </div>
         </section>
-      </div>
-
-      {/* Preflight Diagnostics & 4-Corner Live Cursor Calibration */}
-      <section className="panel" aria-label="Kiểm tra cấu hình và hiệu chỉnh chuột osu!lazer">
-        <div className="panel-header">
-          <div className="panel-title-group">
-            <span className="kicker">PREFLIGHT &amp; HARDWARE CURSOR CALIBRATION</span>
-            <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Crosshair size={16} color="#B79EEB" />
-              Căn Chỉnh Chuột 4 Góc &amp; Offset Nhịp osu!lazer
-            </h2>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <span className={`tag ${preflight?.tosu_connected ? 'mint' : 'sky'}`}>
-              Sync: {preflight?.tosu_connected ? 'tosu · đồng hồ nhạc' : 'Ước lượng theo cửa sổ'}
-            </span>
-            <span className={`tag ${preflight?.raw_input_enabled ? 'amber' : 'mint'}`}>
-              RawInput: {preflight?.raw_input_enabled === true ? 'BẬT (Nên tắt)' : preflight?.raw_input_enabled === false ? 'TẮT (Chuẩn)' : 'Chưa rõ'}
-            </span>
-            <span className="tag violet">
-              Window: {preflight?.window_mode ?? 'Borderless'}
-            </span>
-          </div>
         </div>
+      </div>
+      <details className="panel tune calibration">
+        <summary><Crosshair size={17} />Căn chuột và chỉnh nhịp</summary>
+
         <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="field-note">
             Audio Offset dương để bấm muộn hơn, âm để bấm sớm hơn. Thử chỉnh từng 5 ms.{' '}
@@ -1902,7 +1729,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               disabled={calibBusy}
             >
               <Crosshair size={14} />
-              {calibBusy ? 'Đang đo chuột...' : 'Test Chuột 4 Góc (Live)'}
+              {calibBusy ? 'Đang đo chuột...' : 'Thử chuột ở bốn góc'}
             </button>
             <button
               type="button"
@@ -1911,7 +1738,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
               onClick={() => void handleSaveCalibration(false)}
               disabled={calibBusy}
             >
-              Lưu Offset
+              Lưu hiệu chỉnh
             </button>
             {preflight?.issues.some((i) => i.auto_fixable) && (
               <button
@@ -1922,7 +1749,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
                 disabled={calibBusy}
               >
                 <Wrench size={14} />
-                Tự chỉnh tối ưu framework.ini (Borderless + RawInput=0)
+                Tự chỉnh cấu hình osu!
               </button>
             )}
           </div>
@@ -1933,7 +1760,7 @@ export function OsuGameDeckView({ token }: OsuGameDeckViewProps) {
             </div>
           )}
         </div>
-      </section>
+      </details>
     </div>
   );
 }

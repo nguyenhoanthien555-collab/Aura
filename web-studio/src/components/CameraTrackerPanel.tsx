@@ -8,17 +8,13 @@ import {
   Mic,
   RefreshCw,
   Video,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { yunaApi } from '../api/client';
 import { useFaceTrackingController } from '../hooks/useFaceTracking';
-import type { TrackingStatusResponse } from '../types/yuna';
 import { isVirtualCameraLabel } from '../utils/faceTracking';
 
-interface CameraTrackerPanelProps {
-  token: string;
-}
-
-export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
+export function CameraTrackerPanel() {
+  const [expanded, setExpanded] = useState(false);
   const {
     running,
     loadingModel,
@@ -35,15 +31,12 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
     refreshDevices,
     settings,
     updateSettings,
-    livePose,
-    liveTelemetry,
     start,
     stop,
     recenter,
     attachPreviewElements,
   } = useFaceTrackingController();
 
-  const [serverStatus, setServerStatus] = useState<TrackingStatusResponse | null>(null);
   const [recenteredFlash, setRecenteredFlash] = useState(false);
   const recenterTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -76,92 +69,24 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
     };
   }, [attachPreviewElements, loadingModel, running]);
 
-  useEffect(() => {
-    let active = true;
-    const poll = async () => {
-      try {
-        const next = await yunaApi.getTrackingStatus(token);
-        if (active) {
-          setServerStatus(next);
-        }
-      } catch {
-        // Ignore transient status fetch failure when unauthenticated.
-      }
-    };
-    void poll();
-    const intervalMs = running ? 2500 : 7500;
-    const timer = window.setInterval(() => {
-      void poll();
-    }, intervalMs);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [running, token]);
-
-  const stageSyncCount = serverStatus?.subscriber_count ?? 0;
-  const externalActive = Boolean(serverStatus?.active && !running);
-
   return (
-    <section className="panel" aria-label="Webcam Face Tracking cho Avatar Yuna">
-      <div className="panel-header">
-        <div className="panel-title-group">
-          <span className="kicker">WEBCAM FACE TRACKING · AVATAR STREAM</span>
-          <h2 className="panel-title">Theo Dõi Camera (Stream Avatar Yuna)</h2>
-        </div>
-        <div className="camera-tracker-badges">
-          <span className={`tag ${running ? 'mint' : externalActive ? 'sky' : ''}`}>
-            <span className={`stream-dot ${running || externalActive ? 'live' : ''}`} />
-            {loadingModel
-              ? 'LOADING MODEL'
-              : running
-                ? `TRACKING · ${fps} FPS`
-                : externalActive
-                  ? 'EXTERNAL TRACK'
-                  : 'STANDBY'}
-          </span>
-          {running && (
-            <span className={`tag ${calibrating ? 'sky' : faceDetected ? 'violet' : 'amber'}`}>
-              {calibrating
-                ? 'ĐANG CĂN CHUẨN...'
-                : faceDetected
-                  ? 'FACE LOCKED'
-                  : 'TÌM KHUÔN MẶT'}
-            </span>
-          )}
-          <span
-            className={`tag ${stageSyncCount > 0 ? 'mint' : ''}`}
-            title="Số cửa sổ YUNA Live Stage / OBS đang nhận dữ liệu tracking qua WebSocket"
-          >
-            Stage Sync: {stageSyncCount}
-          </span>
-        </div>
+    <section className="camera-options" aria-label="Theo dõi khuôn mặt">
+      <div className="control-line">
+        <span><Camera size={17} />Camera</span>
+        {running && <small className={faceDetected ? 'positive' : ''} role="status">
+          {calibrating ? 'Đang căn…' : faceDetected ? `${fps} FPS` : 'Tìm khuôn mặt'}
+        </small>}
+        <button type="button" className="tool" aria-expanded={expanded}
+          aria-label="Cài đặt camera" title="Cài đặt camera" onClick={() => setExpanded(!expanded)}>
+          <SlidersHorizontal size={16} />
+        </button>
+        <button type="button" className="tool" onClick={() => running ? stop() : void start()} disabled={loadingModel}>
+          {running && <CameraOff size={15} />}{loadingModel ? 'Đang bật…' : running ? 'Tắt camera' : 'Bật camera'}
+        </button>
       </div>
-
-      <div className="panel-body camera-tracker-body">
+      <div hidden={!expanded}>
         <div className="camera-tracker-controls">
           <div className="camera-tracker-primary-row">
-            {!running ? (
-              <button
-                type="button"
-                className="btn-primary stage-launch-btn"
-                onClick={() => void start()}
-                disabled={loadingModel}
-              >
-                <Camera size={14} />
-                {loadingModel ? 'Đang nạp MediaPipe...' : 'Bật Camera Tracking'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="icon-btn barge-in-btn"
-                onClick={stop}
-              >
-                <CameraOff size={14} />
-                Tắt Camera
-              </button>
-            )}
-
             <button
               type="button"
               className="icon-btn"
@@ -170,7 +95,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
               title="Đặt tư thế đầu và biểu cảm nghỉ hiện tại làm vị trí chuẩn (Recenter)"
             >
               <Crosshair size={13} />
-              {recenteredFlash ? 'Đã căn giữa' : 'Căn Giữa'}
+              {recenteredFlash ? 'Đã căn giữa' : 'Căn giữa'}
             </button>
 
             <div className="camera-device-select-wrap">
@@ -212,7 +137,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
                 checked={settings.mirror}
                 onChange={(e) => updateSettings({ mirror: e.target.checked })}
               />
-              <span>Gương (Mirror)</span>
+              <span>Lật gương</span>
             </label>
 
             <label
@@ -225,7 +150,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
                 onChange={(e) => updateSettings({ micAssist: e.target.checked })}
               />
               <Mic size={12} />
-              <span>Mic Lip-Sync</span>
+              <span>Khẩu hình theo mic</span>
             </label>
 
             <label className="stage-checkbox-pill" title="Hiện lưới khuôn mặt trên khung xem trước">
@@ -258,7 +183,7 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
 
             <label className="camera-slider-field">
               <div className="camera-slider-head">
-                <span>Độ mượt (One-Euro)</span>
+                <span>Độ mượt</span>
                 <span className="mono">{Math.round(settings.smoothing * 100)}%</span>
               </div>
               <input
@@ -297,77 +222,38 @@ export function CameraTrackerPanel({ token }: CameraTrackerPanelProps) {
                 {activeResolution ? ` · ${activeResolution}` : ''}
               </span>
             </div>
-
-            <div className="camera-telemetry-grid" aria-label="Thông số tracking trực tiếp">
-              <div className="camera-telemetry-cell">
-                <span className="flag-label">Yaw</span>
-                <span className="mono">{Math.round(liveTelemetry?.yawDeg ?? 0)}°</span>
-              </div>
-              <div className="camera-telemetry-cell">
-                <span className="flag-label">Pitch</span>
-                <span className="mono">{Math.round(liveTelemetry?.pitchDeg ?? 0)}°</span>
-              </div>
-              <div className="camera-telemetry-cell">
-                <span className="flag-label">Roll</span>
-                <span className="mono">{Math.round(liveTelemetry?.rollDeg ?? 0)}°</span>
-              </div>
-              <div className="camera-telemetry-cell">
-                <span className="flag-label">Blink L/R</span>
-                <span className="mono">
-                  {Math.round((livePose?.eyes.blinkLeft ?? 0) * 100)}/
-                  {Math.round((livePose?.eyes.blinkRight ?? 0) * 100)}
-                </span>
-              </div>
-              <div className="camera-telemetry-cell">
-                <span className="flag-label">Mouth</span>
-                <span className="mono">{Math.round((livePose?.mouth.open ?? 0) * 100)}%</span>
-              </div>
-              <div className="camera-telemetry-cell">
-                <span className="flag-label">Smile</span>
-                <span className="mono">{Math.round((livePose?.expressions.smile ?? 0) * 100)}%</span>
-              </div>
-            </div>
           </div>
         )}
-
-        {blackFrameWarning && (
-          <div className="preflight-banner warning" role="status">
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-              <span>{blackFrameWarning}</span>
-            </div>
-            {(() => {
-              const physicalAlt = devices.find(
-                (d) =>
-                  d.deviceId !== '' &&
-                  d.deviceId !== selectedDeviceId &&
-                  !isVirtualCameraLabel(d.label),
-              );
-              if (!physicalAlt) return null;
-              return (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  style={{ padding: '6px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
-                  onClick={() => void switchCamera(physicalAlt.deviceId)}
-                >
-                  Chuyển sang Camera thật
-                </button>
-              );
-            })()}
-          </div>
-        )}
-
-        {error && <div className="alert-inline">{error}</div>}
-
-        <div className="stage-guide-note">
-          Stream nhanh bằng Avatar Yuna: <strong>1.</strong> Chọn <strong>2.5D Anime</strong> hoặc{' '}
-          <strong>3D VRM</strong> ở bảng bên dưới · <strong>2.</strong> Bấm{' '}
-          <strong>Bật Camera Tracking</strong> (chạy liên tục kể cả khi thu nhỏ/đổi tab) ·{' '}
-          <strong>3.</strong> Bấm <strong>Mở Cửa Sổ Yuna</strong> rồi add Window Capture{' '}
-          <em>&quot;YUNA Live Stage&quot;</em> vào OBS / TikTok Live Studio.
-        </div>
       </div>
+      {blackFrameWarning && (
+        <div className="preflight-banner warning" role="status">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+            <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{blackFrameWarning}</span>
+          </div>
+          {(() => {
+            const physicalAlt = devices.find(
+              (d) =>
+                d.deviceId !== '' &&
+                d.deviceId !== selectedDeviceId &&
+                !isVirtualCameraLabel(d.label),
+            );
+            if (!physicalAlt) return null;
+            return (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '6px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
+                onClick={() => void switchCamera(physicalAlt.deviceId)}
+              >
+                Chuyển sang Camera thật
+              </button>
+            );
+          })()}
+        </div>
+      )}
+
+      {error && <div className="alert-inline">{error}</div>}
     </section>
   );
 }

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 650" fill="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#141434"/><stop offset=".34" stop-color="#373573"/>
+      <stop offset=".65" stop-color="#8e70c8"/><stop offset=".8" stop-color="#ed9bbc"/><stop offset="1" stop-color="#262546"/>
+    </linearGradient>
+    <radialGradient id="mist">
+      <stop stop-color="#d0abff" stop-opacity=".49"/><stop offset="1" stop-color="#b394fe" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#fff3de" stop-opacity=".72"/><stop offset=".35" stop-color="#ffe3de" stop-opacity=".22"/><stop offset="1" stop-color="#c094fd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#c890bf"/><stop offset=".33" stop-color="#7164a3"/><stop offset="1" stop-color="#24213e"/>
+    </linearGradient>
+    <linearGradient id="streak">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#dec9ff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="star" d="M0-8Q.7-.8 5 0Q.7.7 0 8Q-.7.7-5 0Q-.7-.8 0-8" fill="#fff7e6"/>
+    <pattern id="dust" width="197" height="133" patternUnits="userSpaceOnUse" fill="#fceefa">
+      <circle cx="42" cy="16" r="1.1"/><circle cx="178" cy="63" r=".76"/><circle cx="21" cy="56" r=".9"/>
+      <circle cx="145" cy="30" r="1.4"/><circle cx="59" cy="100" r=".9"/><circle cx="151" cy="87" r=".7"/>
+      <circle cx="93" cy="75" r=".7"/><circle cx="119" cy="110" r="1.3"/><circle cx="89" cy="86" r=".6"/>
+    </pattern>
+    <path id="peak" d="m0 0 5 28-2-1 7 18-5-2 11 20-7-2 12 19-9-2 14 20h-52l15-20-10 2 13-19-8 2 11-20-5 2 7-18-2 1z"/>
+    <g id="trees" fill="#17172f">
+      <use href="#peak" transform="translate(0 28) scale(1.7)"/>
+      <use href="#peak" transform="translate(45 90) scale(1.2)"/>
+      <use href="#peak" transform="translate(76 34) scale(1.7)"/>
+      <use href="#peak" transform="translate(108 80) scale(1.35)"/>
+      <use href="#peak" transform="translate(150 127) scale(.74)"/>
+      <use href="#peak" transform="translate(172 107) scale(1)"/>
+      <use href="#peak" transform="translate(196 142) scale(.66)"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h900v650H0z"/>
+  <ellipse cx="372" cy="368" rx="403" ry="388" fill="url(#mist)"/>
+  <path fill="url(#dust)" opacity=".65" d="M0 0h900v410H0z"/>
+  <circle cx="682" cy="167" r="134" fill="url(#glow)"/>
+  <path d="M693 128a41 41 0 1 0 28 63 37 37 0 0 1-28-63" fill="#fff3d8"/>
+  <use href="#star" x="710" y="156"/><use href="#star" x="167" y="193"/>
+  <use href="#star" x="238" y="328"/><use href="#star" x="747" y="266"/>
+  <use href="#star" x="126" y="383"/><use href="#star" x="615" y="77"/>
+  <use href="#star" x="793" y="106"/><use href="#star" x="311" y="113"/>
+  <g fill="url(#streak)">
+    <path d="m213 140 159-93-154 94z"/><path d="m103 263 125-71-120 72z"/>
+    <path d="m618 317 130-75-124 75z"/>
+  </g>
+  <g fill="#ffceec" opacity=".19">
+    <path d="M0 328q129-9 202-31l-59 21 161-21-178 39-126 9zm900-59-277 50 135-11-53 15 195-14z"/>
+    <path d="M900 363 640 397l168-7-24 9 116-14zM0 412l298-18-139 17 103 3-262 16z"/>
+  </g>
+  <path d="M0 483 170 417l34 7 64-25 71 42 70-20 120 57 89-52 47 17 64-39 76 47 95-31v125H0" fill="#796097" opacity=".75"/>
+  <path d="m0 413 118 65 71-13 102 39 168-33 140 32 144-57 35 6 122-74v162H0" fill="#4e457d"/>
+  <path d="M0 443q140 16 271 72l316 9q201-69 313-66v90H0" fill="#343367"/>
+  <path d="M0 523h900v127H0z" fill="url(#lake)"/>
+  <path d="M58 536h214m-102 15h115m-34-11h63m260 13h100m-14-15h52m-82-8h148m-136 39h110m-129 1h6m-391 21h43" stroke="#ffdeeb" opacity=".45" stroke-linecap="round" stroke-width="2"/>
+  <path d="M0 521q120 12 242 93l109 36H0zm900-29-167 81-16 15-189 62h372" fill="#262346"/>
+  <use href="#trees" transform="translate(-22 416) rotate(8)"/>
+  <use href="#trees" transform="translate(926 382) scale(-1 1) rotate(9)"/>
+  <path d="m0 555 127 32 73 33 151 30H0zm900-25-167 54-195 66h362" fill="#17172f"/>
+</svg>

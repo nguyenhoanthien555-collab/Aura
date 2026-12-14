@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { buildMindStreamUrl, yunaApi } from '../api/client';
 import type { InnerMindEvent, KillSignal, MindSnapshotPayload } from '../types/yuna';
 import { CUE_EVENT, isAvatarCue } from '../utils/avatarPerformance';
@@ -7,39 +7,17 @@ export type StreamConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'a
 
 interface UseMindStreamResult {
   snapshot: MindSnapshotPayload | null;
-  events: InnerMindEvent[];
   status: StreamConnectionStatus;
   errorMessage: string | null;
-  applySnapshot: (next: MindSnapshotPayload) => void;
-  pushEvent: (ev: InnerMindEvent) => void;
+  applySnapshot: React.Dispatch<React.SetStateAction<MindSnapshotPayload | null>>;
   refreshSnapshot: () => Promise<void>;
 }
 
-const MAX_EVENTS = 60;
-
 export function useMindStream(token: string): UseMindStreamResult {
   const [snapshot, setSnapshot] = useState<MindSnapshotPayload | null>(null);
-  const [events, setEvents] = useState<InnerMindEvent[]>([]);
   const [status, setStatus] = useState<StreamConnectionStatus>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const lastTickRef = useRef<number>(-1);
-
-  const pushEvent = (ev: InnerMindEvent) => {
-    setEvents((prev) => {
-      if (prev.some((item) => item.tick_index === ev.tick_index && item.now_ms === ev.now_ms)) {
-        return prev;
-      }
-      return [ev, ...prev].slice(0, MAX_EVENTS);
-    });
-  };
-
-  const applySnapshot = (next: MindSnapshotPayload) => {
-    setSnapshot(next);
-    if (next.last_event && next.last_event.tick_index !== lastTickRef.current) {
-      lastTickRef.current = next.last_event.tick_index;
-      pushEvent(next.last_event);
-    }
-  };
+  const applySnapshot = setSnapshot;
 
   const refreshSnapshot = async () => {
     try {
@@ -92,8 +70,6 @@ export function useMindStream(token: string): UseMindStreamResult {
               detail: { text: ev.outcome.spoken_text, mood: ev.mood },
             }));
           }
-          lastTickRef.current = ev.tick_index;
-          pushEvent(ev);
           setSnapshot((prev) =>
             prev
               ? {
@@ -194,11 +170,9 @@ export function useMindStream(token: string): UseMindStreamResult {
 
   return {
     snapshot,
-    events,
     status,
     errorMessage,
     applySnapshot,
-    pushEvent,
     refreshSnapshot,
   };
 }

@@ -1,3 +1,9 @@
+# Current Task — Streamlined Yuna Studio — 2026-12-14 23:09
+
+- Completed the two-tab Vietnamese operator UI. Sân khấu puts the avatar, expression pad and stage controls first. The osu! tab pairs song search with the queue and results. See [operator guide](../docs/YUNA_VTUBER_STUDIO.md).
+- Verified the production build, 52 Vitest cases, 216 Python avatar and input tests, isolated Chrome interactions, 11 viewport widths, 2.5D and VRM stages, and failover.
+- No real broadcast, camera hardware or game control used. Local osu! preflight reported a Bancho session or saved login. Guest/offline is required for live gameplay. No credentials, game settings or memory records were changed.
+
 # Current Task — osu!lazer offline gameplay — 2026-12-14 22:51
 
 - Completed beatmap matching, takeover timing, live movement and tap ordering, pause/seek/exit handling and Studio score display. See [operator instructions](../docs/YUNA_VTUBER_STUDIO.md).

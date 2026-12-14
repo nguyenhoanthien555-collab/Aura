@@ -1,20 +1,12 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertOctagon,
-  Brain,
-  Camera,
-  Database,
-  Gamepad2,
-  KeyRound,
-  MessageSquare,
-  Music2,
-  Shield,
+  AlertOctagon, Camera, MessageSquare, Music2, Settings2, TvMinimalPlay, X,
 } from 'lucide-react';
 import { getStoredToken, setStoredToken, yunaApi } from './api/client';
 import { YunaCrystalCrest } from './components/YunaCrystalCrest';
 import { FaceTrackingProvider, useFaceTrackingController } from './hooks/useFaceTracking';
 import { useMindStream } from './hooks/useMindStream';
-import type { AutonomyLevel, InnerMindEvent, KillSignal, MindSnapshotPayload } from './types/yuna';
+import type { AutonomyLevel } from './types/yuna';
 
 const TransparentStageView = lazy(() =>
   import('./views/TransparentStageView').then((m) => ({ default: m.TransparentStageView }))
@@ -28,25 +20,19 @@ const OsuGameDeckView = lazy(() =>
 const AutonomySafetyView = lazy(() =>
   import('./views/AutonomySafetyView').then((m) => ({ default: m.AutonomySafetyView }))
 );
-const MemoryAtlasView = lazy(() =>
-  import('./views/MemoryAtlasView').then((m) => ({ default: m.MemoryAtlasView }))
-);
-const NeuroTelemetryView = lazy(() =>
-  import('./views/NeuroTelemetryView').then((m) => ({ default: m.NeuroTelemetryView }))
-);
 const ChatDrawer = lazy(() =>
   import('./components/ChatDrawer').then((m) => ({ default: m.ChatDrawer }))
 );
 
-type StudioTab = 'mind' | 'osu' | 'autonomy' | 'memory' | 'neuro';
+const TABS = [
+  { id: 'mind', label: 'Sân khấu', icon: TvMinimalPlay },
+  { id: 'osu', label: 'osu!', icon: Music2 },
+] as const;
+type StudioTab = typeof TABS[number]['id'];
 
-const TABS: { id: StudioTab; label: string; icon: typeof Brain }[] = [
-  { id: 'mind', label: 'Live Studio', icon: Brain },
-  { id: 'osu', label: 'osu! & Chọn Bài', icon: Music2 },
-  { id: 'autonomy', label: 'An Toàn & Tự Chủ', icon: Shield },
-  { id: 'memory', label: 'Ký Ức', icon: Database },
-  { id: 'neuro', label: 'Hệ Thống', icon: Gamepad2 },
-];
+const connectionLabels = {
+  live: 'Đã kết nối', connecting: 'Đang kết nối', reconnecting: 'Đang nối lại', auth_required: 'Cần mã truy cập',
+};
 
 function HeaderCamPill() {
   const { running, fps } = useFaceTrackingController();
@@ -54,7 +40,7 @@ function HeaderCamPill() {
   return (
     <span className="tag mint" title="Camera Face Tracking đang chạy trực tiếp">
       <Camera size={12} />
-      CAM LIVE · {fps}
+      Camera · {fps} FPS
     </span>
   );
 }
@@ -72,16 +58,25 @@ export function App() {
   }
 
   const [activeTab, setActiveTab] = useState<StudioTab>('mind');
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
   const [token, setToken] = useState<string>(() => getStoredToken());
   const [tokenDraft, setTokenDraft] = useState<string>(() => getStoredToken());
-  const [tokenModalOpen, setTokenModalOpen] = useState(false);
+  const settings = useRef<HTMLDialogElement>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [killBannerError, setKillBannerError] = useState<string | null>(null);
 
-  const { snapshot, events, status, errorMessage, applySnapshot, pushEvent, refreshSnapshot } =
+  const { snapshot, status, errorMessage, applySnapshot, refreshSnapshot } =
     useMindStream(token);
 
   const killActive = snapshot?.kill_switch.active ?? false;
+  useEffect(() => {
+    if (killActive) {
+      settings.current?.close();
+      setChatOpen(false);
+    }
+  }, [killActive]);
   const autonomyLevel: AutonomyLevel = snapshot?.autonomy_level ?? 'L1';
 
   const handleToggleKill = useCallback(async () => {
@@ -95,7 +90,9 @@ export function App() {
         token,
       );
       if (snapshot) {
-        applySnapshot({ ...snapshot, kill_switch: resp.kill_switch });
+        applySnapshot((current) => current && resp.kill_switch.generation >= current.kill_switch.generation
+          ? { ...current, kill_switch: resp.kill_switch }
+          : current);
       } else {
         await refreshSnapshot();
       }
@@ -107,7 +104,7 @@ export function App() {
   // Global Ctrl+Shift+Y hotkey synced with Kill-Switch
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && e.key.toUpperCase() === 'Y') {
+      if (!e.repeat && e.ctrlKey && e.shiftKey && e.key.toUpperCase() === 'Y') {
         e.preventDefault();
         void handleToggleKill();
       }
@@ -116,32 +113,24 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleToggleKill]);
 
-  const handleTickSuccess = (next: MindSnapshotPayload, ev?: InnerMindEvent) => {
-    applySnapshot(next);
-    if (ev) pushEvent(ev);
-  };
-
   const handleLevelChanged = (level: AutonomyLevel) => {
     if (snapshot) {
-      applySnapshot({ ...snapshot, autonomy_level: level });
+      applySnapshot((current) => current && { ...current, autonomy_level: level });
     } else {
       void refreshSnapshot();
     }
   };
 
-  const handleKillChanged = (kill: KillSignal) => {
-    if (snapshot) {
-      applySnapshot({ ...snapshot, kill_switch: kill });
-    } else {
-      void refreshSnapshot();
-    }
+  const openSettings = () => {
+    setTokenDraft(token);
+    settings.current?.showModal();
   };
 
   const handleSaveToken = (e: React.FormEvent) => {
     e.preventDefault();
     setStoredToken(tokenDraft);
     setToken(tokenDraft.trim());
-    setTokenModalOpen(false);
+    settings.current?.close();
   };
 
   return (
@@ -149,204 +138,77 @@ export function App() {
       <div className="studio-shell">
         <header className="studio-header">
           <div className="brand-cluster">
-            <YunaCrystalCrest size={30} paused={killActive} />
-            <div className="brand-title-group">
-              <div className="brand-name">
-                YUNA STUDIO
-                <span className="stream-badge" title={`Mind stream: ${status}`}>
-                  <span
-                    className={`stream-dot ${
-                      status === 'live' ? 'live' : status === 'auth_required' ? 'error' : ''
-                    }`}
-                  />
-                  {status === 'live' ? 'LIVE SSE' : status.toUpperCase()}
-                </span>
-              </div>
-              <span className="brand-sub">PRISMA v3.0 · RUST-FIRST OBSERVATORY</span>
-            </div>
+            <YunaCrystalCrest size={38} paused={killActive} />
+            <h1>Yuna <span>Studio</span></h1>
           </div>
-
-          <nav className="nav-rail" aria-label="Studio Sections">
-            {TABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className={`nav-tab ${active ? 'active' : ''}`}
-                  onClick={() => setActiveTab(tab.id)}
-                >
-                  <Icon size={15} />
-                  {tab.label}
-                </button>
-              );
-            })}
+          <nav className="nav-rail" aria-label="Điều hướng">
+            {TABS.map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" className="nav-tab"
+                aria-current={activeTab === id ? 'page' : undefined}
+                onClick={() => setActiveTab(id)}>
+                <Icon size={18} />{label}
+              </button>
+            ))}
           </nav>
-
           <div className="header-actions">
             <HeaderCamPill />
-            <button
-              type="button"
-              className="autonomy-pill"
-              onClick={() => setActiveTab('autonomy')}
-              title="Current Autonomy Level"
-            >
-              {autonomyLevel}
-            </button>
-
-          <button
-            type="button"
-            className={`kill-pill ${killActive ? 'armed' : ''}`}
-            onClick={() => void handleToggleKill()}
-            title="Toggle Global Kill-Switch (Ctrl+Shift+Y)"
-          >
-            <AlertOctagon size={14} />
-            {killActive ? 'KILL ACTIVE' : 'KILL-SWITCH'}
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${chatOpen ? 'active' : ''}`}
-            onClick={() => setChatOpen((o) => !o)}
-            aria-label="Toggle Yuna Chat Drawer"
-          >
-            <MessageSquare size={15} />
-            Chat
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => {
-              setTokenDraft(token);
-              setTokenModalOpen(true);
-            }}
-            title="Configure Transport Bearer Token"
-            aria-label="Configure auth token"
-          >
-            <KeyRound size={15} />
-          </button>
-        </div>
-      </header>
-
-      {killActive && (
-        <div className="kill-banner" role="alert">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <AlertOctagon size={16} />
-            <span>
-              <strong>Global Kill-Switch Active</strong> (gen #{snapshot?.kill_switch.generation}):{' '}
-              {snapshot?.kill_switch.reason || 'operator_panic'} — proactive ticks &amp; neuro
-              dispatch halted.
+            <span className="connection" role="status" title={connectionLabels[status]}>
+              <span className={`stream-dot ${status === 'live' ? 'live' : ''}`} />
+              <span>{connectionLabels[status]}</span>
             </span>
+            <button type="button" className="tool" onClick={() => setChatOpen(true)} aria-label="Trò chuyện với Yuna" title="Trò chuyện với Yuna">
+              <MessageSquare size={17} /><span>Chat</span>
+            </button>
+            <button type="button" className="tool" onClick={openSettings} aria-label="Cài đặt" title="Cài đặt">
+              <Settings2 size={18} />
+            </button>
+            <button type="button" className="stop-now" aria-keyshortcuts="Control+Shift+Y"
+              onClick={() => void handleToggleKill()} title="Ctrl + Shift + Y">
+              <AlertOctagon size={16} />{killActive ? 'Gỡ dừng khẩn' : 'Dừng khẩn'}
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            style={{ padding: '4px 12px', fontSize: 12 }}
-            onClick={() => void handleToggleKill()}
-          >
-            Reset (Ctrl+Shift+Y)
-          </button>
-        </div>
-      )}
-
-      {(errorMessage || killBannerError) && (
-        <div className="studio-main" style={{ paddingBottom: 0 }}>
-          <div className="alert-inline" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-            <span>{killBannerError || errorMessage}</span>
-            {status === 'auth_required' && (
-              <button
-                type="button"
-                className="btn-secondary"
-                style={{ padding: '4px 10px', fontSize: 12 }}
-                onClick={() => setTokenModalOpen(true)}
-              >
-                Set Token
-              </button>
-            )}
+        </header>
+        {killActive && <div className="kill-banner" role="alert">Đang dừng khẩn. Chọn “Gỡ dừng khẩn” để cho phép Yuna hoạt động lại.</div>}
+        {(errorMessage || killBannerError) && (
+          <div className="alert-inline" role="alert">
+            {killBannerError || errorMessage}
+            {status === 'auth_required' && <button type="button" className="btn-secondary" onClick={openSettings}>Nhập mã truy cập</button>}
           </div>
-        </div>
-      )}
-
-      <main className="studio-main">
-        <Suspense fallback={<div className="panel" style={{ padding: 24 }}>Loading view...</div>}>
-          {activeTab === 'mind' && (
-            <StudioMindView
-              snapshot={snapshot}
-              events={events}
-              token={token}
-              onTickSuccess={handleTickSuccess}
-              onOpenChat={() => setChatOpen(true)}
-              onOpenOsuDeck={() => setActiveTab('osu')}
-            />
+        )}
+        <main className="studio-main">
+          <Suspense fallback={<p role="status">Đang mở sân khấu…</p>}>
+            <StudioMindView key={token} snapshot={snapshot} token={token} visible={activeTab === 'mind'}
+              onOpenOsuDeck={() => setActiveTab('osu')} />
+          </Suspense>
+          {activeTab === 'osu' && (
+            <Suspense fallback={<p role="status">Đang tải thư viện…</p>}>
+              <OsuGameDeckView token={token} />
+            </Suspense>
           )}
-          {activeTab === 'osu' && <OsuGameDeckView token={token} />}
-          {activeTab === 'autonomy' && (
-            <AutonomySafetyView
-              currentLevel={autonomyLevel}
-              killSwitch={snapshot?.kill_switch ?? { active: false, reason: '', generation: 0 }}
-              token={token}
-              onLevelChanged={handleLevelChanged}
-              onKillChanged={handleKillChanged}
-            />
-          )}
-          {activeTab === 'memory' && <MemoryAtlasView token={token} />}
-          {activeTab === 'neuro' && (
-            <NeuroTelemetryView token={token} onOpenOsuDeck={() => setActiveTab('osu')} />
-          )}
-        </Suspense>
-      </main>
-
-      {chatOpen && (
+        </main>
         <Suspense fallback={null}>
-          <ChatDrawer open={chatOpen} token={token} onClose={() => setChatOpen(false)} />
+          <ChatDrawer key={token} open={chatOpen} token={token} onClose={() => setChatOpen(false)} />
         </Suspense>
-      )}
-
-      {tokenModalOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setTokenModalOpen(false)}
-          role="dialog"
-          aria-label="Transport Authentication Token"
-        >
-          <form
-            className="modal-card"
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveToken}
-          >
-            <div className="panel-title-group">
-              <span className="kicker">YUNA_TRANSPORT_TOKEN</span>
-              <h2 className="panel-title">Transport Bearer Token</h2>
-            </div>
-            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)' }}>
-              Optional when running locally without <code>YUNA_TRANSPORT_TOKEN</code>. Stored in{' '}
-              <code>localStorage</code> and passed as <code>Authorization: Bearer</code> + SSE{' '}
-              <code>?token=</code>.
-            </p>
-            <input
-              type="password"
-              className="field-input mono"
-              placeholder="Paste YUNA_TRANSPORT_TOKEN..."
-              value={tokenDraft}
-              onChange={(e) => setTokenDraft(e.target.value)}
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setTokenModalOpen(false)}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="btn-primary">
-                Save Token
-              </button>
-            </div>
+        <dialog className="settings-sheet" ref={settings} aria-labelledby="settings-title">
+          <div className="section-title">
+            <h2 id="settings-title">Cài đặt Studio</h2>
+            <button type="button" className="tool" aria-label="Đóng cài đặt" onClick={() => settings.current?.close()}><X size={18} /></button>
+          </div>
+          <form className="access-settings" onSubmit={handleSaveToken}>
+            <label>Mã truy cập
+              <input type="password" className="field-input" autoComplete="off" placeholder="Để trống nếu máy không yêu cầu"
+                value={tokenDraft} onChange={(e) => setTokenDraft(e.target.value)} />
+            </label>
+            <button type="submit" className="btn-secondary">Lưu mã</button>
           </form>
-        </div>
-      )}
+          <small>Mã được lưu trong trình duyệt này và có trong liên kết OBS. Chỉ chia sẻ liên kết với người tin cậy.</small>
+          {snapshot && (
+            <Suspense fallback={null}>
+              <AutonomySafetyView key={autonomyLevel} currentLevel={autonomyLevel} token={token}
+                onLevelChanged={handleLevelChanged} />
+            </Suspense>
+          )}
+        </dialog>
       </div>
     </FaceTrackingProvider>
   );

@@ -55,7 +55,7 @@ export function AvatarCuePad({ token, stopped }: { token: string; stopped: boole
       <div className="cue-header">
         <strong>Biểu cảm</strong>
         <span role="status">{stopped ? 'Đã dừng' : error ? 'Kiểm tra kết nối Studio' :
-          active === 'reset' ? 'Alt + số' : CUES[active].label}</span>
+          active === 'reset' ? 'Alt + phím số' : CUES[active].label}</span>
       </div>
       <div className="cue-buttons">
         {choices.map((id) => {
@@ -65,7 +65,7 @@ export function AvatarCuePad({ token, stopped }: { token: string; stopped: boole
             <button type="button" key={id} disabled={stopped} onClick={() => void send(id)}
               className={active === id && id !== 'reset' ? 'playing' : ''}
               title={label + ' · Alt+' + key} aria-keyshortcuts={'Alt+' + key}>
-              <Icon size={15} aria-hidden="true" />
+              <Icon size={22} aria-hidden="true" />
               {label}
               <kbd aria-hidden="true">{key}</kbd>
             </button>

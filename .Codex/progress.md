@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-14 23:09 — Simplified Yuna Studio
+
+- Enlarged the avatar preview, localized controls and grouped camera, voice, OBS and gameplay settings by task. Removed the internal thought feed, manual tick composer, performance counters, fault injection and simulated chat from the UI. Removed unused polling and retained the existing stream and safety endpoints.
+- Passed Studio production build, 52 Vitest tests and 216 Python avatar/input tests. Isolated Chrome checks covered settings, chat drafts, tab switches, emergency stop/reset, headless osu! playback, voice interruption, 2D/VRM cues, WebGL fallback and 320–1440 px widths. Stage window launch/close and live session actions used mocked responses. No hardware or broadcast validation.
+- The host preflight reported a Bancho login or stored session. Studio explains the Guest/Offline requirement and keeps VTuber controls available. Vite still warns about large 3D bundles.
+
 ## 2026-12-14 22:51 — osu!lazer offline timing and aim
 
 - Switched to verified map identity, timestamped manual starts, cached slider paths, timing and aim bounds based on actual difficulty and spacing, and cursor placement before key down. Rejoin restores held paths and skips expired notes. Studio labels simulated and unavailable results separately.

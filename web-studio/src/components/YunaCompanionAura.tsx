@@ -20,24 +20,16 @@ interface YunaCompanionAuraProps {
   affect: AffectState;
   mood: string;
   killActive: boolean;
-  inFocusMode: boolean;
-  inVoiceCall: boolean;
   previewPaused?: boolean;
   cameraMode?: 'portrait' | 'full';
   targetFps?: number;
   token?: string;
 }
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
 export function YunaCompanionAura({
   affect,
   mood,
   killActive,
-  inFocusMode,
-  inVoiceCall,
   previewPaused = false,
   cameraMode = 'portrait',
   targetFps = 60,
@@ -56,17 +48,6 @@ export function YunaCompanionAura({
 
   const affectRef = useRef({ affect, mood, killActive, cameraMode, targetFps });
   affectRef.current = { affect, mood, killActive, cameraMode, targetFps };
-
-  const pleasure = clamp(affect.pad.pleasure, -1, 1);
-  const arousal = clamp(affect.pad.arousal, -1, 1);
-
-  const primaryAura = killActive
-    ? '#EC6F88'
-    : mood === 'curious'
-      ? '#8AB3DA'
-      : mood === 'teasing' || mood === 'happy'
-        ? '#D99BBE'
-        : '#B79EEB';
 
   useEffect(() => {
     if (previewPaused) {
@@ -217,12 +198,8 @@ export function YunaCompanionAura({
       style={{
         position: 'relative',
         width: '100%',
-        maxWidth: 340,
-        height: 242,
-        margin: '0 auto',
-        borderRadius: 12,
+        height: '100%',
         overflow: 'hidden',
-        background: `radial-gradient(circle at 50% 42%, ${primaryAura}28 0%, rgba(30,27,41,0.08) 64%, transparent 100%)`,
       }}
       aria-label={`Yuna VRoid stage in ${mood} mood`}
     >
@@ -249,7 +226,7 @@ export function YunaCompanionAura({
           }}
         >
           <YunaCrystalCrest size={22} paused={killActive} />
-          <span>Loading yuna.vrm...</span>
+          <span>Đang tải Yuna 3D…</span>
         </div>
       )}
 
@@ -270,7 +247,7 @@ export function YunaCompanionAura({
           }}
         >
           <YunaCrystalCrest size={48} paused={killActive} />
-          <span>3D Preview Paused · VRAM Saved (~250 MiB)</span>
+          <span>Đã tạm dừng xem trước</span>
         </div>
       )}
 
@@ -292,28 +269,10 @@ export function YunaCompanionAura({
         >
           <YunaCrystalCrest size={54} paused={killActive} />
           <span>
-            VRoid model offline ({mood}, P {pleasure.toFixed(2)}, A {arousal.toFixed(2)})
+            Không mở được bản xem trước 3D. Hãy chọn 2.5D Anime.
           </span>
         </div>
       )}
-
-      <div
-        style={{
-          position: 'absolute',
-          left: 10,
-          right: 10,
-          bottom: 8,
-          display: 'flex',
-          justifyContent: 'space-between',
-          pointerEvents: 'none',
-          fontSize: 10,
-          letterSpacing: '0.06em',
-          color: 'var(--text-muted)',
-        }}
-      >
-        <span>{status === 'ready' ? 'YUNA.VRM · 3D' : 'PRESENCE'}</span>
-        <span>{killActive ? 'HALTED' : inVoiceCall ? 'VOICE' : inFocusMode ? 'QUIET' : 'LIVE'}</span>
-      </div>
     </div>
   );
 }

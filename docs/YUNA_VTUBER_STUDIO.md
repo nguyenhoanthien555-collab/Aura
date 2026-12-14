@@ -2,11 +2,13 @@
 
 ## Dùng khi lên sóng
 
-1. Chạy `START_YUNA.bat`, vào Studio và chọn kiểu hiển thị ở bảng **Dedicated Stage Window**. Chọn **2.5D Anime** để giảm tải GPU hoặc **3D VRM** để dùng mô hình 3D.
-2. Chọn nền, khung hình và 30 hoặc 60 FPS. Studio ghi nhớ các lựa chọn này cùng tùy chọn **Always on Top** trong trình duyệt hiện tại. Cửa sổ mở riêng và nút **Go Live** dùng chung cấu hình. Nếu cửa sổ đã mở, mở lại để áp dụng cấu hình mới.
-3. Kiểm tra cử động bằng bảng **Biểu cảm** dưới hình Yuna. Nút **Test Voice** gửi nhịp khẩu hình mẫu. Muốn kiểm tra chất lượng giọng nói, hãy thử riêng đường âm thanh TTS.
-4. Với OBS, dùng **Copy Link** cho Browser Source. Giữ kín đường dẫn nếu Studio đang dùng token. Với TikTok Live Studio, chụp cửa sổ **YUNA Live Stage**. Nếu nền trong suốt thành màu đen, chọn nền xanh hoặc hồng rồi dùng Chroma Key tương ứng.
-5. Dùng **Save VRAM** để tạm dừng bản xem trước trong Studio. Sân khấu riêng vẫn hoạt động.
+1. Chạy `START_YUNA.bat` và mở **Sân khấu**. Chọn **2.5D Anime** để giảm tải GPU hoặc **3D VRM** để dùng mô hình 3D. Cảnh trời đêm chỉ hiện trong bản xem trước.
+2. Chọn phông nền. Mở **Khung hình và hiển thị** nếu cần đổi kiểu chân dung, toàn thân, 30 hoặc 60 FPS và tùy chọn luôn nổi. Studio ghi nhớ lựa chọn trên trình duyệt này.
+3. Bấm **Mở cửa sổ Yuna**. Sau khi thay đổi thiết lập, bấm **Cập nhật cửa sổ**. Với OBS, dùng **Sao chép liên kết OBS** cho nguồn Trình duyệt. Giữ kín đường dẫn nếu Studio đang dùng mã truy cập. Với TikTok Live Studio, chụp cửa sổ **YUNA Live Stage**. Nếu nền trong suốt thành màu đen, chọn nền xanh hoặc hồng rồi dùng Chroma Key tương ứng.
+4. Bấm **Bật camera** nếu muốn Yuna bắt chước cử động khuôn mặt. Nút chỉnh cạnh camera mở danh sách thiết bị, lật gương, hỗ trợ khẩu hình theo mic, căn giữa và độ nhạy. **Thử khẩu hình** gửi cử động miệng mẫu, không phát âm thanh.
+5. Chọn biểu cảm dưới hình Yuna. Nút tạm dừng ở góc trên bên phải ảnh chỉ tắt bản xem trước. Cửa sổ phát riêng vẫn hoạt động.
+6. Trong **Live osu!**, đặt độ khó và chọn **Tôi chọn bài** hoặc **Yuna tự chọn**. Nhập tên kênh khi cần đọc chat TikTok. **Bắt đầu live osu!** khởi động phiên chơi, cửa sổ Yuna và giọng nói. Vẫn dùng phần mềm phát của anh để lên sóng.
+7. Chọn **Chat** để trò chuyện với Yuna. Nhấn **Esc** để đóng hộp thoại. **Cài đặt** chứa mã truy cập và mức tự chủ. Dùng **Dừng khẩn** khi cần dừng Yuna.
 
 ## Biểu cảm
 
@@ -26,14 +28,16 @@ Các biểu cảm tự kết thúc. Khi Yuna nói trong trạng thái vui, trêu
 ## Khẩu hình và xử lý sự cố
 
 - Dữ liệu âm lượng thực được ưu tiên. Nếu chỉ có lời thoại dạng chữ, Studio ước lượng năm dáng miệng theo nguyên âm tiếng Việt, gồm cả dấu thanh. Đây là ước lượng theo âm tiết. Mốc phát âm thực tế phụ thuộc giọng TTS.
-- **Stop / Barge-In** ngắt lời và dừng khẩu hình của câu hiện tại. Biểu cảm thủ công và tracking vẫn hoạt động.
+- Nút **Ngắt lời** dừng giọng nói và khẩu hình của câu hiện tại. Biểu cảm thủ công và tracking vẫn hoạt động.
 - **Ctrl + Shift + Y** bật hoặc tắt dừng khẩn cấp trong Studio. Khi dừng, Yuna nhắm mắt, khép miệng và bỏ biểu cảm đang phát. Lệnh biểu cảm bị khóa cho đến khi tiếp tục.
 - Nếu sân khấu 3D mất WebGL hoặc không tải được mô hình VRM, cửa sổ đầu ra chuyển sang 2.5D và giữ nền đã chọn. Sau khi khắc phục, tải lại cửa sổ để thử 3D.
 - Chỉ các cửa sổ đang kết nối với cùng máy chủ mới nhận lệnh. Khi mất kết nối, kiểm tra trạng thái Studio và quyền truy cập. Nếu vừa cập nhật phần mềm, chạy lại cả máy chủ và giao diện cùng phiên bản.
 
 ## Chơi osu!lazer trên sóng
 
-- Dùng tài khoản khách ở chế độ ngoại tuyến. Trong **osu! & Chọn Bài**, quét lại thư viện sau khi thêm hoặc sửa beatmap. Yuna dùng mã MD5 để phân biệt các bản cùng tên khi tosu cung cấp mã. Nếu có nhiều bản phù hợp với thông tin hiện có, Yuna sẽ bỏ qua lượt tự tiếp quản.
+- Dùng **Mô phỏng** để thử bài mà không điều khiển thiết bị. Khi đã sẵn sàng, chọn **Trực tiếp · Guest/Offline** rồi xác nhận chế độ khách.
+- Trong thư viện, bấm **Thêm** để xếp bài vào hàng đợi hoặc **Chơi** để chạy ngay. Mở **Chat TikTok và bộ lọc bài** để quản lý yêu cầu từ khán giả. **Căn chuột và chỉnh nhịp** ở cuối trang.
+- Dùng tài khoản khách ở chế độ ngoại tuyến. Trong **osu!**, chọn **Quét thư viện** sau khi thêm hoặc sửa beatmap. Yuna dùng mã MD5 để phân biệt các bản cùng tên khi tosu cung cấp mã. Nếu có nhiều bản phù hợp với thông tin hiện có, Yuna sẽ bỏ qua lượt tự tiếp quản.
 - **Có tosu** — Yuna dùng đồng hồ nhạc để vào giữa bài, trở lại sau khi tạm dừng và xử lý khi chơi lại. Xem độ chính xác, combo và số lần trượt trong bảng kết quả.
 - **Ước lượng theo cửa sổ** — Bật Yuna từ màn hình chọn bài, chờ Yuna sẵn sàng rồi mới vào bài. Giữ nguyên phần mở đầu và tốc độ nhạc. Yuna ước lượng thời gian dựa trên lúc tiêu đề cửa sổ đổi và khoảng dẫn 1.450 ms. Nếu bật giữa bài, Yuna chờ lần vào bài tiếp theo. Chạy hết lịch nốt chưa xác nhận được kết quả trong game.
 - Nếu con trỏ đúng vị trí nhưng bấm sớm đều, tăng **Audio Offset** từng 5 ms. Nếu bấm muộn đều, giảm từng 5 ms. Giữ nguyên bài, độ khó và tốc độ khi so sánh. Dùng **F9** để nghỉ chơi hoặc **Ctrl+Shift+Y** để dừng khẩn cấp.

@@ -1,3 +1,7 @@
+## 2026-12-14 23:09 — Operator Studio
+
+Studio now exposes Sân khấu and osu! as the only primary views. Chat, settings and emergency stop stay in the header. The preview illustration is scoped to Studio. Dedicated stage output retains its transparent or chroma background. Developer diagnostics and memory browsing are absent from navigation. Memory services and stored data are unchanged.
+
 ## 2026-12-14 22:51 — Guest/offline osu!lazer
 
 Live gameplay now matches local files by MD5 or unique metadata, uses a fresh tosu playing clock or an observed window-title transition for automatic takeover, and moves before pressing on each scheduled hit. The Studio distinguishes actual telemetry, simulated results and unavailable scores. See [operator guide](../docs/YUNA_VTUBER_STUDIO.md). Local timing and mock input tests pass. Hardware latency and live accuracy remain unmeasured.
